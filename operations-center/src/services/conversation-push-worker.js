@@ -16,10 +16,15 @@ process.once('message', settings => {
     let priorityUntil = 0, cleanupUntil = 0;
     const priorityAvailable = () => Date.now() < priorityUntil;
     service = new ConversationPushService(new ConversationPushStore(archive).initialize(), { memoryBudget: budget,
-      // Ordinary delivery and pricing still yield to records waiting for masking. A
-      // JSONL file already has an immutable member list, so its low-priority network
-      // stream may continue while the archive worker drains that queue.
-      canWork: () => priorityAvailable() && !archive.hasPending(),
+      // Raw delivery does not need a redaction result. Keep it moving while the
+      // optional inspection queue is paused or draining; masked delivery and
+      // pricing still yield to records waiting for processing. A JSONL file has
+      // an immutable member list and is independently allowed to continue.
+      canWork: () => {
+        if (!priorityAvailable()) return false;
+        try { return service.store.policy().source === 'original' || !archive.hasPending(); }
+        catch { return false; }
+      },
       canJsonlWork: priorityAvailable,
       canCleanup: () => Date.now() < cleanupUntil });
     const report = () => { if (process.connected) process.send({ type: 'status', lastError: service.lastError, lastRun: service.lastRun,

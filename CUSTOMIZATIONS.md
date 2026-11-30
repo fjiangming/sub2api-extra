@@ -1,5 +1,18 @@
 # 个性化功能维护台账
 
+## 2026-11-30：增加后台完整性检查开关
+
+用户要求在运营中心手动关闭完整性检查以降低后台资源消耗，同时保留原文采集和推送。此轮只修改运营中心，不改主站采集链路、服务器配置或生产数据；检查关闭仅允许“仅原文”模式，避免生成未经检查的脱敏副本。
+
+- `operations-center/src/conversation-log-store.js`：策略增加 `backgroundCheckEnabled`（默认开启）；关闭时新记录仍以 AES-GCM 保存完整原文、不进入 `cl_processing`，标记 `PROCESSING_DISABLED`，重新开启后按顺序重新入队；已有待处理任务暂停且不删除正文。旧客户端省略该字段时沿用当前保存值，避免意外重新开启；状态与失败筛选不把“已关闭”伪装成处理失败；为关闭期间的历史行增加部分索引，恢复时避免每条重新扫描全库。手动重处理原文模式只刷新检查证据，不意外生成脱敏副本。
+- `operations-center/src/services/conversation-archive-service.js`、`operations-center/src/services/conversation-archive-worker.js`：关闭时暂停正文检查队列，但保留期仍以单条、低优先级步进清理，避免开关关闭导致归档无限增长；历史读取 / 导出 / 修复不再被暂停队列永久阻塞，管理员手动重新处理仍可执行，重新开启后自动恢复持久队列。
+- `operations-center/src/services/conversation-push-worker.js`：原文来源的逐条推送不再等待脱敏检查队列，检查关闭或队列积压时仍可送达；脱敏来源继续等待检查，JSONL 原有独立低优先级门控不变。
+- `operations-center/public/conversation-logs-ui.js`、`operations-center/public/index.html`：保存策略增加“后台完整性检查”开关；双副本 / 仅脱敏自动锁定开启，关闭时明确说明未检查不等于已确认完整，并显示 `PROCESSING_DISABLED` 状态。
+- `operations-center/docs/conversation-logs.md`、`operations-center/docs/conversation-jsonl-push.md`、`operations-center/docs/conversation-reliability.md`、`operations-center/README.md`：记录开关限制、队列暂停 / 恢复、原文推送边界和资源影响。
+- `operations-center/tests/conversation-reception.test.js`、`operations-center/tests/conversation-archive-worker.test.js`：覆盖关闭后原文接收、暂停 / 恢复、策略限制与手动路径；既有完整对话回归继续通过。
+
+关闭检查主要节省脱敏 / 完成证据解析的后台 CPU、临时 Buffer 与 SQLite 状态写入：通常接近移除一个低优先级处理 worker 的有效工作，单条高峰可减少几十到数百 MiB 临时内存；不会减少原文磁盘占用、推送网络流量或 worker 的基础进程开销，也不能给出固定百分比。正常用户请求仍不等待检查；原文推送可继续，脱敏推送仍需检查结果。验证：此前运营中心全量测试 **911 项通过**，本轮新增接收 / worker 定向测试 **32 项通过**，语法检查和 `git diff --check` 已执行；未提交 GitHub、未构建镜像、未更新服务器。
+
 ## 2026-11-30：原文推送绕过脱敏处理积压的自动入队阻塞
 
 用户反馈大量“原文已保存、待处理”的完整采集没有进入实时汇总 / 推送队列。本轮只修改运营中心自动推送门禁、回归测试和说明文档；未修改主站采集协议、服务器配置或生产数据。

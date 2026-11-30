@@ -17,6 +17,7 @@ const { initializeLocalRetention } = require('./services/conversation-local-rete
 const userId = z.number().int().positive().safe();
 const policySchema = z.object({
   version: z.number().int().positive(), enabled: z.boolean(), mode: z.enum(['dual', 'masked', 'original']),
+  backgroundCheckEnabled: z.boolean().default(true),
   excludedUserIds: z.array(userId).max(1000), email: z.boolean(), phone: z.boolean(), secret: z.boolean(), ip: z.boolean(),
   identity: z.boolean().default(true), financial: z.boolean().default(true), personal: z.boolean().default(true), device: z.boolean().default(true),
   modelFilterEnabled: z.boolean().default(false),
@@ -26,7 +27,7 @@ const policySchema = z.object({
   retention: z.number().int().min(0).max(365), capacity: z.number().int().min(1).max(1024),
   reserve: z.number().int().min(0).max(1024), overflow: z.enum(['stop', 'evict']), maxBodyBytes: z.number().int().min(65536).max(16777216)
 }).strict();
-const defaults = { version: 1, enabled: false, mode: 'dual', excludedUserIds: [], email: true, phone: true, secret: true, ip: true,
+const defaults = { version: 1, enabled: false, mode: 'dual', backgroundCheckEnabled: true, excludedUserIds: [], email: true, phone: true, secret: true, ip: true,
   identity: true, financial: true, personal: true, device: true,
   modelFilterEnabled: true, allowedModels: recommendedModels, kimiK3Plus: true,
   custom: [], retention: 7, capacity: 10, reserve: 2, overflow: 'stop', maxBodyBytes: 8388608 };
@@ -118,6 +119,10 @@ class ConversationLogStore {
         if (!columns.has(name)) this.db.exec(`ALTER TABLE cl_records ADD COLUMN ${name} ${definition}`);
       }
     })();
+    // Re-enabling checks must drain skipped rows without rescanning the full
+    // archive for every record. The partial index remains empty in the normal
+    // path and is only populated while the operator has checks disabled.
+    this.db.exec("CREATE INDEX IF NOT EXISTS cl_disabled_records ON cl_records(at,id) WHERE processing_pending=0 AND processing_error='PROCESSING_DISABLED' AND original IS NOT NULL");
     initializeMetadata(this.db);
     initializeLocalRetention(this.db);
     this.db.exec(`CREATE TABLE IF NOT EXISTS cl_processing(record_id TEXT PRIMARY KEY,next_at INTEGER NOT NULL,attempts INTEGER NOT NULL DEFAULT 0,token TEXT NOT NULL DEFAULT '');
@@ -185,8 +190,11 @@ class ConversationLogStore {
     return this.db.transaction(() => {
       const current = this.policy();
       const candidate = parse(policySchema, { identity: current.identity, financial: current.financial, personal: current.personal, device: current.device,
-        modelFilterEnabled: current.modelFilterEnabled, allowedModels: current.allowedModels, kimiK3Plus: current.kimiK3Plus, ...body });
+        backgroundCheckEnabled: current.backgroundCheckEnabled, modelFilterEnabled: current.modelFilterEnabled, allowedModels: current.allowedModels, kimiK3Plus: current.kimiK3Plus, ...body });
       if (candidate.version !== current.version) throw invalid('CONVERSATION_POLICY_CONFLICT', 409);
+      if (!candidate.backgroundCheckEnabled && candidate.mode !== 'original') {
+        throw new AppError('CONVERSATION_CHECK_REQUIRES_ORIGINAL', '关闭后台检查时必须选择“仅原文”模式', { status: 400 });
+      }
       candidate.version++; candidate.excludedUserIds = [...new Set(candidate.excludedUserIds)].sort((a, b) => a - b);
       candidate.overflow = 'stop';
       candidate.allowedModels = [...new Set(candidate.allowedModels.map(normalizeModel))].sort();
@@ -212,6 +220,8 @@ class ConversationLogStore {
     if (!current.enabled || (Number.isSafeInteger(input?.user_id) && current.excludedUserIds.includes(input.user_id)) || !modelAllowed(current, input?.model)) return { accepted: false };
     const event = parse(eventSchema, input), policy = this.policy(event.policy_version);
     if (!policy.enabled || policy.excludedUserIds.includes(event.user_id) || !modelAllowed(policy, event.model)) return { accepted: false };
+    const checksEnabled = current.backgroundCheckEnabled && policy.backgroundCheckEnabled;
+    const deferred = deferProcessing && checksEnabled;
     if (event.at > this.now() + 60000 || current.retention && event.at < this.now() - current.retention * 86400000) return { accepted: false };
     const raw = { request: b64(event.request), response: b64(event.response), frames: event.frames.map(frame => ({ ...frame, body: b64(frame.body) })) };
     if (event.transport_diagnostics && (event.capture_version !== 2 || event.protocol === 'WebSocket' || raw.frames.length ||
@@ -226,13 +236,13 @@ class ConversationLogStore {
     const fingerprint = crypto.createHash('sha256').update(JSON.stringify(event.capture_version === 1 ? legacy : event)).digest('hex');
     const existing = this.db.prepare('SELECT fingerprint FROM cl_records WHERE id=? UNION ALL SELECT fingerprint FROM cl_delivered_records WHERE id=? LIMIT 1').get(event.id,event.id);
     if (existing) { if (existing.fingerprint !== fingerprint) throw invalid('CONVERSATION_ID_CONFLICT', 409); return { ...ack, duplicate: true }; }
-    if (deferProcessing && this.db.prepare('SELECT COUNT(*) n FROM cl_processing').get().n >= 10000) return { accepted: false, reason: 'processor_busy' };
+    if (deferred && this.db.prepare('SELECT COUNT(*) n FROM cl_processing').get().n >= 10000) return { accepted: false, reason: 'processor_busy' };
     const canFit = bytes => this.usedBytes() + bytes < current.capacity * 1024 ** 3 && this.freeBytes() - bytes >= current.reserve * 1024 ** 3;
     if (!canFit(rawBytes * (policy.mode === 'dual' ? 3 : 1.5) + 4096)) { this.lastError = 'capacity'; return { accepted: false, reason: 'capacity' }; }
     let original = null, masked = null, hits = [], warnings = [], reason = event.reason, processing_error = '';
-    const limits = deferProcessing ? null : this.processingLimits();
-    const completion = deferProcessing ? { upstream_status: 'unknown', upstream_evidence: '', completion_version: 0 } : inspectCompletion(raw, event, limits);
-    if (deferProcessing) original = this.seal(pack(raw), event.id + ':original');
+    const limits = deferred || !checksEnabled ? null : this.processingLimits();
+    const completion = deferred || !checksEnabled ? { upstream_status: 'unknown', upstream_evidence: '', completion_version: 0 } : inspectCompletion(raw, event, limits);
+    if (deferred || !checksEnabled) original = this.seal(pack(raw), event.id + ':original');
     else if (rawBytes || !['body_limit', 'memory_limit'].includes(reason)) {
       try {
         if (policy.mode !== 'original') { const result = maskPayload(raw, policy, this.key, event.encoding, limits); masked = this.seal(pack(result.payload), event.id + ':masked'); hits = result.hits; warnings = result.warnings; }
@@ -251,7 +261,9 @@ class ConversationLogStore {
         latest.retention && event.at < this.now() - latest.retention * 86400000) return { accepted: false };
       const duplicate = this.db.prepare('SELECT fingerprint FROM cl_records WHERE id=? UNION ALL SELECT fingerprint FROM cl_delivered_records WHERE id=? LIMIT 1').get(event.id,event.id);
       if (duplicate) { if (duplicate.fingerprint !== fingerprint) throw invalid('CONVERSATION_ID_CONFLICT', 409); return { ...ack, duplicate: true }; }
-      if (deferProcessing && this.db.prepare('SELECT COUNT(*) n FROM cl_processing').get().n >= 10000) return { accepted: false, reason: 'processor_busy' };
+      const queueProcessing = deferred && latest.backgroundCheckEnabled;
+      const processingDisabled = !checksEnabled || !latest.backgroundCheckEnabled;
+      if (queueProcessing && this.db.prepare('SELECT COUNT(*) n FROM cl_processing').get().n >= 10000) return { accepted: false, reason: 'processor_busy' };
       if (this.usedBytes() + storedBytes >= latest.capacity * 1024 ** 3 || this.freeBytes() - storedBytes < latest.reserve * 1024 ** 3) {
         this.lastError = 'capacity'; return { accepted: false, reason: 'capacity' };
       }
@@ -260,11 +272,11 @@ class ConversationLogStore {
       processing_error,processing_policy_version,processed_at,redaction_version,redaction_policy_hash,capture_version,body_sha256,inspection_warnings,upstream_status,upstream_evidence,completion_version,completion_source,archived_at,transport_diagnostics,processing_pending) VALUES(@id,@request_id,@user_id,@key_id,@account_id,@session_id,@at,@duration_ms,
       @host,@path,@method,@protocol,@model,@status,@complete,@reason,@policy_version,@mode,@encoding,@original,@masked,@hits,@bytes,@fingerprint,
       @processing_error,@processing_policy_version,@processed_at,@redaction_version,@redaction_policy_hash,@capture_version,@body_sha256,@inspection_warnings,@upstream_status,@upstream_evidence,@completion_version,@completion_source,@archived_at,@transport_diagnostics,@processing_pending)`)
-      .run({ ...metadata, ...completion, completion_source: deferProcessing ? '' : 'original', archived_at: this.now(), complete: event.complete && !reason ? 1 : 0, reason, mode: policy.mode, original, masked, hits: JSON.stringify(hits), bytes: storedBytes, fingerprint,
+      .run({ ...metadata, ...completion, completion_source: queueProcessing || processingDisabled ? '' : 'original', archived_at: this.now(), complete: event.complete && !reason ? 1 : 0, reason, mode: policy.mode, original, masked, hits: JSON.stringify(hits), bytes: storedBytes, fingerprint,
         body_sha256: digest, redaction_version: masked ? REDACTION_VERSION : 0, redaction_policy_hash: masked ? redactionPolicyHash(policy) : '',
         transport_diagnostics: event.transport_diagnostics ? JSON.stringify(event.transport_diagnostics) : '',
-        inspection_warnings: JSON.stringify(warnings), processing_pending: Number(deferProcessing), processing_error, processing_policy_version: deferProcessing || policy.mode === 'original' ? 0 : policy.version, processed_at: deferProcessing ? 0 : this.now() });
-      if (deferProcessing) this.db.prepare('INSERT INTO cl_processing(record_id,next_at,token) VALUES(?,?,?)').run(event.id, this.now(), crypto.randomUUID());
+        inspection_warnings: JSON.stringify(warnings), processing_pending: Number(queueProcessing), processing_error: queueProcessing ? '' : (processingDisabled ? 'PROCESSING_DISABLED' : processing_error), processing_policy_version: queueProcessing || policy.mode === 'original' || processingDisabled ? 0 : policy.version, processed_at: queueProcessing || processingDisabled ? 0 : this.now() });
+      if (queueProcessing) this.db.prepare('INSERT INTO cl_processing(record_id,next_at,token) VALUES(?,?,?)').run(event.id, this.now(), crypto.randomUUID());
       this.lastError = null; return ack;
     }).immediate();
     } catch (error) {
@@ -273,9 +285,22 @@ class ConversationLogStore {
     }
   }
   hasPending() { return Boolean(this.db.prepare('SELECT 1 FROM cl_processing LIMIT 1').get()); }
+  hasDisabled() { return Boolean(this.db.prepare("SELECT 1 FROM cl_records WHERE processing_pending=0 AND processing_error='PROCESSING_DISABLED' AND original IS NOT NULL LIMIT 1").get()); }
   claimPending() {
     return this.db.transaction(() => {
-      const row = this.db.prepare('SELECT record_id,attempts FROM cl_processing WHERE next_at<=? ORDER BY next_at,record_id LIMIT 1').get(this.now());
+      if (!this.policy().backgroundCheckEnabled) return null;
+      let row = this.db.prepare('SELECT record_id,attempts FROM cl_processing WHERE next_at<=? ORDER BY next_at,record_id LIMIT 1').get(this.now());
+      if (!row) {
+        const skipped = this.db.prepare("SELECT id FROM cl_records WHERE processing_pending=0 AND processing_error='PROCESSING_DISABLED' AND original IS NOT NULL ORDER BY at,id LIMIT 1").get();
+        if (skipped) {
+          const token = crypto.randomUUID();
+          const changed = this.db.prepare("UPDATE cl_records SET processing_pending=1,processing_error='',processed_at=0 WHERE id=? AND processing_pending=0 AND processing_error='PROCESSING_DISABLED'").run(skipped.id).changes;
+          if (changed) {
+            this.db.prepare('INSERT OR IGNORE INTO cl_processing(record_id,next_at,attempts,token) VALUES(?,?,0,?)').run(skipped.id, this.now(), token);
+            row = { record_id: skipped.id, attempts: 0 };
+          }
+        }
+      }
       if (!row) return null;
       if (row.attempts >= 3) { this.failPending(row.record_id, 'PROCESSING_INTERRUPTED'); return null; }
       this.db.prepare('UPDATE cl_processing SET attempts=attempts+1,next_at=? WHERE record_id=?').run(this.now() + 30000, row.record_id);
@@ -346,7 +371,10 @@ class ConversationLogStore {
     try {
       const raw = unpack(this.open(row.original, id + ':original')), limits = this.processingLimits();
       completion = inspectCompletion(raw, row, limits);
-      result = maskPayload(raw, policy, this.key, row.encoding, limits);
+      // An original-only record has no masking contract. Manual retry still
+      // refreshes completion evidence, but must not create a surprise masked
+      // copy or spend the redaction budget while the mode is original-only.
+      if (row.mode !== 'original') result = maskPayload(raw, policy, this.key, row.encoding, limits);
     }
     catch (error) { errorCode = processingError(error); }
     const masked = result ? this.seal(pack(result.payload), id + ':masked') : null;
@@ -361,14 +389,16 @@ class ConversationLogStore {
         afterCommit({ processing_error: errorCode, inspection_warnings: [] });
         return;
       }
-      const original = row.mode === 'masked' && !result.warnings.length ? null : row.original;
+      const resultHits = result?.hits || [], resultWarnings = result?.warnings || [];
+      const original = row.mode === 'masked' && !resultWarnings.length ? null : row.original;
       // Reserve space for the new encrypted copy before atomically removing a fallback source.
-      if (this.usedBytes() + masked.length + 2048 >= policy.capacity * 1024 ** 3 || this.freeBytes() - masked.length - 2048 < policy.reserve * 1024 ** 3) {
+      if (masked && (this.usedBytes() + masked.length + 2048 >= policy.capacity * 1024 ** 3 || this.freeBytes() - masked.length - 2048 < policy.reserve * 1024 ** 3)) {
         throw new AppError('CONVERSATION_RETRY_CAPACITY', '空间不足，已保留原文，请释放空间后重试', { status: 409 });
       }
       this.db.prepare(`UPDATE cl_records SET original=?,masked=?,hits=?,bytes=?,processing_error='',processing_policy_version=?,processed_at=?,redaction_version=?,redaction_policy_hash=?,inspection_warnings=? WHERE id=?`)
-        .run(original, masked, JSON.stringify(result.hits), (original?.length || 0) + masked.length + 2048, policy.version, processedAt, REDACTION_VERSION, redactionPolicyHash(policy), JSON.stringify(result.warnings), id);
-      afterCommit({ processing_error: '', inspection_warnings: result.warnings });
+        .run(original, masked, JSON.stringify(resultHits), (original?.length || 0) + (masked?.length || 0) + 2048,
+          row.mode === 'original' ? 0 : policy.version, processedAt, masked ? REDACTION_VERSION : 0, masked ? redactionPolicyHash(policy) : '', JSON.stringify(resultWarnings), id);
+      afterCommit({ processing_error: '', inspection_warnings: resultWarnings });
     }).immediate();
     return detail ? this.detail(id) : undefined;
   }
@@ -422,7 +452,7 @@ class ConversationLogStore {
     if (query.capture === 'complete') clauses.push('complete=1');
     else if (query.capture === 'partial') clauses.push(indexed ? 'complete=0 AND (original!=0 OR masked!=0)' : 'complete=0 AND (original IS NOT NULL OR masked IS NOT NULL)');
     else if (query.capture === 'missing') clauses.push(indexed ? 'original=0 AND masked=0' : 'original IS NULL AND masked IS NULL');
-    else if (query.capture === 'redaction_failed') clauses.push("(processing_error!='' OR reason='redaction_failed')");
+    else if (query.capture === 'redaction_failed') clauses.push("((processing_error!='' AND processing_error!='PROCESSING_DISABLED') OR reason='redaction_failed')");
     for (const field of ['start', 'end']) if (query[field]) {
       const date = DateTime.fromISO(String(query[field]), { zone: this.timezone }); if (!date.isValid) throw invalid();
       clauses.push(`at${field === 'start' ? '>=' : '<'}?`); args.push((field === 'start' ? date.startOf('day') : date.plus({ days: 1 }).startOf('day')).toMillis());
@@ -496,7 +526,7 @@ class ConversationLogStore {
   status() {
     return this.db.transaction(() => {
     const metadataIndex = this.metadataStatus();
-    const counts = this.db.prepare("SELECT COUNT(*) records,COALESCE(SUM(bytes),0) bytes,COALESCE(SUM(complete=0),0) gaps,COALESCE(SUM(processing_error!='' OR reason='redaction_failed'),0) processingFailures,COALESCE(SUM(processing_pending),0) processingPending FROM cl_record_metadata").get();
+    const counts = this.db.prepare("SELECT COUNT(*) records,COALESCE(SUM(bytes),0) bytes,COALESCE(SUM(complete=0),0) gaps,COALESCE(SUM((processing_error!='' AND processing_error!='PROCESSING_DISABLED') OR reason='redaction_failed'),0) processingFailures,COALESCE(SUM(processing_pending),0) processingPending FROM cl_record_metadata").get();
     if (!metadataIndex.ready) { counts.records = metadataIndex.total; counts.bytes = null; counts.gaps = null; counts.processingFailures = null; counts.processingPending = this.db.prepare('SELECT COUNT(*) n FROM cl_processing').get().n; }
     const policy = this.policy(), storage = this.storageUsage(), capacityBytes = this.usedBytes(), freeBytes = this.freeBytes();
     storage.capacityBytes = capacityBytes;

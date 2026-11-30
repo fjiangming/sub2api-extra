@@ -79,6 +79,36 @@ for (const mode of ['masked', 'original']) test('durable processing keeps the co
   assert.equal(saved.processing_pending, 0); assert.equal(saved.processing_error, '');
 });
 
+test('background checks can be paused for original-only capture and resume skipped receipts later', t => {
+  const f = fixture(); t.after(() => f.close());
+  const paused = f.store.configure({ ...f.store.policy(), mode: 'original', backgroundCheckEnabled: false });
+  const row = v2('background-check-paused', { policy_version: paused.version });
+  assert(f.store.receive(row).accepted);
+  let saved = f.store.detail(row.id);
+  assert(saved.original); assert(!saved.masked); assert.equal(saved.processing_pending, 0);
+  assert.equal(saved.processing_error, 'PROCESSING_DISABLED'); assert.equal(f.store.status().processingFailures, 0);
+  assert(f.store.hasDisabled()); assert(!f.store.hasPending());
+  assert.throws(() => f.store.configure({ ...paused, mode: 'dual', backgroundCheckEnabled: false }), { code: 'CONVERSATION_CHECK_REQUIRES_ORIGINAL' });
+  const { backgroundCheckEnabled: _omitted, ...legacyClient } = paused;
+  const preserved = f.store.configure(legacyClient);
+  assert.equal(preserved.backgroundCheckEnabled, false);
+  const resumed = f.store.configure({ ...preserved, backgroundCheckEnabled: true });
+  assert.equal(f.store.claimPending(), row.id); assert.equal(f.store.detail(row.id).processing_pending, 1);
+  assert(f.store.processPending(row.id)); saved = f.store.detail(row.id);
+  assert.equal(saved.processing_pending, 0); assert.equal(saved.processing_error, ''); assert(saved.original);
+  assert.equal(f.store.policy().version, resumed.version);
+});
+
+test('manual reprocess of an original-only record never creates a masked copy', t => {
+  const f = fixture(); t.after(() => f.close());
+  const paused = f.store.configure({ ...f.store.policy(), mode: 'original', backgroundCheckEnabled: false });
+  const row = v2('manual-original-reprocess', { policy_version: paused.version });
+  assert(f.store.receive(row).accepted);
+  const before = f.store.detail(row.id);
+  const retried = f.store.retry(row.id, { policy_version: paused.version, processed_at: before.processed_at });
+  assert.equal(retried.processing_error, ''); assert(retried.original); assert(!retried.masked);
+});
+
 test('processing failures and capacity pressure retain the exact original and offer manual retry', t => {
   const f = fixture(); t.after(() => f.close());
   const policy = f.store.configure({ ...f.store.policy(), mode: 'masked' });

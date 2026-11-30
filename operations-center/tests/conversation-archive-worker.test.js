@@ -50,6 +50,20 @@ test('isolated archive worker preserves v2 bytes, encrypted fallback and authent
   assert(saved.processed_at > previous.processed_at); assert.equal(saved.processing_error, 'INVALID_JSON'); assert(saved.original);
 });
 
+test('disabled background checks pause the worker without affecting raw reception and resume later', async t => {
+  const f = await setup(t);
+  const paused = f.store.configure({ ...f.store.policy(), mode: 'original', backgroundCheckEnabled: false });
+  const row = event('worker-check-paused', { policy_version: paused.version });
+  const response = await fetch(f.base + '/api/conversation-logs/ingest', { method: 'POST', headers: f.headers, body: JSON.stringify(row) });
+  assert.equal(response.status, 200); assert((await response.json()).accepted);
+  assert.equal(f.store.detail(row.id).processing_error, 'PROCESSING_DISABLED');
+  assert.equal(f.store.detail(row.id).processing_pending, 0);
+  const resumed = f.store.configure({ ...paused, backgroundCheckEnabled: true });
+  await waitFor(() => { const saved = f.store.detail(row.id); return saved.processing_error === '' && !saved.processing_pending; });
+  assert.equal(f.store.policy().version, resumed.version);
+  assert(f.store.detail(row.id).original);
+});
+
 test('slow archive input and a busy processor do not hold health or collector policy; worker death loses no partial record', async t => {
   const f = await setup(t);
   const request = http.request(f.base + '/api/conversation-logs/ingest', { method: 'POST', headers: { ...f.headers, 'content-length': 100000 } });

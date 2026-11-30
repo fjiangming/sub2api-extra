@@ -72,7 +72,14 @@ process.once('message', async settings => {
       busy = true;
       let error = '', id;
       try {
-        if (message.maintenance && !store.hasPending()) { store.prune({limit:1}); return; }
+        const policy = store.policy();
+        if (!policy.backgroundCheckEnabled) {
+          // Inspection is paused, but retention still gets one bounded low-
+          // priority step so disabling checks cannot silently grow the archive.
+          if (message.maintenance && policy.retention) store.prune({limit:1});
+          return;
+        }
+        if (message.maintenance && !store.hasPending() && !store.hasDisabled()) { store.prune({limit:1}); return; }
         id = store.claimPending();
         if (id) {
           const row = store.db.prepare('SELECT r.bytes,p.token FROM cl_records r JOIN cl_processing p ON p.record_id=r.id WHERE r.id=? AND r.processing_pending=1').get(id);

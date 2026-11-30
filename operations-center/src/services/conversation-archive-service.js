@@ -16,7 +16,13 @@ class ConversationArchiveService {
       processingIntervalMs, canWork: () => !this.busy && Date.now() - (this.lastReceive || 0) >= 100 });
   }
   get processingBusy() { return Boolean(this.processor?.busy); }
-  get processingPending() { try { return this.archive.hasPending(); } catch { return true; } }
+  get processingPending() {
+    try {
+      // A disabled check queue is intentionally paused. It must not make read,
+      // export, repair, or other low-priority history work wait forever.
+      return this.archive.policy().backgroundCheckEnabled && this.archive.hasPending();
+    } catch { return true; }
+  }
   get idleForHistory() { return !this.busy && !this.processingBusy && !this.processingPending; }
   reportError(code) { this.lastError = code; if (this.role === 'receive') this.archive.lastError = code; }
   start() {
@@ -88,7 +94,8 @@ class ConversationArchiveService {
   }
   proxy(req, res, next, target = '/ingest', body) {
     if (target.startsWith('/reprocess/') && this.processor) return this.processor.proxy(req, res, next, target, body);
-    if (!this.child || !this.port || this.busy || this.stopped || !this.canWork()) {
+    const manual = target.startsWith('/reprocess/');
+    if (!this.child || !this.port || this.busy || this.stopped || !manual && !this.canWork()) {
       req.resume();
       return res.status(503).json({ accepted: false, reason: this.busy ? 'processor_busy' : 'processor_failed' });
     }

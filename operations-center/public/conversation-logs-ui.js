@@ -4,7 +4,7 @@
   const processingErrors = { INVALID_JSON: 'JSON 不完整或格式不兼容', PROTECTED_FIELD_MATCH: '自定义规则会改变结构或关联字段', UNSUPPORTED_ENCODING: '不支持的压缩编码', INVALID_UTF8: '正文含非 UTF-8 字节', DECOMPRESSION_FAILED: '解压失败或超过解压上限', BINARY_MESSAGE_REQUIRES_ORIGINAL_MODE: '二进制消息暂不支持脱敏', UNSAFE_SSE_REPLACEMENT: '替换会改变 SSE 结构', DOCUMENT_TOO_DEEP: 'JSON 嵌套超过处理上限', NESTED_ARGUMENTS_TOO_DEEP: '工具参数嵌套超过处理上限', PROCESSING_FAILED: '处理异常' };
   const modeNames = { dual: '原文 + 脱敏副本', masked: '仅脱敏副本', original: '仅原文' };
   Object.assign(processingErrors, { UNINSPECTABLE_CONTENT: '媒体、外部文件或加密内容无法完整检查', REDACTION_RESOURCE_LIMIT: '脱敏处理达到资源保护上限，原文未截断', REDACTION_MEMORY_PRESSURE: '当前脱敏内存预算不足，原文未截断，可稍后重试', REDACTION_VALUE_LIMIT: '敏感值数量达到处理保护上限，原文未截断' });
-  Object.assign(processingErrors, { PROCESSING_INTERRUPTED: '后台处理连续中断，已保留原文，可重新处理', REDACTION_CAPACITY: '脱敏副本空间不足，已保留原文，可释放空间后重试' });
+  Object.assign(processingErrors, { PROCESSING_INTERRUPTED: '后台处理连续中断，已保留原文，可重新处理', REDACTION_CAPACITY: '脱敏副本空间不足，已保留原文，可释放空间后重试', PROCESSING_DISABLED: '后台完整性检查已关闭，原文已保留' });
   reasons.storage_failed = '存储写入失败，未保存新日志';
   reasons.processor_busy = '归档处理繁忙，已跳过新日志';
   reasons.processor_memory = '归档处理内存不足，已跳过新日志';
@@ -24,7 +24,7 @@
     const time = value => value ? new Date(value).toLocaleString('zh-CN', { timeZone: status?.timezone || 'Asia/Shanghai', hour12: false }) : '尚无记录';
     const tool = (name, title, attrs = '') => `<button class="icon-button" type="button" title="${esc(title)}" aria-label="${esc(title)}" ${attrs}>${icon(name)}</button>`;
     const endedAbnormally = row => !row.complete && row.upstream_status === 'completed' && row.completion_source !== 'masked' && ['read_error','closed_early','session_closed'].includes(row.reason);
-    const badge = row => `<span class="cl-badge ${row.complete ? 'green' : 'amber'}">${row.complete ? '完整采集' : endedAbnormally(row) ? '传输结束未确认' : row.original || row.masked ? '部分采集' : '正文缺失'}</span>${row.upstream_status === 'completed' ? `<span class="cl-badge green">${row.completion_source === 'masked' ? '副本含完成事件' : '上游已完成'}</span>` : row.upstream_status === 'failed' ? '<span class="cl-badge amber">上游执行失败</span>' : row.upstream_status === 'incomplete' ? '<span class="cl-badge amber">上游未完整完成</span>' : ''}${row.processing_pending ? '<span class="cl-badge amber">原文已保存 · 待处理</span>' : row.processing_error ? '<span class="cl-badge amber">处理异常</span>' : row.inspection_warnings?.length ? '<span class="cl-badge amber">部分内容未检查</span>' : ''}`;
+    const badge = row => `<span class="cl-badge ${row.complete ? 'green' : 'amber'}">${row.complete ? '完整采集' : endedAbnormally(row) ? '传输结束未确认' : row.original || row.masked ? '部分采集' : '正文缺失'}</span>${row.upstream_status === 'completed' ? `<span class="cl-badge green">${row.completion_source === 'masked' ? '副本含完成事件' : '上游已完成'}</span>` : row.upstream_status === 'failed' ? '<span class="cl-badge amber">上游执行失败</span>' : row.upstream_status === 'incomplete' ? '<span class="cl-badge amber">上游未完整完成</span>' : ''}${row.processing_pending ? '<span class="cl-badge amber">原文已保存 · 待处理</span>' : row.processing_error === 'PROCESSING_DISABLED' ? '<span class="cl-badge amber">后台检查已关闭</span>' : row.processing_error ? '<span class="cl-badge amber">处理异常</span>' : row.inspection_warnings?.length ? '<span class="cl-badge amber">部分内容未检查</span>' : ''}`;
     const facts = values => `<dl class="cl-facts">${values.map(([key, value]) => `<div><dt>${esc(key)}</dt><dd>${esc(value)}</dd></div>`).join('')}</dl>`;
     const empty = text => `<div class="cl-empty">${esc(text)}</div>`;
     function run(task) { Promise.resolve().then(task).catch(error => { if (error.name !== 'AbortError' && isActive()) { $('notice').textContent = error.message; toast(error.message, 'error'); } }); }
@@ -92,7 +92,7 @@
       else if (!detail && data.items.length) await openDetail(data.items[0].id);
       } catch(error) { checkCurrent(); throw error; }
       finally {
-        if (current === seq && !signal.aborted && isActive() && (status?.metadataIndex?.ready === false || status?.processingPending > 0)) {
+        if (current === seq && !signal.aborted && isActive() && (status?.metadataIndex?.ready === false || status?.policy?.backgroundCheckEnabled !== false && status?.processingPending > 0)) {
           indexTimer = setTimeout(() => { if (current === seq && isActive()) run(load); },5000);
         }
       }
@@ -112,10 +112,10 @@
     function renderDetail() {
       if (!detail) return;
       const limited = Boolean(detail.inspection_warnings?.length);
-      const processingTitle = detail.processing_error ? '处理异常 · ' + (processingErrors[detail.processing_error] || '处理异常') : detail.redaction_outdated ? '脱敏规则已有更新' : '可读文本已处理 · 部分内容未检查';
-      const retained = !detail.original ? '未保留原文，无法重新识别全部敏感信息' : detail.retry_available ? '已保留加密原文，支持按当前规则重处理' : detail.processing_error || detail.redaction_outdated ? '已保留加密原文' : '已保留加密原文，当前规则已处理';
+      const processingTitle = detail.processing_error === 'PROCESSING_DISABLED' ? '后台完整性检查已关闭' : detail.processing_error ? '处理异常 · ' + (processingErrors[detail.processing_error] || '处理异常') : detail.redaction_outdated ? '脱敏规则已有更新' : '可读文本已处理 · 部分内容未检查';
+      const retained = detail.processing_error === 'PROCESSING_DISABLED' ? '已保留加密原文，尚未执行后台检查' : !detail.original ? '未保留原文，无法重新识别全部敏感信息' : detail.retry_available ? '已保留加密原文，支持按当前规则重处理' : detail.processing_error || detail.redaction_outdated ? '已保留加密原文' : '已保留加密原文，当前规则已处理';
       $('inspector').innerHTML = `<div class="cl-detail-heading"><div><code>${detail.request_id}</code><h2>${esc(detail.model || detail.protocol + ' 请求')}</h2><p>${badge(detail)} · ${esc(detail.protocol)} · ${esc(modeNames[detail.mode])} · 策略 v${detail.policy_version}</p></div>${tool('x','关闭请求详情','data-cl-action="close-detail"')}</div>${facts([['用户 / Key',`#${detail.user_id} / #${detail.key_id}`],['上游账号',detail.account_id ? '#' + detail.account_id : '未提供'],['时间',time(detail.at)],['耗时',num(detail.duration_ms) + ' ms'],['上游 Host',detail.host || '未提供'],['路径',detail.path]])}
-        ${detail.processing_pending ? '<div class="cl-notice cl-processing" role="status">原文已加密保存，等待后台处理；处理完成前暂停推送。</div>' : ''}
+        ${detail.processing_pending ? '<div class="cl-notice cl-processing" role="status">原文已加密保存，等待后台检查；原文推送不受影响，脱敏推送需等待检查完成。</div>' : ''}
         ${detail.reason ? `<div class="cl-notice amber">${esc(reasons[detail.reason] || detail.reason)}</div>` : ''}
         ${detail.upstream_status === 'completed' ? `<div class="cl-notice ${detail.complete ? '' : 'amber'}">${detail.completion_source === 'masked' ? '脱敏副本中有有效完成事件；原文未保留，来源按副本注明。' : '已解析并核对上游应用完成事件。'}${!detail.complete ? ' 原始采集仍标记异常，不能据此证明请求、响应或用户端逐字节完整，也不会放宽推送完整性条件。' : ''} · ${esc(detail.upstream_evidence)}</div>` : ''}
         ${detail.processing_error || detail.redaction_outdated || limited ? `<div class="cl-notice amber cl-processing" role="status"><div><strong>${esc(processingTitle)}</strong><span>${esc(retained)} · ${esc(detail.processing_error || (limited ? '含未检查内容，暂停脱敏推送' : '旧副本暂停脱敏推送'))} · 处理策略 v${detail.processing_policy_version}</span>${limited ? '<span>部分内容原样保留，其内部未检查；其他可读文本已按该副本规则处理。</span>' : ''}${detail.retry_blocked === 'user_excluded' ? '<span>该用户已排除，不能重新处理</span>' : detail.retry_blocked === 'model_excluded' ? '<span>该模型不在采集名单中，不能重新处理</span>' : ''}</div><button type="button" class="button secondary" data-cl-action="reprocess" title="处理失败或规则更新后可重处理；重复处理无法检查图片或解密模型上下文" ${!detail.retry_available || reprocessing.has(detail.id) ? 'disabled' : ''}>${icon('refresh-cw')}${reprocessing.has(detail.id) ? '处理中' : '重新处理'}</button></div>` : detail.processing_policy_version ? `<p class="cl-muted">脱敏策略 v${detail.processing_policy_version} · ${esc(time(detail.processed_at))}</p>` : ''}
@@ -215,18 +215,26 @@
         <fieldset><legend>排除用户</legend><div class="cl-user-toolbar"><span id="cl-excluded-count"></span><button class="cl-link" type="button" data-cl-action="clear-users">清空选择</button></div><div id="cl-selected-users" class="cl-selected-users"></div><div class="cl-user-search"><input id="cl-user-search" type="search" aria-label="搜索排除用户" placeholder="输入用户名、邮箱或用户 ID" autocomplete="off">${tool('search','搜索排除用户','data-cl-action="search-users"')}</div><div id="cl-users" role="group" aria-label="不采集的用户"></div><p class="cl-muted">所选用户全部 Key 均不采集，不保存正文、元数据、索引、会话或缺口。保存时也会丢弃尚未入库的请求；历史记录按原保留期处理。</p></fieldset>
         <fieldset><legend>采集模型</legend><label class="cl-setting"><span>仅记录所选模型</span><input name="modelFilterEnabled" type="checkbox" role="switch" ${value.modelFilterEnabled ? 'checked' : ''}></label><label class="cl-model-list">模型名单<textarea name="allowedModels" rows="9" maxlength="20099" aria-label="允许记录的模型" spellcheck="false" placeholder="gpt-6.1-sol&#10;claude-fable-5-1&#10;gemini-carbon">${esc(value.allowedModels.join('\n'))}</textarea></label><label class="cl-setting"><span>Kimi K3 及后续版本</span><input name="kimiK3Plus" type="checkbox" ${value.kimiK3Plus ? 'checked' : ''}></label><p class="cl-muted">按实际上游模型匹配，忽略大小写和空格，兼容 Fable / Opus 简称。名单外或模型无法识别时不新增归档；历史记录保留。空名单且未勾选 Kimi 时不记录任何模型。</p></fieldset>
         <fieldset><legend>保存版本</legend><div class="cl-modes">${Object.entries(modeNames).map(([id,label]) => `<label><input type="radio" name="mode" value="${id}" ${value.mode === id ? 'checked' : ''}>${label}</label>`).join('')}</div><p class="cl-muted">原文含完整敏感内容，仅管理员可读。处理异常或仍有未检查内容时保留加密原文；仅脱敏记录成功且无未检查内容后才移除临时原文。</p></fieldset>
+        <fieldset><legend>后台完整性检查</legend><label class="cl-setting"><span>启用后台检查</span><input name="backgroundCheckEnabled" type="checkbox" role="switch" ${value.backgroundCheckEnabled !== false ? 'checked' : ''}></label><p class="cl-muted">关闭后仅允许“仅原文”模式：新日志仍会保存原文并可汇总推送，但不执行上游完成状态、EOF 和传输诊断检查；已有待处理队列暂停，重新开启后继续。关闭检查不会减少已保存正文占用。</p></fieldset>
         <fieldset><legend>脱敏规则</legend><div class="cl-rules">${[['email','邮箱地址'],['phone','电话号码'],['secret','密码、凭据与验证码'],['identity','身份证、护照与证件'],['financial','银行卡与金融账户'],['personal','姓名、地址与个人资料'],['ip','IPv4 / IPv6 地址'],['device','设备与社交标识']].map(([id,label]) => `<label>${label}<input name="${id}" type="checkbox" ${value[id] ? 'checked' : ''}></label>`).join('')}</div><p class="cl-muted">姓名、地址等依赖字段或文字标签识别。已识别协议图片、签名和加密推理原样保留并提示未检查，加密压缩上下文同样保留；其他无法处理的媒体、文件或加密内容保留原文并标记异常。</p><div id="cl-custom-rules"></div><button type="button" class="button secondary" data-cl-action="add-rule">${icon('plus')}添加文本规则</button></fieldset>
         <fieldset><legend>容量与保留</legend><div class="cl-policy-grid"><label>保留天数（0 为永久）<input name="retention" type="number" min="0" max="365" value="${value.retention}" required></label><label>对话日志实际占用上限 (GiB)<input name="capacity" type="number" min="1" max="1024" value="${value.capacity}" required></label><label>磁盘预留（应急保护 GiB）<input name="reserve" type="number" min="0" max="1024" value="${value.reserve}" required></label></div><p class="cl-muted">容量上限按 archive.sqlite、WAL 和 SHM 的实际文件占用判断；计入容量仅用于参考。磁盘预留是整机写入前的独立应急保护，外部监控仍可根据整机空间动态调整本上限。空间不足时停止保存新日志，保留历史。</p></fieldset><p id="cl-policy-error" class="form-error" role="alert"></p><footer><button id="cl-save" class="button primary" type="submit">${icon('save')}保存策略</button><button class="button secondary" type="button" data-cl-action="discard-policy">放弃更改</button></footer></form>`;
       for (const rule of value.custom) addRule(rule);
       updateExcluded();
       $('policy-form').addEventListener('input', markDirty);
-      $('policy-form').addEventListener('change', event => { if (event.target.matches('[data-cl-user]')) { const id = Number(event.target.dataset.clUser); event.target.checked ? excluded.add(id) : excluded.delete(id); updateExcluded(); } markDirty(); });
+      $('policy-form').addEventListener('change', event => { if (event.target.matches('[data-cl-user]')) { const id = Number(event.target.dataset.clUser); event.target.checked ? excluded.add(id) : excluded.delete(id); updateExcluded(); } syncBackgroundCheck(); markDirty(); });
       $('policy-form').addEventListener('submit', event => { event.preventDefault(); run(savePolicy); });
       $('user-search').addEventListener('input', () => { clearTimeout(searchTimer); searchTimer = setTimeout(() => run(searchUsers), 350); });
       $('user-search').addEventListener('keydown', event => { if (event.key === 'Enter') { event.preventDefault(); run(searchUsers); } });
       const cleanupSection = document.createElement('section'); cleanupSection.id = 'cl-model-cleanup'; cleanupSection.className = 'clp-section cl-model-cleanup';
       $('policy').append(cleanupSection); renderCleanup();
       refreshIcons();
+      syncBackgroundCheck();
+    }
+    function syncBackgroundCheck() {
+      const form = $('policy-form'), toggle = form?.elements.backgroundCheckEnabled, mode = form?.elements.mode?.value;
+      if (!toggle) return;
+      if (mode !== 'original') { toggle.checked = true; toggle.disabled = true; }
+      else toggle.disabled = false;
     }
     function markDirty() { dirty = true; if ($('dirty')) $('dirty').textContent = '有未保存更改'; renderCleanup(); }
     function renderCleanup() {
@@ -289,7 +297,7 @@
     }
     async function savePolicy() {
       if (saving) return;
-      const data = new FormData($('policy-form')), body = { ...policy, enabled:data.has('enabled'), mode:data.get('mode'), excludedUserIds:[...excluded], modelFilterEnabled:data.has('modelFilterEnabled'), allowedModels:String(data.get('allowedModels')).split(/\r?\n/).map(value => value.trim()).filter(Boolean), kimiK3Plus:data.has('kimiK3Plus'), retention:Number(data.get('retention')), capacity:Number(data.get('capacity')), reserve:Number(data.get('reserve')), overflow:'stop', custom:[...$('custom-rules').children].map(row => ({ from:row.querySelector('[data-rule-from]').value, to:row.querySelector('[data-rule-to]').value })) };
+      const data = new FormData($('policy-form')), mode = String(data.get('mode')), body = { ...policy, enabled:data.has('enabled'), mode, backgroundCheckEnabled:mode !== 'original' || data.has('backgroundCheckEnabled'), excludedUserIds:[...excluded], modelFilterEnabled:data.has('modelFilterEnabled'), allowedModels:String(data.get('allowedModels')).split(/\r?\n/).map(value => value.trim()).filter(Boolean), kimiK3Plus:data.has('kimiK3Plus'), retention:Number(data.get('retention')), capacity:Number(data.get('capacity')), reserve:Number(data.get('reserve')), overflow:'stop', custom:[...$('custom-rules').children].map(row => ({ from:row.querySelector('[data-rule-from]').value, to:row.querySelector('[data-rule-to]').value })) };
       for (const field of ['email','phone','secret','ip','identity','financial','personal','device']) body[field] = data.has(field);
       const epoch = lifecycle;
       saving = true; $('policy-error').textContent = ''; $('policy-form').querySelectorAll('input,button,select,textarea').forEach(node => { node.disabled = true; });
