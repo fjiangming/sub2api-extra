@@ -86,6 +86,9 @@ test('migration preserves old encrypted rows, key, policy and history without in
   const request = f.store.payload(row.id,'original','request').body;
   f.store.db.exec("UPDATE cl_records SET original=NULL,masked=NULL,reason='redaction_failed',complete=0");
   removeMetadata(f.store);
+  // Simulate a pre-background-check schema: the current partial index depends
+  // on columns that the legacy fixture intentionally removes below.
+  f.store.db.exec('DROP INDEX IF EXISTS cl_disabled_records');
   for (const column of ['processing_error','processing_policy_version','processed_at']) f.store.db.exec('ALTER TABLE cl_records DROP COLUMN ' + column);
   f.store.close(); f.store = new ConversationLogStore(f.directory).initialize();
   while (!f.store.backfillMetadata().done) { /* The real reader migrates history in background steps. */ }
