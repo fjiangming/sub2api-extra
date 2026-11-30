@@ -1,5 +1,15 @@
 # 个性化功能维护台账
 
+## 2026-11-30：原文推送绕过脱敏处理积压的自动入队阻塞
+
+用户反馈大量“原文已保存、待处理”的完整采集没有进入实时汇总 / 推送队列。本轮只修改运营中心自动推送门禁、回归测试和说明文档；未修改主站采集协议、服务器配置或生产数据。
+
+- `operations-center/src/conversation-push-store.js`：自动扫描在 `source=original` 且原文副本已保存、采集范围满足当前 `complete / reason` 门禁时，不再因 `processing_pending` 阻塞游标；脱敏来源仍等待处理完成。原文版本不依赖脱敏时间戳，处理完成后不会使已入队原文任务失效。
+- `operations-center/tests/conversation-push-schedule.test.js`、`operations-center/tests/conversation-push.test.js`、`operations-center/tests/conversation-reception.test.js`：覆盖原文待处理时实时入队，以及脱敏来源继续让行的回归边界。
+- `operations-center/docs/conversation-jsonl-push.md`、`operations-center/docs/conversation-reliability.md`：说明原文推送与脱敏处理分离、送达后清理仍等待处理完成。
+
+该路径只读取紧凑元数据并改变运营中心推送队列，不读取或修改主站请求正文链路；后台处理仍继续生成脱敏副本，确认送达后的本地清理不会删除仍处于 `processing_pending` 的记录。验证：推送与调度定向回归通过；完整对话测试 **437 项全部通过**；本轮未提交 GitHub、未构建镜像、未更新服务器。
+
 ## 2026-11-28：将供应商分组设置收拢到消费毛利
 
 用户要求移除成本分析中独立的“供应商分组消费”Tab，把收益率和分组明细保留在每日供应商账号消费抽屉，并将供应商简称、上游超出主站消费提醒及收益率低于阈值提醒统一放到“消费毛利”页。提醒策略继续按供应商分组报表全局生效，不增加供应商级别开关；供应商简称保留，因为它实际参与主站账号名称匹配。

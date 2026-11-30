@@ -160,6 +160,18 @@ test('due records recheck processing, metadata, collection scope and original fa
   assert(f.push.list().fallbacks.some(row => row.code === 'PROCESSING_FAILED'));
 });
 
+test('realtime original delivery queues complete raw copies while redaction is pending', t => {
+  const f = setup(t); configure(f, { automaticMode: 'realtime', source: 'original', captureScope: 'complete' });
+  const pending = event('realtime-original-pending', { at: today }); f.store.receive(pending);
+  const result = f.push.scanAutomatic();
+  assert.equal(result.created, 1);
+  assert.equal(f.push.automaticStatus().waiting, 0);
+  const job = f.push.list({ status: 'pending' }).items.find(item => item.record_id === pending.id);
+  assert(job);
+  assert.equal(job.source, 'original');
+  assert.equal(f.store.detail(pending.id).processing_pending, 1);
+});
+
 test('archive deletion and retention remove delayed references even on a connection without foreign keys', t => {
   const f = setup(t); configure(f); const row = ingest(f, 'daily-delete'); f.push.scanAutomatic();
   f.push.db.pragma('foreign_keys = OFF'); f.push.db.prepare('DELETE FROM cl_records WHERE id=?').run(row.id);
@@ -198,9 +210,9 @@ test('daily JSONL batches span automatic scans without premature sealing and pre
   assert.equal(f.push.list({ status: 'sent' }).total, 126);
 });
 
-test('manual JSONL history is not held by a daily automatic record still being processed', async t => {
+test('manual JSONL history is not held by a daily masked record still being processed', async t => {
   const receiver = await s3Receiver(); t.after(() => receiver.close());
-  const f = setup(t); configure(f, { allowPrivateNetwork: true, webhook: { enabled: false },
+  const f = setup(t); configure(f, { source: 'masked', allowPrivateNetwork: true, webhook: { enabled: false },
     s3: { enabled: true, endpoint: receiver.url, bucket: 'fictional-daily', prefix: '', accessKeyId: 'fictional-id', secretAccessKey: 'fictional-secret', jsonl: { uploadMiBPerSecond: 64 } } });
   f.service = new ConversationPushService(f.push);
   const pending = event('daily-manual-jsonl-pending', { at: today }); f.store.receive(pending); f.push.scanAutomatic();

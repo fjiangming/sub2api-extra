@@ -223,7 +223,7 @@ test('explicitly including unconfirmed transport preserves raw errors, diagnosti
 });
 
 test('preview and automatic queues use marked original fallbacks and preserve exclusion gates',t=>{
-  const f=setup(t);configure(f,{automatic:true,captureScope:'all'});
+  const f=setup(t);configure(f,{automatic:true,captureScope:'all',source:'masked'});
   const failed=event('skip-failed',{response:Buffer.from('{invalid').toString('base64')}),warning=event('skip-warning'),outdated=event('skip-outdated'),missing=event('skip-missing'),excluded=event('skip-excluded',{user_id:3});
   for(const row of [failed,warning,outdated,missing,excluded])f.store.ingest(row);
   f.store.db.prepare('UPDATE cl_records SET inspection_warnings=? WHERE id=?').run('["OPAQUE_IMAGE"]',warning.id);

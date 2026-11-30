@@ -226,8 +226,12 @@ class ConversationPushStore {
       let created=0,pending=this.pendingCount();
       const publish=row=>{
         if (!row.id || !row.fingerprint) return 'preparing';
-        // Keep the receipt cursor behind unfinished processing; publication must not lose automatic delivery.
-        if (row.processing_pending) return 'processing';
+        // Raw delivery does not depend on redaction. Let a complete original
+        // copy enter the queue while masking catches up; masked delivery still
+        // keeps the cursor behind unfinished processing.
+        const originalReady = policy.source === 'original' && row.original &&
+          (policy.captureScope === 'all' || row.complete && !row.reason);
+        if (row.processing_pending && !originalReady) return 'processing';
         const reason=!this.allowed(row,archivePolicy)?'COLLECTION_EXCLUDED':this.blockedReason(row,policy.source,archivePolicy,policy);
         if(!reason){
           const needed=targets.filter(target=>!this.db.prepare(`SELECT 1 FROM ${historySource} WHERE id=?`).get(this.jobId(row,policy,target)));
