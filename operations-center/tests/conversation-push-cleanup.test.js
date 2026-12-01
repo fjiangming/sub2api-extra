@@ -8,7 +8,7 @@ const Database = require('better-sqlite3');
 const { EventEmitter } = require('node:events');
 const { fixture, event, rawRequest, rawResponse } = require('./conversation-logs-fixture');
 const { s3Receiver } = require('./conversation-s3-fixture');
-const { ConversationLogStore } = require('../src/conversation-log-store');
+const { ConversationLogStore, bodyDigest } = require('../src/conversation-log-store');
 const { ConversationPushStore } = require('../src/conversation-push-store');
 const { ConversationPushService } = require('../src/services/conversation-push-service');
 const { ConversationPushSupervisor } = require('../src/services/conversation-push-supervisor');
@@ -45,6 +45,15 @@ async function deliveredRows(f, count, extra = {}) {
     f.enqueue(row); await f.service.tick();
   }
   return rows;
+}
+function enqueueReceived(f, seed, destinations = ['webhook'], extra = {}) {
+  const row = event(seed, { at: f.push.now(), policy_version: f.store.policy().version, ...extra });
+  if (row.capture_version === 2) row.body_sha256 = bodyDigest({ request: Buffer.from(row.request, 'base64'),
+    response: Buffer.from(row.response, 'base64'), frames: row.frames.map(frame => ({ ...frame, body: Buffer.from(frame.body, 'base64') })) });
+  assert(f.store.receive(row).accepted);
+  const input = { filter: { search: row.id }, destinations }, preview = f.push.preview(input);
+  f.push.enqueue({ ...input, previewToken: preview.previewToken, batchId: crypto.randomUUID() });
+  return row;
 }
 
 test('cleanup is explicit, legacy policies stay off and older clients preserve the saved setting', t => {
@@ -119,6 +128,204 @@ test('cancelled sibling jobs and unfinished processing retain the record', async
   const g = setup(t), pending = event('processing-hold'); g.enqueue(pending); await g.service.tick();
   g.store.db.prepare('UPDATE cl_records SET processing_pending=1 WHERE id=?').run(pending.id);
   assert.equal(g.push.cleanup.step().reason, 'processing'); assert(exists(g, pending));
+});
+
+for (const mode of ['original', 'dual']) test('paused checks release an already delivered pending original captured in ' + mode + ' mode', async t => {
+  const f = setup(t); f.store.configure({ ...f.store.policy(), mode });
+  const row = enqueueReceived(f, 'paused-cleanup-' + mode, ['webhook'], { capture_version: 2 });
+  const original = f.store.db.prepare('SELECT original FROM cl_records WHERE id=?').get(row.id).original;
+  let sends = 0;
+  f.service.transport.send = async () => { sends++; return { status: 'sent', httpStatus: 200 }; };
+  await f.service.tick();
+  assert.equal(f.push.cleanup.step().reason, 'processing');
+  assert.deepEqual(f.store.db.prepare('SELECT original FROM cl_records WHERE id=?').get(row.id).original, original);
+  f.store.configure({ ...f.store.policy(), enabled: false, mode: 'original', backgroundCheckEnabled: false });
+  f.advance();
+  assert.equal(f.push.cleanup.batch({ maxMs: 1000 }).deleted, 1);
+  assert(!exists(f, row)); assert.equal(f.store.policy().enabled, false); assert.equal(f.store.policy().backgroundCheckEnabled, false);
+  for (const table of ['cl_processing', 'cl_push_jobs', 'cl_push_cleanup_queue']) {
+    assert.equal(f.store.db.prepare(`SELECT COUNT(*) n FROM ${table} WHERE record_id=?`).get(row.id).n, 0);
+  }
+  assert.equal(f.push.cleanup.status().deleted, 1); assert.equal(f.push.list({ status: 'sent' }).total, 1);
+  assert.equal(f.store.db.prepare('SELECT body_sha256 FROM cl_delivered_records WHERE id=?').get(row.id).body_sha256, row.body_sha256);
+  assert.equal(f.store.processPending(row.id), false);
+  f.service.maintain(); await f.service.tick(); assert.equal(sends, 1);
+  f.store.configure({ ...f.store.policy(), enabled: true });
+  assert(f.store.receive(row).duplicate); assert(!exists(f, row));
+});
+
+test('paused cleanup resumes old deferred rows after restart without resetting the queue or sending again', async t => {
+  const f = setup(t), row = enqueueReceived(f, 'paused-cleanup-restart');
+  await f.service.tick(); assert.equal(f.push.cleanup.step().reason, 'processing');
+  f.store.configure({ ...f.store.policy(), enabled: false, backgroundCheckEnabled: false });
+  const key = fs.readFileSync(f.store.directory + '/archive.key');
+  await f.service.stop(); f.store.close(); f.advance(3 * 86400000);
+  f.store = new ConversationLogStore(f.directory, { now: f.push.now }).initialize();
+  f.push = new ConversationPushStore(f.store, { now: f.push.now }).initialize();
+  let sends = 0;
+  f.service = new ConversationPushService(f.push, { transport: { send: async () => { sends++; throw new Error('must not resend'); } } });
+  assert.deepEqual(fs.readFileSync(f.store.directory + '/archive.key'), key);
+  assert.equal(f.store.detail(row.id).processing_pending, 1);
+  assert.equal(f.store.db.prepare('SELECT reason FROM cl_push_cleanup_queue WHERE record_id=?').get(row.id).reason, 'processing');
+  f.service.maintain(); await f.service.tick();
+  assert(!exists(f, row)); assert.equal(sends, 0);
+  assert.equal(f.push.list({ status: 'sent' }).total, 1); assert.equal(f.store.hasPending(), false);
+});
+
+test('legacy original receipts without an explicit delivery source can release paused pending data', async t => {
+  const f = setup(t), row = enqueueReceived(f, 'paused-legacy-receipt'); await f.service.tick();
+  f.store.db.prepare("UPDATE cl_push_jobs SET envelope_version=1,delivery_source='',delivery_version='',delivery_metadata=NULL WHERE record_id=?").run(row.id);
+  f.store.configure({ ...f.store.policy(), backgroundCheckEnabled: false });
+  assert(f.push.cleanup.step().deleted); assert(!exists(f, row)); assert.equal(f.store.hasPending(), false);
+  const receipt = f.store.db.prepare('SELECT source,delivery_source,envelope_version FROM cl_push_receipts').get();
+  assert.deepEqual(receipt, { source: 'original', delivery_source: '', envelope_version: 1 });
+});
+
+test('checks may stay disabled across later captures without stranding old or newly skipped records', async t => {
+  const f = setup(t), first = enqueueReceived(f, 'long-paused-old');
+  f.store.configure({ ...f.store.policy(), backgroundCheckEnabled: false });
+  await f.service.tick(); assert(f.push.cleanup.step().deleted); assert(!exists(f, first));
+  for (let n = 0; n < 3; n++) {
+    f.advance(86400000);
+    const row = enqueueReceived(f, 'long-paused-new-' + n);
+    assert.equal(f.store.detail(row.id).processing_pending, 0);
+    assert.equal(f.store.detail(row.id).processing_error, 'PROCESSING_DISABLED');
+    await f.service.tick(); assert(f.push.cleanup.step().deleted); assert(!exists(f, row));
+  }
+  assert.equal(f.store.policy().backgroundCheckEnabled, false); assert.equal(f.store.hasPending(), false);
+  assert.equal(f.push.list({ status: 'sent' }).total, 4);
+  assert.equal(f.store.db.prepare('SELECT COUNT(*) n FROM cl_push_cleanup_queue').get().n, 0);
+});
+
+for (const guard of ['checks_resumed', 'legacy_checks_enabled', 'masked_source', 'masked_delivery', 'missing_original']) {
+  test('pending cleanup preserves inspection-dependent data with checks paused: ' + guard, async t => {
+    const f = setup(t, guard === 'masked_source' ? { source: 'masked' } : {});
+    const row = enqueueReceived(f, 'paused-dependent-' + guard); await f.service.tick();
+    f.store.configure({ ...f.store.policy(), backgroundCheckEnabled: false });
+    if (guard === 'checks_resumed') f.store.configure({ ...f.store.policy(), backgroundCheckEnabled: true });
+    if (guard === 'legacy_checks_enabled') {
+      const policy = { ...f.store.policy() }; delete policy.backgroundCheckEnabled;
+      f.store.db.prepare('UPDATE cl_policies SET body=? WHERE version=?').run(f.store.seal(policy, 'policy:' + policy.version), policy.version);
+    }
+    if (guard === 'masked_delivery') {
+      const saved = f.store.db.prepare('SELECT fingerprint,processed_at,processing_policy_version FROM cl_record_metadata WHERE id=?').get(row.id);
+      f.store.db.prepare("UPDATE cl_push_jobs SET delivery_source='masked',delivery_version=? WHERE record_id=?").run(f.push.version(saved, 'masked'), row.id);
+    }
+    if (guard === 'missing_original') f.store.db.prepare('UPDATE cl_records SET original=NULL WHERE id=?').run(row.id);
+    assert.equal(f.push.cleanup.step().reason, 'processing'); assert(exists(f, row));
+    assert(f.store.hasPending()); assert.equal(f.store.db.prepare('SELECT COUNT(*) n FROM cl_push_receipts').get().n, 0);
+  });
+}
+
+for (const guard of ['pending', 'failed', 'cancelled', 'uncertain_http', 'rejected_http', 'changed_target', 'changed_content', 'changed_delivery_version', 'new_target', 'cleanup_off', 'push_off']) {
+  test('paused original cleanup still requires unchanged confirmed delivery: ' + guard, async t => {
+    const f = setup(t), row = enqueueReceived(f, 'paused-delivery-' + guard); await f.service.tick();
+    f.store.configure({ ...f.store.policy(), backgroundCheckEnabled: false });
+    const original = f.store.db.prepare('SELECT original FROM cl_records WHERE id=?').get(row.id).original;
+    if (['pending', 'failed', 'cancelled'].includes(guard)) f.store.db.prepare('UPDATE cl_push_jobs SET status=? WHERE record_id=?').run(guard, row.id);
+    if (['uncertain_http', 'rejected_http'].includes(guard)) f.store.db.prepare('UPDATE cl_push_jobs SET http_status=? WHERE record_id=?').run(guard === 'uncertain_http' ? 0 : 503, row.id);
+    if (guard === 'changed_target') f.push.configure({ ...f.push.policy(), webhook: { ...f.push.policy().webhook, url: 'https://other.example/logs' } });
+    if (guard === 'changed_content') f.store.db.prepare('UPDATE cl_records SET fingerprint=? WHERE id=?').run('changed-fingerprint', row.id);
+    if (guard === 'changed_delivery_version') f.store.db.prepare('UPDATE cl_push_jobs SET delivery_version=? WHERE record_id=?').run('stale-version', row.id);
+    if (guard === 'new_target') f.push.configure({ ...f.push.policy(), s3: { ...f.push.policy().s3, enabled: true, endpoint: 'https://s3.example/', bucket: 'test-bucket', accessKeyId: 'fictional', secretAccessKey: 'fictional' } });
+    if (guard === 'cleanup_off') f.push.configure({ ...f.push.policy(), deleteAfterPush: false });
+    if (guard === 'push_off') f.push.configure({ ...f.push.policy(), enabled: false });
+    assert.equal(f.push.cleanup.step().deleted, false); assert(exists(f, row));
+    assert.deepEqual(f.store.db.prepare('SELECT original FROM cl_records WHERE id=?').get(row.id).original, original);
+    assert(f.store.hasPending()); assert.equal(f.store.db.prepare('SELECT COUNT(*) n FROM cl_push_receipts').get().n, 0);
+  });
+}
+
+test('paused checks do not bypass a configured custom sibling or an unfinished manual batch', async t => {
+  const f = setup(t);
+  f.push.configure({ ...f.push.policy(), platforms: [{ id: 'archive_two', type: 'webhook', name: 'Second archive', enabled: true, url: 'https://second.example/logs', token: '' }] });
+  const row = enqueueReceived(f, 'paused-custom-sibling', ['webhook', 'archive_two']);
+  await f.service.tick(); f.store.configure({ ...f.store.policy(), backgroundCheckEnabled: false });
+  assert.equal(f.push.cleanup.step().reason, 'delivery_pending'); assert(exists(f, row));
+  await f.service.tick(); f.advance(); assert(f.push.cleanup.step().deleted); assert(!exists(f, row));
+  assert.equal(f.push.list({ status: 'sent' }).total, 2);
+
+  const g = setup(t), rows = ['one', 'two'].map(seed => event('paused-batch-' + seed, { policy_version: g.store.policy().version }));
+  for (const next of rows) assert(g.store.receive(next).accepted);
+  const input = { filter: {}, destinations: ['webhook'] }, preview = g.push.preview(input);
+  g.push.enqueue({ ...input, previewToken: preview.previewToken, batchId: crypto.randomUUID() });
+  await g.service.tick(); g.store.configure({ ...g.store.policy(), backgroundCheckEnabled: false });
+  assert.equal(g.push.cleanup.step().reason, 'delivery_pending'); assert(rows.every(next => exists(g, next)));
+  await g.service.tick(); g.advance(); assert.equal(g.push.cleanup.batch({ maxMs: 1000 }).deleted, 2);
+});
+
+test('paused cleanup yields to worker priority, payload readers and a live processing claim', async t => {
+  const f = setup(t), row = enqueueReceived(f, 'paused-reader-guard'); await f.service.tick();
+  assert.equal(f.store.claimPending(), row.id);
+  f.store.configure({ ...f.store.policy(), enabled: false, backgroundCheckEnabled: false });
+  f.service.canCleanup = () => false; f.service.maintain(); assert(exists(f, row));
+  f.service.canCleanup = () => true;
+  const release = holdPayloads(f.store.db, f.push.now); t.after(release);
+  assert.equal(f.push.cleanup.step().reason, 'reading'); assert(exists(f, row)); release();
+  assert.equal(f.push.cleanup.step().reason, 'processing'); assert(exists(f, row));
+  f.advance(); assert(f.push.cleanup.step().deleted); assert(!exists(f, row));
+  assert.equal(f.store.processPending(row.id), false);
+});
+
+test('a late inspection result cannot resurrect an original deleted after its processing claim expired', async t => {
+  const f = setup(t), row = enqueueReceived(f, 'paused-expired-processor'); await f.service.tick();
+  assert.equal(f.store.claimPending(), row.id);
+  const token = f.store.db.prepare('SELECT token FROM cl_processing WHERE record_id=?').get(row.id).token;
+  const result = f.store.processPending(row.id, { beforeCommit: () => {
+    f.store.configure({ ...f.store.policy(), enabled: false, backgroundCheckEnabled: false });
+    f.advance(); assert(f.push.cleanup.step().deleted);
+  } });
+  assert.equal(result, false); assert(!exists(f, row)); assert.equal(f.store.hasPending(), false);
+  assert.equal(f.store.failPending(row.id, 'REDACTION_MEMORY_PRESSURE', token), false);
+  assert.equal(f.push.list({ status: 'sent' }).total, 1);
+});
+
+test('paused cleanup rolls back the pending task and receipts together on deletion failure', async t => {
+  const f = setup(t), row = enqueueReceived(f, 'paused-delete-retry'); await f.service.tick();
+  f.store.configure({ ...f.store.policy(), backgroundCheckEnabled: false });
+  f.store.db.exec("CREATE TRIGGER fixture_paused_refuse BEFORE DELETE ON cl_records BEGIN SELECT RAISE(ABORT,'paused deletion'); END;");
+  assert.throws(() => f.push.cleanup.batch({ maxMs: 1000 }), /paused deletion/);
+  assert(exists(f, row)); assert(f.store.hasPending()); assert.equal(f.push.cleanup.status().deleted, 0);
+  assert.equal(f.store.db.prepare('SELECT COUNT(*) n FROM cl_push_receipts').get().n, 0);
+  assert.equal(f.store.db.prepare('SELECT COUNT(*) n FROM cl_delivered_records').get().n, 0);
+  f.store.db.exec('DROP TRIGGER fixture_paused_refuse');
+  assert(f.push.cleanup.step().deleted); assert.equal(f.push.cleanup.status().deleted, 1);
+});
+
+test('paused pending originals still require a complete JSONL receipt before cleanup', async t => {
+  let lose = true;
+  const receiver = await s3Receiver({ beforeRequest: (entry, res) => {
+    if (lose && entry.method === 'POST' && entry.query.has('uploadId')) { lose = false; res.end = () => { res.destroy(); return res; }; }
+  } }); t.after(() => receiver.close());
+  const f = setup(t);
+  f.push.configure({ ...f.push.policy(), webhook: { ...f.push.policy().webhook, enabled: false }, allowPrivateNetwork: true, retrySeconds: 5,
+    s3: { ...f.push.policy().s3, enabled: true, endpoint: receiver.url, bucket: 'test-bucket', prefix: '', accessKeyId: 'fictional', secretAccessKey: 'fictional' } });
+  const row = enqueueReceived(f, 'paused-jsonl-receipt', ['s3'], { capture_version: 2 });
+  f.store.configure({ ...f.store.policy(), enabled: false, backgroundCheckEnabled: false });
+  await f.service.stop(); f.service = new ConversationPushService(f.push, { transport: new ConversationPushTransport() });
+  await f.service.jsonl.tick();
+  assert.equal(receiver.completed.length, 1); assert.equal(f.push.cleanup.step().deleted, false); assert(exists(f, row));
+  assert.equal(f.store.detail(row.id).processing_pending, 1);
+  for (let n = 0; n < 3 && f.push.list().items[0].status !== 'sent'; n++) { f.advance(); await f.service.jsonl.tick(); }
+  assert.equal(f.push.list().items[0].status, 'sent');
+  const file = f.service.jsonl.store.list().files[0];
+  for (const corrupted of [{ status: 'streaming' }, { sha256: '' }, { uploaded_bytes: file.bytes - 1 }]) {
+    const [key, value] = Object.entries(corrupted)[0];
+    f.store.db.prepare(`UPDATE cl_push_jsonl_files SET ${key}=? WHERE id=?`).run(value, file.id);
+    assert.equal(f.push.cleanup.step().reason, 'delivery_pending'); assert(exists(f, row));
+    f.store.db.prepare(`UPDATE cl_push_jsonl_files SET ${key}=? WHERE id=?`).run(file[key], file.id); f.advance();
+  }
+  f.store.db.prepare("UPDATE cl_push_cleanup_queue SET next_at=0,reason='processing' WHERE record_id=?").run(row.id);
+  const requests = receiver.requests.length;
+  let permitted = false;
+  f.worker = new ConversationPushSupervisor(f.push, { canCleanup: () => permitted }); f.worker.start();
+  await until(() => f.worker.ready);
+  await new Promise(resolve => setTimeout(resolve, 1300)); assert(exists(f, row));
+  permitted = true; await until(() => !exists(f, row));
+  assert.equal(f.store.hasPending(), false);
+  const receipt = f.store.db.prepare('SELECT object_key,sha256 FROM cl_push_receipts').get();
+  assert.match(receipt.object_key, /\.jsonl$/); assert.match(receipt.sha256, /^[a-f0-9]{64}$/);
+  await f.service.jsonl.tick(); assert.equal(receiver.requests.length, requests); assert.equal(f.push.cleanup.status().deleted, 1);
 });
 
 test('an old completion cannot delete a different record reinserted under the same ID', async t => {

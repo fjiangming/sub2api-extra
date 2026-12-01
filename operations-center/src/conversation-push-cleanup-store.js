@@ -80,7 +80,7 @@ class ConversationPushCleanupStore {
     if (this.db.prepare('SELECT 1 FROM cl_payload_leases WHERE expires_at>? LIMIT 1').get(this.now())) return { deleted: false, reason: 'reading' };
     const candidate = this.db.prepare('SELECT record_id FROM cl_push_cleanup_queue WHERE next_at<=? ORDER BY next_at,record_id LIMIT 1').get(this.now());
     if (!candidate) return { deleted: false };
-    const row = this.db.prepare(`SELECT id,request_id,model,fingerprint,body_sha256,processed_at,processing_pending,processing_policy_version,bytes FROM cl_record_metadata WHERE id=?`).get(candidate.record_id);
+    const row = this.db.prepare(`SELECT id,request_id,model,fingerprint,body_sha256,processed_at,processing_pending,processing_policy_version,original,bytes FROM cl_record_metadata WHERE id=?`).get(candidate.record_id);
     if (!row?.fingerprint) {
       this.db.prepare('UPDATE cl_push_cleanup_queue SET next_at=?,reason=? WHERE record_id=?').run(this.now() + 30000, 'metadata_pending', candidate.record_id);
       return { deleted: false, reason: 'metadata_pending' };
@@ -88,7 +88,16 @@ class ConversationPushCleanupStore {
     if (row.bytes > maxBytes) return { deleted: false, reason: 'budget' };
     const jobs = this.db.prepare(`SELECT id,record_id,destination,target_hash,source,content_version,batch_id,status,attempts,created_at,updated_at,
       http_status,delivery_source,delivery_fallback_reason,delivery_version,envelope_version,jsonl_file_id FROM cl_push_jobs WHERE record_id=?`).all(row.id);
-    let reason = row.processing_pending ? 'processing' : jobs.some(job => job.status !== 'sent' || job.http_status < 200 || job.http_status >= 300) ? 'delivery_pending' : '';
+    let processingRequired = Boolean(row.processing_pending);
+    if (processingRequired && row.original && policy.source === 'original' && jobs.length &&
+      jobs.every(job => job.source === 'original' && (!job.delivery_source || job.delivery_source === 'original'))) {
+      // Paused optional inspection must not retain a confirmed original forever.
+      // A live processing claim still keeps its existing 30-second window.
+      const archivePolicy = this.archive.policy();
+      processingRequired = archivePolicy.backgroundCheckEnabled !== false || archivePolicy.mode !== 'original' ||
+        Boolean(this.db.prepare('SELECT 1 FROM cl_processing WHERE record_id=? AND attempts>0 AND next_at>?').get(row.id, this.now()));
+    }
+    let reason = processingRequired ? 'processing' : jobs.some(job => job.status !== 'sent' || job.http_status < 200 || job.http_status >= 300) ? 'delivery_pending' : '';
     const targets = [...new Set([...jobs.map(job=>job.destination),...policyTargets(policy).filter(target=>target.enabled&&(target.id==='s3'||target.id==='webhook')).map(target=>target.id)])];
     if (!jobs.length) reason = 'delivery_pending';
     for (const id of targets) {
