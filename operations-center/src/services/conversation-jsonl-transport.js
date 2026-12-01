@@ -9,10 +9,12 @@ const { S3Client, CreateMultipartUploadCommand, UploadPartCommand, CompleteMulti
 const { NodeHttpHandler } = require('@smithy/node-http-handler');
 const { failure, failureResult } = require('./conversation-push-transport');
 const { jsonlChunks } = require('./conversation-jsonl-format');
-const { abortable, pacedBody } = require('./conversation-jsonl-flow');
+const { abortable, delay, pacedBody } = require('./conversation-jsonl-flow');
+const { PART_BYTES, validCheckpoint } = require('./conversation-jsonl-checkpoint');
 const { deliveryBody } = require('./conversation-envelope');
 
-const PART_BYTES = 8 * 1024 ** 2;
+const PART_ATTEMPTS = 3;
+const PART_RETRY_MS = 250;
 
 async function session(transport, policy, outerSignal, guard, operation) {
   const target = policy.s3, baseUrl = new URL(target.endpoint), pinned = new Map();
@@ -82,16 +84,9 @@ async function sendJsonl(transport, policy, file, envelopes, signal, {
       if (!created.UploadId) throw failure('MULTIPART_INVALID');
       uploadId = created.UploadId; await onCreated(uploadId);
     }
-    if (restoredParts.length && !file.upload_id) throw failure('MULTIPART_CHECKPOINT_INVALID');
     const initial = getFile() || file;
-    let restoredBytes = 0;
-    for (const [index, part] of restoredParts.entries()) {
-      if (part.number !== index + 1 || !Number.isSafeInteger(part.bytes) || part.bytes < 1 || part.bytes > PART_BYTES ||
-        typeof part.etag !== 'string' || !part.etag || part.etag.length > 4096 || !/^[A-Za-z0-9+/]{43}=$/.test(part.sha256) ||
-        restoredBytes + part.bytes > initial.bytes || part.bytes !== PART_BYTES && restoredBytes + part.bytes !== initial.bytes) throw failure('MULTIPART_CHECKPOINT_INVALID');
-      restoredBytes += part.bytes;
-    }
-    if (restoredParts.length !== (file.uploaded_parts || 0) || restoredBytes !== (file.uploaded_bytes || 0)) throw failure('MULTIPART_CHECKPOINT_INVALID');
+    if (!validCheckpoint({ ...initial, upload_id: file.upload_id, uploaded_parts: file.uploaded_parts,
+      uploaded_bytes: file.uploaded_bytes }, restoredParts)) throw failure('MULTIPART_CHECKPOINT_INVALID');
     const upload = { ...target, UploadId: uploadId }, parts = [], hash = crypto.createHash('sha256');
     const buffer = Buffer.allocUnsafe(PART_BYTES); let offset = 0, bytes = 0, records = 0, sinceYield = 0;
     const sendPart = async () => {
@@ -105,22 +100,34 @@ async function sendJsonl(transport, policy, file, envelopes, signal, {
         if (saved.bytes !== body.length || saved.sha256 !== checksum) throw failure('JSONL_CONTENT_CHANGED');
         etag = saved.etag;
       } else {
-        const stream = pacedBody(body, rate, signal);
-        try {
-          const part = await request(new UploadPartCommand({ ...upload, PartNumber: number, Body: stream, ContentLength: body.length, ChecksumSHA256: checksum }),
-            Math.ceil(body.length * 1000 / rate));
-          if (!part.ETag) throw failure('MULTIPART_INVALID');
-          etag = part.ETag;
-          await onPart({ number, bytes: body.length, etag, sha256: checksum }, uploadId);
-        } finally { stream.destroy(); }
+        // Retain this bounded buffer across transient failures instead of
+        // rereading and decrypting the entire confirmed prefix for each retry.
+        for (let attempt = 0; attempt < PART_ATTEMPTS; attempt++) {
+          await checkpoint(); await guard();
+          const stream = pacedBody(body, rate, signal);
+          try {
+            const part = await request(new UploadPartCommand({ ...upload, PartNumber: number, Body: stream, ContentLength: body.length, ChecksumSHA256: checksum }),
+              Math.ceil(body.length * 1000 / rate));
+            if (!part.ETag) throw failure('MULTIPART_INVALID');
+            etag = part.ETag;
+          } catch (error) {
+            const result = failureResult(error);
+            if (signal?.aborted || attempt + 1 === PART_ATTEMPTS || !result.retryable ||
+              !['TIMEOUT', 'NETWORK_FAILED', 'HTTP_REJECTED'].includes(result.errorCode)) throw error;
+          } finally { stream.destroy(); }
+          if (etag) break;
+          await checkpoint();
+          await delay(PART_RETRY_MS * 2 ** attempt, signal);
+        }
+        await onPart({ number, bytes: body.length, etag, sha256: checksum }, uploadId);
       }
       parts.push({ PartNumber: number, ETag: etag, ChecksumSHA256: checksum }); offset = 0;
     };
     for await (let envelope of envelopes) {
       await checkpoint(); await guard(); records++;
+      const current = getFile() || file;
       for (const chunk of jsonlChunks(deliveryBody(envelope))) {
         const source = Buffer.from(chunk); hash.update(source); bytes += source.length;
-        const current = getFile() || file;
         if (bytes > current.bytes) throw failure('JSONL_CONTENT_CHANGED');
         for (let index = 0; index < source.length;) {
           const length = Math.min(buffer.length - offset, source.length - index);

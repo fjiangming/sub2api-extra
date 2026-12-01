@@ -10,10 +10,10 @@ const { deliveryBody } = require('./services/conversation-envelope');
 const { processingBudgets } = require('./services/conversation-memory');
 const { prepareWithMemoryWait, withArchiveRetry } = require('./services/conversation-jsonl-flow');
 const { pushMetadataStatus } = require('./services/conversation-metadata');
+const { PART_BYTES, validCheckpoint } = require('./services/conversation-jsonl-checkpoint');
 
-// Start an open-file upload only after one complete multipart part is ready.
-// The source record remains local until the whole object is Complete.
-const STREAMING_START_BYTES = 8 * 1024 ** 2;
+// Older failed manifests receive at most one recovery after this upgrade.
+const RETRY_VERSION = 1;
 
 class ConversationJsonlStore {
   constructor(push, { maxFileBytes, memoryBudget = processingBudgets, memoryWaitMs = 30000 } = {}) {
@@ -43,7 +43,8 @@ class ConversationJsonlStore {
         INSERT OR IGNORE INTO cl_push_jsonl_control VALUES(1,0);`);
       const columns = new Set(this.db.pragma('table_info(cl_push_jsonl_files)').map(row => row.name));
       for (const [name, definition] of [['upload_version','INTEGER NOT NULL DEFAULT 0'],['uploaded_bytes','INTEGER NOT NULL DEFAULT 0'],
-        ['uploaded_parts','INTEGER NOT NULL DEFAULT 0'],['pause_reason',"TEXT NOT NULL DEFAULT ''"],['first_at','INTEGER NOT NULL DEFAULT 0'],['envelope_version','INTEGER NOT NULL DEFAULT 1'],['destination',"TEXT NOT NULL DEFAULT 's3'"]]) {
+        ['uploaded_parts','INTEGER NOT NULL DEFAULT 0'],['pause_reason',"TEXT NOT NULL DEFAULT ''"],['first_at','INTEGER NOT NULL DEFAULT 0'],['envelope_version','INTEGER NOT NULL DEFAULT 1'],['destination',"TEXT NOT NULL DEFAULT 's3'"],
+        ['retry_version','INTEGER NOT NULL DEFAULT 0']]) {
         if (!columns.has(name)) this.db.exec(`ALTER TABLE cl_push_jsonl_files ADD COLUMN ${name} ${definition}`);
       }
       this.db.exec(`DROP INDEX IF EXISTS cl_push_jsonl_open;
@@ -62,7 +63,10 @@ class ConversationJsonlStore {
     return policy.enabled && targets(policy).some(item=>item.type==='s3'&&item.format==='jsonl'&&(!destination||item.id===destination)&&
       (item.enabled||this.db.prepare("SELECT 1 FROM cl_push_jobs WHERE destination=? AND status IN ('pending','buffered','running','failed') LIMIT 1").get(item.id)));
   }
-  get(id) { return this.db.prepare('SELECT * FROM cl_push_jsonl_files WHERE id=?').get(id); }
+  get(id) {
+    this.getStatement ||= this.db.prepare('SELECT * FROM cl_push_jsonl_files WHERE id=?');
+    return this.getStatement.get(id);
+  }
   list() {
     const files = this.db.prepare(`SELECT id,destination,model,day,object_key,source,status,bytes,records,attempts,created_at,updated_at,error_code,http_status,sha256,
       uploaded_bytes,uploaded_parts,pause_reason,first_at,envelope_version
@@ -121,9 +125,9 @@ class ConversationJsonlStore {
       if (file && file.bytes + bytes > limit) { this.seal(file.id); file = null; }
       if (!file) {
         const id = crypto.randomBytes(16).toString('hex'), at = this.now();
-        this.db.prepare(`INSERT INTO cl_push_jsonl_files(id,target_hash,source,model,day,object_key,policy_version,archive_version,status,created_at,updated_at,envelope_version,destination)
-          VALUES(?,?,?,?,?,?,?,?,'open',?,?,?,?)`).run(id, job.target_hash, job.source, envelope.metadata.model, day,
-          objectKey(policy.s3.prefix, day, envelope.metadata.model, at, id), policy.version, this.archive.policy().version, at, at, job.envelope_version,job.destination);
+        this.db.prepare(`INSERT INTO cl_push_jsonl_files(id,target_hash,source,model,day,object_key,policy_version,archive_version,status,created_at,updated_at,envelope_version,destination,retry_version)
+          VALUES(?,?,?,?,?,?,?,?,'open',?,?,?,?,?)`).run(id, job.target_hash, job.source, envelope.metadata.model, day,
+          objectKey(policy.s3.prefix, day, envelope.metadata.model, at, id), policy.version, this.archive.policy().version, at, at, job.envelope_version,job.destination,RETRY_VERSION);
         file = this.get(id);
       }
       const cutoff = this.db.prepare('SELECT flush_before FROM cl_push_jsonl_control WHERE singleton=1').get().flush_before;
@@ -251,8 +255,30 @@ class ConversationJsonlStore {
       const reason = this.invalidReason(file); if (reason) this.cancel(file, reason);
     }
   }
-  recover() { return this.recoverRunning(false); }
-  recoverExpired() { return this.recoverRunning(true); }
+  recover() { return this.recoverRunning(false) + this.recoverLegacyFailures(); }
+  recoverExpired() { return this.recoverRunning(true) + this.recoverLegacyFailures(); }
+  recoverLegacyFailures() {
+    const candidates = this.db.prepare(`SELECT * FROM cl_push_jsonl_files WHERE retry_version=0 AND status='failed'
+      AND (error_code IN ('TIMEOUT','NETWORK_FAILED','DELIVERY_UNKNOWN','UPLOAD_STALLED') OR
+        error_code='HTTP_REJECTED' AND (http_status IN (408,429) OR http_status>=500 AND http_status<600))
+      AND id>? ORDER BY id LIMIT 20`).all(this.legacyRecoveryCursor || '');
+    this.legacyRecoveryCursor = candidates.at(-1)?.id || '';
+    if (!candidates.length) return 0;
+    return this.db.transaction(() => {
+      const policy = this.push.policy(); let recovered = 0;
+      for (const candidate of candidates) {
+        const file = this.get(candidate.id);
+        if (!file || file.retry_version !== 0 || file.status !== 'failed' || file.updated_at !== candidate.updated_at ||
+          file.error_code !== candidate.error_code || file.http_status !== candidate.http_status || !target(policy, file.destination)?.enabled ||
+          !this.enabled(policy, file.destination) ||
+          (file.upload_id && file.upload_version !== 1) || !validCheckpoint(file, this.parts(file)) ||
+          this.invalidReason(file, { full: true })) continue;
+        // Only pre-upgrade manifests receive this recovery, not later failures.
+        this.resumeFailed(file, policy); recovered++;
+      }
+      return recovered;
+    }).immediate();
+  }
   recoverRunning(expired) {
     const at = this.now();
     return this.db.transaction(() => {
@@ -284,27 +310,29 @@ class ConversationJsonlStore {
       const file = this.db.prepare(`SELECT * FROM cl_push_jsonl_files WHERE destination IN (${ids.map(()=>'?').join(',')}) AND status='pending' AND (upload_id='' OR upload_version=1) AND next_at<=? ORDER BY sealed_at,id LIMIT 1`).get(...ids,this.now());
       if (file) {
         const token = crypto.randomUUID();
-        this.db.prepare("UPDATE cl_push_jsonl_files SET status='running',attempts=attempts+1,error_code='',http_status=0,lease_token=?,lease_until=?,updated_at=? WHERE id=? AND status='pending'")
-          .run(token, this.now() + (policy.timeoutSeconds + 30) * 3000, this.now(), file.id);
+        this.db.prepare("UPDATE cl_push_jsonl_files SET status='running',attempts=attempts+1,error_code='',http_status=0,lease_token=?,lease_until=?,updated_at=?,retry_version=? WHERE id=? AND status='pending'")
+          .run(token, this.now() + (policy.timeoutSeconds + 30) * 3000, this.now(), RETRY_VERSION, file.id);
         this.db.prepare("UPDATE cl_push_jobs SET status='buffered',attempts=?,error_code='',http_status=0,updated_at=? WHERE jsonl_file_id=? AND status IN ('buffered','failed')").run(file.attempts + 1, this.now(), file.id);
         return { ...file, attempts: file.attempts + 1, error_code: '', http_status: 0, lease_token: token, streaming: false };
       }
       const openFiles = this.db.prepare(`SELECT * FROM cl_push_jsonl_files WHERE destination IN (${ids.map(()=>'?').join(',')}) AND status='open' AND sealed_at=0
-        AND (upload_id='' OR upload_version=1) AND (bytes>=? OR upload_id!='') ORDER BY CASE WHEN upload_id!='' THEN 0 ELSE 1 END,created_at,id`)
-        .all(...ids, STREAMING_START_BYTES);
+        AND (upload_id='' OR upload_version=1) AND next_at<=? AND bytes-uploaded_bytes>=?
+        ORDER BY CASE WHEN upload_id!='' THEN 0 ELSE 1 END,created_at,id`)
+        .all(...ids, this.now(), PART_BYTES);
       const open = openFiles.find(row => target(policy, row.destination)?.type === 's3' && target(policy, row.destination)?.format === 'jsonl' && target(policy, row.destination)?.jsonl?.streamingUpload);
       if (!open) return null;
       const token = crypto.randomUUID();
-      this.db.prepare("UPDATE cl_push_jsonl_files SET status='streaming',attempts=attempts+1,error_code='',http_status=0,lease_token=?,lease_until=?,updated_at=? WHERE id=? AND status='open' AND sealed_at=0")
-        .run(token, this.now() + (policy.timeoutSeconds + 30) * 3000, this.now(), open.id);
+      this.db.prepare("UPDATE cl_push_jsonl_files SET status='streaming',attempts=attempts+1,error_code='',http_status=0,lease_token=?,lease_until=?,updated_at=?,retry_version=? WHERE id=? AND status='open' AND sealed_at=0")
+        .run(token, this.now() + (policy.timeoutSeconds + 30) * 3000, this.now(), RETRY_VERSION, open.id);
       this.db.prepare("UPDATE cl_push_jobs SET status='buffered',attempts=?,error_code='',http_status=0,updated_at=? WHERE jsonl_file_id=? AND status IN ('buffered','failed')").run(open.attempts + 1, this.now(), open.id);
       return { ...open, attempts: open.attempts + 1, error_code: '', http_status: 0, lease_token: token, streaming: true };
     }).immediate();
   }
   guard(file, policyVersion, archiveVersion) {
-    const current = this.db.prepare(`SELECT status,lease_token,lease_until,
+    this.guardStatement ||= this.db.prepare(`SELECT status,lease_token,lease_until,
       (SELECT version FROM cl_push_policies ORDER BY version DESC LIMIT 1) push_version,
-      (SELECT version FROM cl_policies ORDER BY version DESC LIMIT 1) archive_version FROM cl_push_jsonl_files WHERE id=?`).get(file.id);
+      (SELECT version FROM cl_policies ORDER BY version DESC LIMIT 1) archive_version FROM cl_push_jsonl_files WHERE id=?`);
+    const current = this.guardStatement.get(file.id);
     const activeStatus = file.streaming ? 'streaming' : 'running';
     if (current?.status !== activeStatus || current.lease_token !== file.lease_token || current.push_version !== policyVersion ||
       current.archive_version !== archiveVersion) throw new Error('DELIVERY_INVALIDATED');
@@ -403,19 +431,28 @@ class ConversationJsonlStore {
     }).immediate();
   }
   retry(id) {
-    const file = this.get(id);
-    const policy = this.push.policy();
-    if (!file || file.status !== 'failed' || !this.enabled(policy,file.destination) || policy.source !== file.source || targetHash(policy, file.destination) !== file.target_hash) {
-      throw invalid('请先核对 JSONL 文件、当前目标和日志副本', 'CONVERSATION_PUSH_RETRY_BLOCKED', 409);
-    }
-    const destination = target(policy, file.destination);
-    const resumeStreaming = Boolean(destination?.type === 's3' && destination.format === 'jsonl' && destination.jsonl?.streamingUpload && file.sealed_at === 0);
-    if (!resumeStreaming && file.sealed_at === 0) this.db.prepare("UPDATE cl_push_jsonl_files SET sealed_at=?,updated_at=? WHERE id=? AND status='failed' AND sealed_at=0").run(this.now(), this.now(), id);
-    this.db.transaction(() => {
-      this.db.prepare("UPDATE cl_push_jsonl_files SET status=?,attempts=0,error_code='',next_at=?,updated_at=? WHERE id=? AND status='failed'")
-        .run(resumeStreaming ? 'open' : 'pending', this.now(), this.now(), id);
+    return this.db.transaction(() => {
+      const file = this.get(id), policy = this.push.policy();
+      if (!file || file.status !== 'failed' || !this.enabled(policy,file.destination) || policy.source !== file.source || targetHash(policy, file.destination) !== file.target_hash) {
+        throw invalid('请先核对 JSONL 文件、当前目标和日志副本', 'CONVERSATION_PUSH_RETRY_BLOCKED', 409);
+      }
+      return this.resumeFailed(file, policy);
     }).immediate();
-    return { id, status: resumeStreaming ? 'open' : 'pending' };
+  }
+  resumeFailed(file, policy) {
+    const destination = target(policy, file.destination), at = this.now();
+    const successor = this.db.prepare(`SELECT 1 FROM cl_push_jsonl_files WHERE destination=? AND target_hash=? AND source=? AND model=? AND day=?
+      AND id!=? AND status IN ('open','streaming') AND sealed_at=0 LIMIT 1`)
+      .get(file.destination, file.target_hash, file.source, file.model, file.day, file.id);
+    const resumeStreaming = destination?.jsonl?.streamingUpload && !file.sealed_at && !successor;
+    const status = resumeStreaming ? 'open' : 'pending';
+    // A later open volume already owns new members. Finish the older immutable
+    // manifest rather than merging it or colliding with the unique open index.
+    this.db.prepare(`UPDATE cl_push_jsonl_files SET status=?,attempts=0,error_code='',http_status=0,next_at=?,updated_at=?,
+      sealed_at=CASE WHEN ?='pending' AND sealed_at=0 THEN ? ELSE sealed_at END,pause_reason='',lease_token='',lease_until=0,retry_version=? WHERE id=? AND status='failed'`)
+      .run(status, at, at, status, at, RETRY_VERSION, file.id);
+    this.db.prepare("UPDATE cl_push_jobs SET status='buffered',attempts=0,error_code='',http_status=0,updated_at=? WHERE jsonl_file_id=? AND status IN ('buffered','failed')").run(at, file.id);
+    return { id: file.id, status };
   }
   cleanupMembers() {
     this.db.prepare(`DELETE FROM cl_push_jsonl_parts WHERE rowid IN (SELECT p.rowid FROM cl_push_jsonl_parts p

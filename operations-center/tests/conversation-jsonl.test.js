@@ -508,7 +508,7 @@ test('a lost worker heartbeat rebuilds only the push child and resumes its origi
   assert.equal(done.sha256, crypto.createHash('sha256').update(body).digest('hex'));
   assert.deepEqual(JSON.parse(body), { request_id: row.request_id, request, response: rawResponse });
   const puts = receiver.requests.filter(entry => entry.method === 'PUT');
-  assert.deepEqual(puts.map(entry => entry.query.get('partNumber')), ['1','2','2']);
+  assert.deepEqual(puts.map(entry => entry.query.get('partNumber')), ['1','2','2','2','2']);
   assert(puts.every(entry => entry.query.get('uploadId') === before.upload_id));
   assert.equal(receiver.requests.filter(entry => entry.query.has('uploads')).length, 1);
   assert.equal(f.push.billing.report().summary.files, 1);

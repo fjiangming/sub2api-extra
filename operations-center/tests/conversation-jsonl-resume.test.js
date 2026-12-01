@@ -97,16 +97,16 @@ test('historical capacity receipts are backfilled atomically during concurrent a
 });
 
 test('original fallback choice, reason and multipart prefix survive a process and database restart',async t=>{
-  let failed=false;
+  let failed=true;
   const receiver=await s3Receiver({beforeRequest:async(entry,res)=>{
-    if(entry.method==='PUT'&&entry.query.get('partNumber')==='2'&&!failed){failed=true;return reject(res);}
+    if(entry.method==='PUT'&&entry.query.get('partNumber')==='2'&&failed)return reject(res);
   }});t.after(()=>receiver.close());
   const f=setup(t,receiver);f.push.configure({...f.push.policy(),source:'masked'});
   const row=large(f,'fallback-resume');f.store.db.prepare('UPDATE cl_records SET masked=NULL WHERE id=?').run(row.id);await f.service.jsonl.tick();
   const file=f.jsonl.list().files[0];assert.equal(file.status,'pending');assert.equal(f.jsonl.get(file.id).uploaded_parts,1);
   const member=f.jsonl.db.prepare('SELECT payload_source,fallback_reason FROM cl_push_jsonl_members WHERE file_id=?').get(file.id);
   assert.deepEqual(member,{payload_source:'original',fallback_reason:'COPY_UNAVAILABLE'});
-  await f.restart();f.advance();await f.service.jsonl.tick();
+  await f.restart();failed=false;f.advance();await f.service.jsonl.tick();
   assert.equal(f.jsonl.get(file.id).status,'sent');assert.equal(receiver.completed.length,1);
   assert.equal(puts(receiver).filter(entry=>entry.query.get('partNumber')==='1').length,1);
   const copy=JSON.parse(receiver.completed[0].body.toString());assert.deepEqual(Object.keys(copy),['request_id','request','response']);assert.equal(copy.request_id,row.request_id);
@@ -157,10 +157,10 @@ for (const mode of ['cancellation', 'timeout', 'watchdog']) test(`an SDK part th
   const receiver = await s3Receiver(); t.after(() => receiver.close());
   const f = setup(t, receiver); f.push.configure({ ...f.push.policy(), timeoutSeconds: 3 });
   const row = large(f, 'sdk-ignores-' + mode), send = S3Client.prototype.send;
-  let release, held = false;
+  let release, held = false, partAttempts = 0;
   S3Client.prototype.send = function(command, ...args) {
     if (command instanceof UploadPartCommand && command.input.PartNumber === 2) {
-      held = true; return new Promise(resolve => { release = resolve; });
+      held = true; partAttempts++; return new Promise(resolve => { release = resolve; });
     }
     return send.call(this, command, ...args);
   };
@@ -170,7 +170,8 @@ for (const mode of ['cancellation', 'timeout', 'watchdog']) test(`an SDK part th
     await until(() => held); before = f.jsonl.get(f.jsonl.list().files[0].id);
     if (mode === 'cancellation') f.service.jsonl.invalidate();
     if (mode === 'watchdog') { f.service.jsonl.active.lastCheckpointAt -= 120001; f.service.jsonl.recoverExpired(); }
-    await within(sending, mode === 'timeout' ? 5000 : 2000);
+    await within(sending, mode === 'timeout' ? 13000 : 2000);
+    assert.equal(partAttempts, mode === 'timeout' ? 3 : 1);
     const paused = f.jsonl.get(before.id);
     assert.equal(paused.status, 'pending'); assert.equal(paused.error_code, { cancellation: 'ABORTED', timeout: 'TIMEOUT', watchdog: 'UPLOAD_STALLED' }[mode]);
     assert.equal(paused.upload_id, before.upload_id); assert.equal(paused.uploaded_bytes, 8 * 1024 ** 2);
@@ -577,7 +578,7 @@ for (const legacyVersion of [1,2,3,4]) test(`legacy v${legacyVersion} multipart 
   }
   await f.restart(); fail = false; f.advance(); await f.service.jsonl.tick();
   const done = f.jsonl.get(file.id); assert.equal(done.status, 'sent'); assert.equal(done.uploaded_parts, 2);
-  assert.equal(creates(receiver).length, 1); assert.deepEqual(puts(receiver).map(row => row.query.get('partNumber')), ['1','2','2']);
+  assert.equal(creates(receiver).length, 1); assert.deepEqual(puts(receiver).map(row => row.query.get('partNumber')), ['1','2','2','2','2']);
   assert(puts(receiver).every(entry => entry.query.get('uploadId') === saved.upload_id));
   assert.equal(done.object_key, legacyKey); assert.equal(receiver.completed[0].path, '/test-bucket/' + legacyKey);
   assert(receiver.requests.every(entry => entry.path === '/test-bucket/' + legacyKey));
@@ -597,9 +598,8 @@ test('a lost part receipt overwrites only the unconfirmed part with byte-identic
   } });
   t.after(() => receiver.close()); const f = setup(t, receiver); large(f, 'lost-part');
   await f.service.jsonl.tick(); const file = f.jsonl.list().files[0];
-  assert.equal(f.jsonl.parts(file).length, 1); assert.equal([...receiver.uploads.values()][0].parts.size, 2);
-  f.advance(); await f.service.jsonl.tick();
   assert.equal(f.jsonl.get(file.id).status, 'sent'); assert.equal(creates(receiver).length, 1);
+  assert.equal(file.attempts, 1); assert.equal(f.jsonl.parts(file).length, 0);
   const sent = puts(receiver); assert.deepEqual(sent.map(row => row.query.get('partNumber')), ['1','2','2']);
   assert.deepEqual(sent[1].body, sent[2].body); assert.equal(receiver.completed.length, 1);
 });
