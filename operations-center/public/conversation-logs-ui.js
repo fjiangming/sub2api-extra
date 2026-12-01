@@ -18,6 +18,7 @@
     let pushUi = null, exportUi = null;
     const repairUi = root.ConversationRepairUi.create({api,escapeHtml:esc,icon,refreshIcons,isActive:() => isActive() && tab === 'collection'});
     const clearUi = root.ConversationClearUi.create({api,escapeHtml:esc,icon,refreshIcons,isActive,onChanged:() => { clearDetail(); page = 1; run(load); }});
+    const compactionUi = root.ConversationCompactionUi.create({api,escapeHtml:esc,icon,refreshIcons,isActive:() => isActive() && tab === 'collection',onChanged:() => run(load)});
     let cleanupState = null, cleanupBusy = false, cleanupTimer = null, cleanupController = null;
     const num = value => value === null ? '准备中' : new Intl.NumberFormat('zh-CN').format(value || 0);
     const bytes = value => value >= 1073741824 ? (value / 1073741824).toFixed(2) + ' GiB' : value >= 1048576 ? (value / 1048576).toFixed(2) + ' MiB' : value >= 1024 ? (value / 1024).toFixed(1) + ' KiB' : num(value) + ' B';
@@ -76,7 +77,7 @@
       checkCurrent();
       if (tab === 'push') { await pushUi.load(); return; }
       if (tab === 'policy') { if (!dirty && !saving) renderPolicy(status.policy); await refreshCleanup(); return; }
-      if (tab === 'collection') { renderCollection(); await repairUi.load($('history-repair'),status.policy.version); return; }
+      if (tab === 'collection') { renderCollection(); await compactionUi.load(); await repairUi.load($('history-repair'),status.policy.version); return; }
       if (tab === 'sessions') {
         $('sessions').innerHTML = `<div class="cl-section-heading"><h2>最近会话</h2><span>最多 100 个 · 仅包含有会话标识的请求${data.metadataIndex?.ready === false ? ' · 历史正在准备' : ''}</span></div>${data.items.length ? data.items.map(row => `<button class="cl-session" data-cl-session="${row.session_id}" data-user="${row.user_id}" data-key="${row.key_id}"><strong>用户 #${row.user_id} · Key #${row.key_id}</strong><span>${num(row.turns)} 次请求 / ${num(row.attempts)} 次尝试 · ${esc(time(row.last_at))}</span><code>${row.session_id}</code>${icon('arrow-up-right')}</button>`).join('') : empty(data.metadataIndex?.ready === false ? '历史会话正在准备，请稍候' : '尚无可关联的会话记录')}`;
         refreshIcons(); return;
@@ -90,7 +91,17 @@
       if (detail && !data.items.some(row => row.id === detail.id)) clearDetail();
       if (detail && (policyChanged || detail.processing_pending)) await openDetail(detail.id);
       else if (!detail && data.items.length) await openDetail(data.items[0].id);
-      } catch(error) { checkCurrent(); throw error; }
+      } catch(error) {
+        checkCurrent();
+        if (error.code !== 'COMPACTION_BUSY') throw error;
+        if (tab !== 'collection') { await switchTab('collection'); return; }
+        clearUi.leave(); repairUi.leave();
+        $('notice').textContent = '归档数据库维护中';
+        $('metrics').innerHTML = ''; $('index-notice').hidden = true; $('history-clear').innerHTML = '';
+        $('collection').innerHTML = '<section id="cl-compaction" class="clp-section cl-compaction"></section>';
+        setPageMeta('归档数据库维护');
+        await compactionUi.load();
+      }
       finally {
         if (current === seq && !signal.aborted && isActive() && (status?.metadataIndex?.ready === false || status?.policy?.backgroundCheckEnabled !== false && status?.processingPending > 0)) {
           indexTimer = setTimeout(() => { if (current === seq && isActive()) run(load); },5000);
@@ -208,6 +219,7 @@
       const lastError = status.lastError === 'capacity' && storage && !storage.pauseReason ? '' : status.lastError;
       $('collection').innerHTML = `<div class="cl-section-heading"><h2>采集状态</h2><span>${!status.policy.enabled ? '保存已关闭' : storageNotice() || '已启用保存'}</span></div>${capacityBreakdown}${facts([['最近策略读取',time(status.lastContact)],['归档尝试',num(status.records)],['不完整 / 缺失',num(status.gaps)],['采集端累计丢弃',num(status.collectorDropped)],...space,['保存版本',modeNames[status.policy.mode]],['保留时长',status.policy.retention ? status.policy.retention + ' 天' : '永久'],['正文采集',status.collectorVersion === 2 ? '完整正文 · 无单条截断' : '等待新版采集器'],['最近异常',reasons[lastError] || lastError || '无']])}<div class="cl-notice amber">用户对话优先。内存、队列或存储不足时放弃归档；上游断流只保留实际收到的部分并标记不完整。完整采集不代表模型执行成功。</div>`;
       const section = document.createElement('section'); section.id = 'cl-history-repair'; section.className = 'clp-section cl-model-cleanup'; $('collection').append(section);
+      const compaction = document.createElement('section'); compaction.id = 'cl-compaction'; compaction.className = 'clp-section cl-compaction'; $('collection').append(compaction);
     }
     function renderPolicy(value) {
       policy = value; excluded = new Set(value.excludedUserIds); users.clear(); dirty = false;
@@ -327,7 +339,7 @@
     }
     async function switchTab(value) {
       if (!['requests','sessions','collection','policy','push'].includes(value)) return;
-      if (value !== tab) { ++searchSeq; userController?.abort(); clearTimeout(searchTimer); clearTimeout(cleanupTimer); cleanupController?.abort(); clearDetail(); pushUi.leave(); repairUi.leave(); }
+      if (value !== tab) { ++searchSeq; userController?.abort(); clearTimeout(searchTimer); clearTimeout(cleanupTimer); cleanupController?.abort(); clearDetail(); pushUi.leave(); repairUi.leave(); compactionUi.leave(); }
       tab = value;
       for (const id of ['requests','sessions','collection','policy','push']) { $(id).hidden = id !== tab; $('tab-' + id).setAttribute('aria-selected',String(id === tab)); $('tab-' + id).tabIndex = id === tab ? 0 : -1; }
       await load();
@@ -357,7 +369,7 @@
       if (action === 'remove-rule') { node.closest('.cl-custom-rule').remove(); markDirty(); }
       if (action === 'discard-policy') { dirty = false; run(load); }
     }
-    function leave() { ++seq; ++detailSeq; ++searchSeq; ++lifecycle; controller?.abort(); detailController?.abort(); userController?.abort(); cleanupController?.abort(); clearTimeout(indexTimer); clearTimeout(cleanupTimer); cleanupState = null; cleanupBusy = false; pushUi?.leave(); exportUi?.leave(); repairUi.leave(); clearUi.leave(); clearTimeout(searchTimer); payloads.clear(); detail = null; report = null; dirty = false; if ($('index-notice')) $('index-notice').hidden = true; for (const id of ['inspector','list','sessions','collection','policy','metrics','notice','history-clear']) if ($(id)) $(id).innerHTML = ''; }
+    function leave() { ++seq; ++detailSeq; ++searchSeq; ++lifecycle; controller?.abort(); detailController?.abort(); userController?.abort(); cleanupController?.abort(); clearTimeout(indexTimer); clearTimeout(cleanupTimer); cleanupState = null; cleanupBusy = false; pushUi?.leave(); exportUi?.leave(); repairUi.leave(); clearUi.leave(); compactionUi.leave(); clearTimeout(searchTimer); payloads.clear(); detail = null; report = null; dirty = false; if ($('index-notice')) $('index-notice').hidden = true; for (const id of ['inspector','list','sessions','collection','policy','metrics','notice','history-clear']) if ($(id)) $(id).innerHTML = ''; }
     function reset() { leave(); status = null; policy = null; users.clear(); excluded.clear(); sessionFilter = null; page = 1; tab = 'requests'; container.innerHTML = ''; init(); }
     init(); return { load, leave, reset };
   }

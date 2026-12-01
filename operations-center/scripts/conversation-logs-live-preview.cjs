@@ -12,6 +12,7 @@ const { ConversationCleanupService } = require('../src/services/conversation-cle
 const { ConversationRepairService } = require('../src/services/conversation-repair-service');
 const { ConversationReadService } = require('../src/services/conversation-read-service');
 const { ConversationExportService } = require('../src/services/conversation-export-service');
+const { ConversationCompactionService } = require('../src/services/conversation-compaction-service');
 
 async function startPreview({port = Number(process.env.CONVERSATION_PREVIEW_PORT || 19907),pushTransport,compatibilityExamples = false} = {}) {
   const f = fixture();
@@ -48,16 +49,18 @@ async function startPreview({port = Number(process.env.CONVERSATION_PREVIEW_PORT
   f.store.collectorPolicy(0,'2');
   const auth = new AuthService(f.config);
   const pushStore = new ConversationPushStore(f.store).initialize();
-  const archive = new ConversationArchiveService(f.store);
-  const canPush = () => archive.idleForHistory;
+  let compaction = null;
+  const archive = new ConversationArchiveService(f.store,{canWork:() => !compaction?.busy});
+  const canPush = () => !compaction?.busy && archive.idleForHistory;
   const canCleanup = () => !cleanup.child && !repair.busy && !read.active && !read.queue.length && !read.draining && !exporter.active && !exporter.queue.length && !exporter.draining;
   const push = pushTransport ? new ConversationPushService(pushStore,{transport:pushTransport,canWork:canPush,canCleanup}) : new ConversationPushSupervisor(pushStore,{canWork:canPush,canCleanup});
-  const cleanup = new ConversationCleanupService(f.store,{canWork:() => !archive.busy && !archive.processingBusy});
-  const repair = new ConversationRepairService(f.store,{canWork:() => archive.idleForHistory && !cleanup.child && !read.active && !read.queue.length && !read.draining && !exporter.active && !exporter.queue.length && !exporter.draining});
-  const read = new ConversationReadService(f.store,{configured:true,canWork:() => !archive.busy && !archive.processingBusy && !cleanup.child && !repair.busy});
-  const exporter = new ConversationExportService(f.store,auth,{canWork:() => archive.idleForHistory && !cleanup.child && !repair.busy && !read.active && !read.queue.length && !read.draining});
+  const cleanup = new ConversationCleanupService(f.store,{canWork:() => !compaction?.busy && !archive.busy && !archive.processingBusy});
+  const repair = new ConversationRepairService(f.store,{canWork:() => !compaction?.busy && archive.idleForHistory && !cleanup.child && !read.active && !read.queue.length && !read.draining && !exporter.active && !exporter.queue.length && !exporter.draining});
+  const read = new ConversationReadService(f.store,{configured:true,canWork:() => !compaction?.busy && !archive.busy && !archive.processingBusy && !cleanup.child && !repair.busy});
+  const exporter = new ConversationExportService(f.store,auth,{canWork:() => !compaction?.busy && archive.idleForHistory && !cleanup.child && !repair.busy && !read.active && !read.queue.length && !read.draining});
+  compaction = new ConversationCompactionService(f.store,{canStart:() => canCleanup() && !archive.busy && !archive.processingBusy && !push.pending?.size && !push.active && !push.testing && !push.jsonl.active});
   await archive.start();
-  const app = createApp({config:f.config,auth,database:{},conversations:f.store,conversationArchive:archive,conversationRead:read,conversationExport:exporter,conversationPush:push,conversationCleanup:cleanup,conversationRepair:repair,messages:f.messages,settings:{getStatus:() => ({setupRequired:false})}});
+  const app = createApp({config:f.config,auth,database:{},conversations:f.store,conversationArchive:archive,conversationRead:read,conversationExport:exporter,conversationPush:push,conversationCleanup:cleanup,conversationRepair:repair,conversationCompaction:compaction,messages:f.messages,settings:{getStatus:() => ({setupRequired:false})}});
   const outer = express();
   outer.get('/preview',async (req,res,next) => { try { await auth.login(req,res,{username:f.config.adminUser,password:f.config.adminPassword}); res.redirect('/#conversations'); } catch(error) { next(error); } });
   outer.use(app);
@@ -71,7 +74,7 @@ async function startPreview({port = Number(process.env.CONVERSATION_PREVIEW_PORT
   repair.start();
   read.start();
   let stopped = false;
-  return {port:server.address().port,fixture:f,push,archive,cleanup,repair,read,exporter,raw,async stop() { if (stopped) return; stopped = true; await exporter.stop(); await read.stop(); await repair.stop(); await cleanup.stop(); await push.stop(); await archive.stop(); auth.close(); await new Promise(resolve => server.close(resolve)); f.close(); }};
+  return {port:server.address().port,fixture:f,push,archive,cleanup,repair,read,exporter,compaction,raw,async stop() { if (stopped) return; stopped = true; await compaction.stop(); await exporter.stop(); await read.stop(); await repair.stop(); await cleanup.stop(); await push.stop(); await archive.stop(); auth.close(); await new Promise(resolve => server.close(resolve)); f.close(); }};
 }
 if (require.main === module) startPreview({compatibilityExamples:true}).then(preview => {
   console.log(`Conversation archive formal-page preview (fictional local data): http://127.0.0.1:${preview.port}/preview`);

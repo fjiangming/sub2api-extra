@@ -1,5 +1,17 @@
 # 个性化功能维护台账
 
+## 2026-12-02：手动压缩对话归档数据库并保留小步自动回收
+
+用户要求评估自动归还磁盘空间的资源影响，并在影响较大时增加手动按钮。完整 VACUUM 会重写有效页面并锁住归档写入，不自动执行；保留原有低频增量回收。只修改运营中心，不部署、不连接生产执行压缩、不修改生产策略。
+
+- `operations-center/src/services/conversation-compaction.js`、`conversation-compaction-service.js`、`conversation-compaction-worker.js`：增加管理员显式确认的独立低优先级压缩进程和单例持久状态。保存及推送均关闭、无推送 / 检查 / 历史维护 / 读取租约和在途操作、磁盘临时空间估算加预留通过后才接受；子进程再次复核版本 / 条件，检查数据库完整性、原位事务式 VACUUM 及 checkpoint，不替换 / 删除数据库或密钥，不改正文、凭证、防重和计费记录。进程堆 / SQLite cache 有界，支持停止、超时、低空间中止和重启后标记中断，不自动重跑重操作。
+- `operations-center/src/server.js`、`src/app.js`、`services/conversation-archive-service.js`：接入维护优先级门禁，压缩期间暂停归档后台写入 / 读取任务派发，拒绝采集写入和策略等变更；启动 / 停止接口沿用管理员认证、CSRF 和限流，停进程后才恢复调度，主站及其他业务模块不重启。
+- `operations-center/public/conversation-compaction-ui.js`、`conversation-logs-ui.js`、`conversation-logs.css`、`index.html`：在采集状态增加压缩入口、前置条件、确认、任务阶段 / 回收结果、停止和轮询，维护中刷新仍可查看状态和停止，更新相关静态资源版本；使用既有按钮 / Lucide / 布局，不虚构百分比或承诺零影响。
+- `operations-center/package.json`、`tests/conversation-compaction.test.js`、`tests/conversation-compaction-worker-fixture.cjs`：纳入新模块语法检查及真实 SQLite / 子进程 / 管理接口回归。`operations-center/scripts/conversation-logs-live-preview.cjs`：本地虚构数据预览接入相同维护门禁；`scripts/conversation-compaction-browser-check.cjs`：桌面 / 手机 / 深色模式实际确认、停止和压缩回归。
+- `operations-center/docs/conversation-space-recovery.md`（新增）、`docs/conversation-logs.md`、`docs/conversation-jsonl-push.md`、`operations-center/README.md`：记录自动 / 手动释放、容量仍按物理占用判断、显式关闭 / 恢复开关的流程、资源估算和停止 / 故障边界；同步既有自动回收压力分支的实际页数，不改自动回收频率或配额。
+
+验证：新增压缩专项 **23 项全部通过**，运营中心全量 **1002 项全部通过，零失败 / 零跳过**；`npm run check`（含前后置检查）与 `git diff --check` 通过。真实 SQLite 实测回收超过 7 MiB 的空闲页，逐表核对原密文、密钥、策略、送达 / 防重 / 计费记录不变，重新开启后新日志继续上传且已送达记录不重复发送；覆盖各项门禁、策略竞争、读取锁、写锁快退、真实 VACUUM 取消的提交 / 回滚边界、子进程取消 / 超时 / 低空间回滚与重启不重跑。浏览器在 1440px 桌面、390px / 320px 手机和深色模式通过确认 / 停止、维护中刷新继续控制、真实压缩、结果持久化及无溢出验证。仅使用本地虚构数据，未连接生产或真实 Bucket；保留 Provider Monitor 既有未提交测试与八份未跟踪说明。验证阶段未提交或部署；用户随后明确授权提交 GitHub，本轮仅提交并推送上述空间回收改动，不部署服务器，也未执行生产压缩。
+
 ## 2026-12-01：后台检查长期关闭时清理已送达的旧待处理原文
 
 用户要求修复后台检查关闭后旧 `processing_pending` 持续阻塞成功后清理的问题，并在验证完成后授权提交并推送 GitHub。本轮只修改运营中心，不修改主站、生产数据 / 配置、后台检查开关或自动保存状态；不部署服务器。

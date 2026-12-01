@@ -153,3 +153,6 @@
 #cl-push input:not([type=checkbox]),#cl-push select { box-sizing: border-box; }
 @media (max-width:860px) { .clp-targets { grid-template-columns: minmax(0,1fr); gap: 0; } }
 @media (max-width:420px) { .clp-pair { grid-template-columns: minmax(0,1fr); }.clp-batches > div { grid-template-columns: minmax(0,1fr) 32px; }.clp-batches span { grid-column: 1; }.clp-batches button { grid-column: 2; grid-row: 1 / 3; } }
+.cl-compaction .cl-section-heading { flex-wrap: wrap; gap: 12px; }
+.cl-compaction .cl-section-heading h2 { font-size: 16px; }
+.cl-compaction .cl-section-heading button { max-width: 100%; white-space: normal; }

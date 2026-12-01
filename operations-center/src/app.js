@@ -142,7 +142,7 @@ function frameAncestorSources(config) {
   return [...sources];
 }
 
-function createApp({ config, database, auth, inspector, metrics, profiles, latency, requestErrors, telemetry, costAnalysis, dailyProfit, supplierGroups, providerMonitor, accounting, cashFlow, messages, domainAccess, groupMonitor, conversations, conversationArchive, conversationRead, conversationExport, conversationPush, conversationCleanup, conversationRepair, billingRecovery, billingImports, storage, retention, scheduler, sub2api, settings }) {
+function createApp({ config, database, auth, inspector, metrics, profiles, latency, requestErrors, telemetry, costAnalysis, dailyProfit, supplierGroups, providerMonitor, accounting, cashFlow, messages, domainAccess, groupMonitor, conversations, conversationArchive, conversationRead, conversationExport, conversationPush, conversationCleanup, conversationRepair, conversationCompaction, billingRecovery, billingImports, storage, retention, scheduler, sub2api, settings }) {
   const app = express();
   if (config.trustProxy) app.set('trust proxy', 1);
   app.disable('x-powered-by');
@@ -277,6 +277,12 @@ function createApp({ config, database, auth, inspector, metrics, profiles, laten
     if (!conversations) return next(new AppError('CONVERSATION_UNAVAILABLE', '对话归档暂不可用', { status: 503 }));
     next();
   };
+  app.use('/api/conversation-logs', (req, _res, next) => {
+    if (conversationCompaction?.busy && !['GET','HEAD'].includes(req.method) && !/^\/compaction\/[^/]+\/cancel$/.test(req.path)) {
+      return next(new AppError('COMPACTION_BUSY', '归档数据库维护中，暂不接受归档写入或策略修改', { status: 503 }));
+    }
+    next();
+  });
   app.get('/api/conversation-logs/collector-policy', conversationCollectorAuth, (req, res) => res.json(conversations.collectorPolicy(req.get('x-conversation-dropped'), req.get('x-conversation-collector-version'), Boolean(conversationArchive))));
   app.post('/api/conversation-logs/ingest', conversationCollectorAuth,
     (req, res, next) => conversationArchive ? conversationArchive.proxy(req, res, next) : next(),
@@ -326,8 +332,10 @@ function createApp({ config, database, auth, inspector, metrics, profiles, laten
   });
 
   api.use('/conversation-logs', (_req, _res, next) => conversations ? next() : next(new AppError('CONVERSATION_UNAVAILABLE', '对话归档暂不可用', { status: 503 })));
-  const readConversation = fallback => (req,res,next) => conversationRead
-    ? conversationRead.proxy(req,res,next,req.originalUrl.slice('/api/conversation-logs'.length)) : fallback(req,res);
+  const readConversation = fallback => (req,res,next) => {
+    if (conversationCompaction?.busy) return next(new AppError('COMPACTION_BUSY', '归档数据库维护中，请稍后读取日志', { status: 503 }));
+    return conversationRead ? conversationRead.proxy(req,res,next,req.originalUrl.slice('/api/conversation-logs'.length)) : fallback(req,res);
+  };
   api.get('/conversation-logs/status', readConversation((_req, res) => res.json({ ...conversations.status(), configured: Boolean(config.conversationLogs?.token) })));
   api.get('/conversation-logs/policy', (_req, res) => res.json(conversations.policy()));
   api.put('/conversation-logs/policy', csrf, (req, res) => {
@@ -337,6 +345,10 @@ function createApp({ config, database, auth, inspector, metrics, profiles, laten
   });
   api.use('/conversation-logs/model-cleanup', (_req, _res, next) => conversationCleanup ? next() : next(new AppError('CONVERSATION_CLEANUP_UNAVAILABLE', '历史清理后台暂不可用', { status: 503 })));
   const conversationCleanupLimiter = rateLimit({ windowMs: 60000, limit: 20, standardHeaders: 'draft-8', legacyHeaders: false });
+  api.use('/conversation-logs/compaction', (_req, _res, next) => conversationCompaction ? next() : next(new AppError('COMPACTION_UNAVAILABLE', '数据库压缩暂不可用', { status: 503 })));
+  api.get('/conversation-logs/compaction', (_req, res) => res.json(conversationCompaction.status()));
+  api.post('/conversation-logs/compaction', csrf, conversationCleanupLimiter, (req, res) => res.status(202).json(conversationCompaction.request(req.body)));
+  api.post('/conversation-logs/compaction/:id/cancel', csrf, conversationCleanupLimiter, (req, res) => res.json(conversationCompaction.cancel(req.params.id)));
   api.get('/conversation-logs/model-cleanup', (_req, res) => res.json(conversationCleanup.status()));
   api.post('/conversation-logs/model-cleanup', csrf, conversationCleanupLimiter, (req, res) => {
     const result = conversationCleanup.request(req.body);

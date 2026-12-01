@@ -47,6 +47,7 @@ const { ConversationLogStore } = require('./conversation-log-store');
 const { ConversationArchiveService } = require('./services/conversation-archive-service');
 const { ConversationPushStore } = require('./conversation-push-store');
 const { ConversationPushSupervisor } = require('./services/conversation-push-supervisor');
+const { ConversationCompactionService } = require('./services/conversation-compaction-service');
 const { ConversationCleanupService } = require('./services/conversation-cleanup-service');
 const { ConversationRepairService } = require('./services/conversation-repair-service');
 const { ConversationReadService } = require('./services/conversation-read-service');
@@ -60,11 +61,12 @@ async function main() {
   const conversationStore = new ConversationLogStore(config.dataDir, { timezone: config.sub2apiTimezone });
   try { conversations = conversationStore.initialize(); }
   catch { conversationStore.close(); console.warn('conversation archive unavailable: CONVERSATION_INITIALIZATION_FAILED'); }
-  const conversationArchive = conversations ? new ConversationArchiveService(conversations) : null;
+  let conversationCompaction = null;
+  const conversationArchive = conversations ? new ConversationArchiveService(conversations, { canWork: () => !conversationCompaction?.busy }) : null;
   if (conversationArchive) conversationArchive.start().catch(() => console.warn('conversation processor unavailable: CONVERSATION_PROCESSOR_START_FAILED'));
   let conversationCleanup = null;
   let conversationRepair = null;
-  const conversationPushForegroundAvailable = () => !conversationCleanup?.child && !conversationRepair?.busy && !conversationRead?.active && !conversationRead?.queue.length && !conversationRead?.draining
+  const conversationPushForegroundAvailable = () => !conversationCompaction?.busy && !conversationCleanup?.child && !conversationRepair?.busy && !conversationRead?.active && !conversationRead?.queue.length && !conversationRead?.draining
     && !conversationExport?.active && !conversationExport?.queue.length && !conversationExport?.draining;
   const conversationPushCleanupAvailable = () => conversationPushForegroundAvailable() && !conversationArchive?.busy && !conversationArchive?.processingBusy;
   let conversationPush = null;
@@ -76,18 +78,18 @@ async function main() {
     catch { console.warn('conversation push unavailable: CONVERSATION_PUSH_INITIALIZATION_FAILED'); }
   }
   if (conversations) {
-    try { conversationCleanup = new ConversationCleanupService(conversations, { canWork: () => !conversationArchive?.busy && !conversationArchive?.processingBusy }); }
+    try { conversationCleanup = new ConversationCleanupService(conversations, { canWork: () => !conversationCompaction?.busy && !conversationArchive?.busy && !conversationArchive?.processingBusy }); }
     catch { console.warn('conversation cleanup unavailable: CONVERSATION_CLEANUP_INITIALIZATION_FAILED'); }
   }
   if (conversations) {
-    try { conversationRepair = new ConversationRepairService(conversations,{canWork:() => conversationArchive?.idleForHistory && !conversationCleanup?.child
+    try { conversationRepair = new ConversationRepairService(conversations,{canWork:() => !conversationCompaction?.busy && conversationArchive?.idleForHistory && !conversationCleanup?.child
       && !conversationRead?.active && !conversationRead?.queue.length && !conversationRead?.draining
       && !conversationExport?.active && !conversationExport?.queue.length && !conversationExport?.draining}); }
     catch { console.warn('conversation repair unavailable: CONVERSATION_REPAIR_INITIALIZATION_FAILED'); }
   }
   const conversationRead = conversations ? new ConversationReadService(conversations, {
     configured:Boolean(config.conversationLogs?.token),
-    canWork:() => !conversationArchive?.busy && !conversationArchive?.processingBusy && !conversationCleanup?.child && !conversationRepair?.busy
+    canWork:() => !conversationCompaction?.busy && !conversationArchive?.busy && !conversationArchive?.processingBusy && !conversationCleanup?.child && !conversationRepair?.busy
   }) : null;
   const database = createDatabase(config);
   const groupMonitorStore = new GroupMonitorStore(config.dataDir, { key: settingsStore.key });
@@ -130,9 +132,18 @@ async function main() {
     onAdminTokenCleared: (token) => sub2api.clearRuntimeToken(token)
   });
   const conversationExport = conversations ? new ConversationExportService(conversations,auth,{
-    canWork:() => conversationArchive?.idleForHistory && !conversationCleanup?.child && !conversationRepair?.busy
+    canWork:() => !conversationCompaction?.busy && conversationArchive?.idleForHistory && !conversationCleanup?.child && !conversationRepair?.busy
       && !conversationRead?.active && !conversationRead?.queue.length && !conversationRead?.draining
   }) : null;
+  if (conversations) {
+    try { conversationCompaction = new ConversationCompactionService(conversations, {
+      canStart: () => !conversationArchive?.busy && !conversationArchive?.processingBusy && !conversationCleanup?.child && !conversationRepair?.busy
+        && !conversationPush?.pending?.size
+        && !conversationRead?.active && !conversationRead?.queue.length && !conversationRead?.draining
+        && !conversationExport?.active && !conversationExport?.queue.length && !conversationExport?.draining
+    }); }
+    catch { console.warn('conversation compaction unavailable: COMPACTION_INITIALIZATION_FAILED'); }
+  }
   const inspector = new SchemaInspector(database.read);
   const billingImportStore = new BillingImportStore(billingRecoveryStore);
   billingImportStore.initialize();
@@ -188,7 +199,7 @@ async function main() {
     sub2api
   });
   const app = createApp({
-    config, database, auth, inspector, metrics, profiles, latency, requestErrors, telemetry, costAnalysis, dailyProfit, supplierGroups, providerMonitor, accounting, cashFlow, messages, domainAccess, groupMonitor, conversations, conversationArchive, conversationRead, conversationExport, conversationPush, conversationCleanup, conversationRepair, billingRecovery, billingImports, storage, retention, scheduler, sub2api, settings
+    config, database, auth, inspector, metrics, profiles, latency, requestErrors, telemetry, costAnalysis, dailyProfit, supplierGroups, providerMonitor, accounting, cashFlow, messages, domainAccess, groupMonitor, conversations, conversationArchive, conversationRead, conversationExport, conversationPush, conversationCleanup, conversationRepair, conversationCompaction, billingRecovery, billingImports, storage, retention, scheduler, sub2api, settings
   });
   const server = http.createServer(app);
   server.requestTimeout = 120000;
@@ -219,6 +230,7 @@ async function main() {
     stopping = true;
     console.info(`operations-center shutting down (${signal})`);
     scheduler.stop();
+    await conversationCompaction?.stop();
     await groupMonitor?.stop();
     await conversationExport?.stop();
     await conversationRead?.stop();

@@ -13,7 +13,7 @@ class ConversationArchiveService {
     this.child = null; this.port = 0; this.busy = ''; this.stopped = false; this.pending = new Set();
     this.secret = crypto.randomBytes(32).toString('hex');
     if (role === 'receive') this.processor = new ConversationArchiveService(archive, { timeoutMs, memoryBudgetBytes, role: 'process',
-      processingIntervalMs, canWork: () => !this.busy && Date.now() - (this.lastReceive || 0) >= 100 });
+      processingIntervalMs, canWork: () => this.canWork() && !this.busy && Date.now() - (this.lastReceive || 0) >= 100 });
   }
   get processingBusy() { return Boolean(this.processor?.busy); }
   get processingPending() {
