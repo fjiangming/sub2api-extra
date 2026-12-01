@@ -1,5 +1,16 @@
 # 个性化功能维护台账
 
+## 2026-12-01：将上游 0.2.26 兼容分支合入 main
+
+用户现在要求把独立兼容分支全部同步到运营中心 main、验证提交后删除本轮新建分支。将 `codex/compat-upstream-v0.2.26-20261201` 的 `b5a9ad55c731d15539b9a2ee56ee25a115af2c43` 合入 main `98b083e6dd4562a24580a009c8f1b3537a50fa37`，保留两个父提交和原有 JSONL 维护，不重写历史。此前“保存在独立分支、不推进 main”是上一轮的保存选择，本轮明确将其合入 main。
+
+- `operations-center/src/services/conversation-models.js`、`conversation-sensitive.js`、`operations-center/tests/conversation-models.test.js`、`conversation-gemini-chat-signature.test.js` 及 `operations-center/docs/conversation-logs.md`：完整保留兼容提交的源码、测试和说明，与下方原兼容台账逐项对应。
+- `CUSTOMIZATIONS.md`：解决唯一的同位置追加冲突，完整保留 JSONL 优化和 Kimi / AI Studio 兼容两份历史记录，新增本轮合并记录。main 的 JSONL 源码、断点 / 恢复测试、配置和文档保持原样；不回退优化、不改采集 / 加密 / 脱敏版本 / 推送门禁或计费契约。
+
+验证：合并后的 main 在本机通过运营中心全量 **953 项**（零失败、零跳过）、模型 / AI Studio 定向 **14 项**、`npm run check`、四份兼容源码 / 测试的显式语法检查及 `git diff --check`。覆盖加密原文保存、签名脱敏与原文回退、实际 loopback Webhook / S3 JSONL 送达，以及 JSONL 空转、断点续传和旧卷恢复。兼容分支的五份非台账文件与原提交逐个 blob 一致；main 原有九份非台账 JSONL 源码 / 配置 / 测试 / 文档也逐个 blob 一致。日志保留在公共 Git 目录的 `merge-compat-main-20261201-154946` 中，不把本地回归等同于生产验证。
+
+提交 main 后删除本轮新建的兼容分支并清理其临时工作树，真实 node_modules 依赖目录保留；不删除其他任务已有的分支 / 工作树。Provider Monitor 未提交测试和八份未跟踪说明保留并逐份核对 SHA-256，不纳入本次提交。不推送、发布、部署或访问生产数据；主站 dev 保持上一轮提交不变。
+
 ## 2026-12-01：减少 JSONL 空转读盘并兼容旧失败卷自动续传
 
 用户授权优化日志汇总 / 上传、验证旧版本升级后自动续传，并提交 GitHub。本轮只修改运营中心；未部署服务器、未调整生产配置、未重置自动游标或重新安排历史批次。此前只读采样显示开放卷仅新增不足 8 MiB 时仍反复回放已确认前缀，且开放卷忽略重试时间，造成大量无效本地读取；临时分片故障也会迫使整卷重读。
@@ -14,6 +25,19 @@
 恢复不授权提前计费或清理：仍需完整 Complete 成功回执、字节 / 摘要 / 成员复核及全部目标送达。403 / 404、内容错误、损坏或不可靠断点、正文缺失、目标变更、排除、关闭的平台 / 全局推送不自动重开；已取消或已送达不重发。采集、后台检查、10 GB 上限、限速、超时、清理开关及容器配额保持原值。并行维护的模型 / 签名兼容和 Provider Monitor 变更不纳入本次提交。
 
 验证：以 `7caf930` 干净副本仅叠加本轮 7 份源码 / 配置 / 测试文件，JSONL 专项 **124 项全部通过**；工作区运营中心全量 **953 项全部通过**（包含并行维护的模型 / 签名测试）；`npm run check`、最终 JSONL 语法检查及 `git diff --check` 通过。旧 schema v1–v4 实测沿用同一个 UploadId、key 和已确认首分片，完成后只入账 / 清理一次；临时分片失败在同轮恢复、不重读确认前缀；开放尾卷多次调度零正文读取。仅使用虚构正文和本机接收器，不将本地验证等同于生产部署成功。本轮提交并推送 GitHub，不部署服务器。
+
+## 2026-12-01：兼容主站上游 0.2.26 的 Kimi 模型和 AI Studio 签名
+
+配合主站 dev 合并上游 `f53641e53c8da5efd959595c1eac696bdc0a3a57`，本轮只调整运营中心日志模型匹配和已知协议签名识别；保持原始采集、AES-GCM 保存、摘要 / 回执、完成门禁、后台检查开关、推送队列 / 断点 / 原文回退及计费契约，不修改配置、schema、历史数据库或生产数据。不推送远端或部署。
+
+- `operations-center/src/services/conversation-models.js`、`operations-center/tests/conversation-models.test.js`：与主站同步识别官方裸名 `k3`、`k3-256k`、`k3.1-pro`、`k3.1-pro-highspeed` 及已知 `kimi/`、`moonshot/`、`moonshotai/` 命名空间；仅比较时规范化，标准 / 高速精确选择仍区分，未知裸名 / 前缀不自动放行，用户排除仍优先，保存的原始模型字段和正文字节不变。
+- `operations-center/src/services/conversation-sensitive.js`：仅在确切 assistant Chat function tool call 路径识别 `extra_content.google.thought_signature`，覆盖请求、完整响应、带合法索引的 SSE / WS delta。上游注入的公开固定值 `skip_thought_signature_validator` 原样保护且不误报为不透明内容，使实际文本脱敏和脱敏推送正常；真实签名原样保留 `OPAQUE_SIGNATURE`，沿用用户已选择的原文回退。错位、无效结构和工具内嵌 JSON 仍关闭放行，自定义规则不能改写协议签名。
+- `operations-center/tests/conversation-gemini-chat-signature.test.js`（新增）：覆盖词法 / 数字拼写、请求 / JSON / SSE / WS、真实签名、伪造路径拒绝、自定义规则冲突、临时 SQLite 加密原文先落盘及原字节 / 密文不变，再处理并通过 loopback Webhook 与 S3 JSONL 接收器验证实际输出和原文回退。
+- `operations-center/docs/conversation-logs.md`：说明新增别名、签名固定值与真实签名的区别，以及主站 / 运营中心配套升级要求。
+
+本次为新增协议位置的兼容，不变更脱敏引擎版本 7 或已有策略哈希：此前该位置无法成功生成脱敏副本，不需要使全库已有有效副本 / 待推送任务失效。已有有效副本保持原密文和当前状态；旧失败记录可在保留原文时手动重新处理，不自动扫描或改写历史。用户选择独立兼容分支 `codex/compat-upstream-v0.2.26-20261201`，基于 `7caf930122cc52d0475a8dbbadee9e8e0a9afe3c`，不混入并行 JSONL / Provider Monitor 改动，也不推进运营中心 main。
+
+验证：隔离的相同源码快照通过运营中心全量 **921 项**、模型 / AI Studio 定向 **14 项**、全部既有语法检查及新增测试文件语法检查；兼容工作树的运行源码 / 测试 SHA-256 与通过回归的快照逐文件一致。覆盖真实临时 SQLite、原文密文不变、公开占位符使用脱敏副本、真实签名原文回退，以及 loopback Webhook / S3 SDK JSONL 送达。首次快照置于 `.git` 下使 Express 的默认隐藏目录保护拒绝 HTML；移至普通隔离路径后相关 9 项及全量重跑均通过，未改变生产静态文件安全策略。未连接生产、使用真实存储凭据、推送或部署。
 
 ## 2026-11-30：修正旧归档迁移回归夹具
 
