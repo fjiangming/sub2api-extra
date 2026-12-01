@@ -1,5 +1,18 @@
 # 个性化功能维护台账
 
+## 2026-12-01：兼容主站上游 0.2.26 的 Kimi 模型和 AI Studio 签名
+
+配合主站 dev 合并上游 `f53641e53c8da5efd959595c1eac696bdc0a3a57`，本轮只调整运营中心日志模型匹配和已知协议签名识别；保持原始采集、AES-GCM 保存、摘要 / 回执、完成门禁、后台检查开关、推送队列 / 断点 / 原文回退及计费契约，不修改配置、schema、历史数据库或生产数据。不推送远端或部署。
+
+- `operations-center/src/services/conversation-models.js`、`operations-center/tests/conversation-models.test.js`：与主站同步识别官方裸名 `k3`、`k3-256k`、`k3.1-pro`、`k3.1-pro-highspeed` 及已知 `kimi/`、`moonshot/`、`moonshotai/` 命名空间；仅比较时规范化，标准 / 高速精确选择仍区分，未知裸名 / 前缀不自动放行，用户排除仍优先，保存的原始模型字段和正文字节不变。
+- `operations-center/src/services/conversation-sensitive.js`：仅在确切 assistant Chat function tool call 路径识别 `extra_content.google.thought_signature`，覆盖请求、完整响应、带合法索引的 SSE / WS delta。上游注入的公开固定值 `skip_thought_signature_validator` 原样保护且不误报为不透明内容，使实际文本脱敏和脱敏推送正常；真实签名原样保留 `OPAQUE_SIGNATURE`，沿用用户已选择的原文回退。错位、无效结构和工具内嵌 JSON 仍关闭放行，自定义规则不能改写协议签名。
+- `operations-center/tests/conversation-gemini-chat-signature.test.js`（新增）：覆盖词法 / 数字拼写、请求 / JSON / SSE / WS、真实签名、伪造路径拒绝、自定义规则冲突、临时 SQLite 加密原文先落盘及原字节 / 密文不变，再处理并通过 loopback Webhook 与 S3 JSONL 接收器验证实际输出和原文回退。
+- `operations-center/docs/conversation-logs.md`：说明新增别名、签名固定值与真实签名的区别，以及主站 / 运营中心配套升级要求。
+
+本次为新增协议位置的兼容，不变更脱敏引擎版本 7 或已有策略哈希：此前该位置无法成功生成脱敏副本，不需要使全库已有有效副本 / 待推送任务失效。已有有效副本保持原密文和当前状态；旧失败记录可在保留原文时手动重新处理，不自动扫描或改写历史。用户选择独立兼容分支 `codex/compat-upstream-v0.2.26-20261201`，基于 `7caf930122cc52d0475a8dbbadee9e8e0a9afe3c`，不混入并行 JSONL / Provider Monitor 改动，也不推进运营中心 main。
+
+验证：隔离的相同源码快照通过运营中心全量 **921 项**、模型 / AI Studio 定向 **14 项**、全部既有语法检查及新增测试文件语法检查；兼容工作树的运行源码 / 测试 SHA-256 与通过回归的快照逐文件一致。覆盖真实临时 SQLite、原文密文不变、公开占位符使用脱敏副本、真实签名原文回退，以及 loopback Webhook / S3 SDK JSONL 送达。首次快照置于 `.git` 下使 Express 的默认隐藏目录保护拒绝 HTML；移至普通隔离路径后相关 9 项及全量重跑均通过，未改变生产静态文件安全策略。未连接生产、使用真实存储凭据、推送或部署。
+
 ## 2026-11-30：修正旧归档迁移回归夹具
 
 本轮只修改运营中心迁移回归测试：模拟移除旧表列前先移除依赖新后台检查字段的部分索引，保持旧加密记录、密钥、策略和历史恢复场景的测试意图；未修改生产 schema、配置、服务器数据或部署流程。

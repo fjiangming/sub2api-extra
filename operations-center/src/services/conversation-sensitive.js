@@ -36,9 +36,38 @@ function geminiPartPath(path) {
     p.length === 5 && p[0] === 'candidates' && Number.isInteger(p[1]) && p[2] === 'content' && p[3] === 'parts' && Number.isInteger(p[4]);
 }
 
+const geminiChatDummySignature = 'skip_thought_signature_validator';
+function chatThoughtSignature(token, parsed, depth) {
+  if (depth || token.numeric || token.field !== 'thought_signature') return false;
+  const p = token.path;
+  if (p.at(-3) !== 'extra_content' || p.at(-2) !== 'google') return false;
+  let message, call, chunk = false;
+  if (p.length === 7 && p[0] === 'messages' && Number.isInteger(p[1]) && p[2] === 'tool_calls' && Number.isInteger(p[3]) &&
+      typeof parsed.model === 'string' && Array.isArray(parsed.messages)) {
+    message = parsed.messages[p[1]];
+    if (message?.role !== 'assistant') return false;
+    call = message.tool_calls?.[p[3]];
+  } else if (p.length === 8 && p[0] === 'choices' && Number.isInteger(p[1]) && p[3] === 'tool_calls' && Number.isInteger(p[4]) && Array.isArray(parsed.choices)) {
+    chunk = p[2] === 'delta' && parsed.object === 'chat.completion.chunk';
+    if (!chunk && !(p[2] === 'message' && parsed.object === 'chat.completion')) return false;
+    const choice = parsed.choices[p[1]];
+    if (!Number.isInteger(choice?.index) || choice.index < 0) return false;
+    message = choice[p[2]];
+    if (chunk ? message?.role !== undefined && message.role !== 'assistant' : message?.role !== 'assistant') return false;
+    call = message?.tool_calls?.[p[4]];
+    if (chunk && (!Number.isInteger(call?.index) || call.index < 0)) return false;
+  } else return false;
+  if (!Array.isArray(message?.tool_calls) || !call || Array.isArray(call)) return false;
+  const fn = call.function;
+  if (chunk) return (call.type === undefined || call.type === 'function') &&
+    (fn === undefined || fn && typeof fn === 'object' && !Array.isArray(fn));
+  return call.type === 'function' && fn && typeof fn === 'object' && !Array.isArray(fn) && typeof fn.name === 'string';
+}
+
 // Keep actual protocol identities; data objects inside tools are handled at a separate depth.
 function protocolField(token, parsed, depth) {
   if (depth) return false;
+  if (token.value === geminiChatDummySignature && chatThoughtSignature(token, parsed, depth)) return true;
   const p = token.path, field = token.field;
   const parent = p.slice(0, -1).reduce((obj, key) => obj?.[key], parsed);
   const image = protocolImageContext(p, parsed, depth);
@@ -66,6 +95,7 @@ function protocolField(token, parsed, depth) {
 function protocolSignature(token, parsed, depth) {
   const key = normalize(token.field);
   if (!['signature','thoughtsignature'].includes(key) || depth || token.numeric || !/^[A-Za-z0-9+/=_-]+$/.test(token.value)) return false;
+  if (chatThoughtSignature(token, parsed, depth)) return true;
   let p = token.path, root = parsed;
   if (p[0] === 'response') { p = p.slice(1); root = parsed.response; }
   const parent = p.slice(0, -1).reduce((obj, key) => obj?.[key], root);
@@ -187,6 +217,7 @@ function assertInspectable(token, parsed, depth = 0, toolData = false) {
   const key = normalize(token.field), value = token.value;
   if (typeof value !== 'string' || !value) return '';
   // Only known vendor protocol paths may pass through; callers must withhold warned masked copies from export.
+  if (value === geminiChatDummySignature && chatThoughtSignature(token, parsed, depth)) return '';
   if (protocolSignature(token, parsed, depth)) return 'OPAQUE_SIGNATURE';
   const encrypted = protocolEncryptedContext(token, parsed, depth);
   if (encrypted) return encrypted;

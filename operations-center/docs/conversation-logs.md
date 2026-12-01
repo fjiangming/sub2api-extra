@@ -75,6 +75,8 @@ OPERATIONS_CENTER_IMAGE=ghcr.io/fjiangming/sub2api-extra:operations-center-lates
 
 按网关实际发送给上游的模型匹配，不使用客户端改写前的别名，也不改变原始正文或模型字段。忽略大小写及空格；Fable5 / Fable5.1 和 Opus5 / Opus5.5 兼容 `claude-fable-5` / `claude-fable-5-1` 和 `claude-opus-5` / `claude-opus-5-5`，Gemini carbon 对应 `gemini-carbon`。其他模型与版本按名单精确匹配，不自动包含 Fable5.2、模型日期后缀或其他 Gemini 版本。Kimi 范围包含 K3、K3.1、K4 等后续版本及常见版本后缀，不包含 K2 系列。
 
+主站上游 0.2.26 的官方裸名 `k3`、`k3-256k`、`k3.1-pro`、`k3.1-pro-highspeed` 按对应 `kimi-` 名称比较，并兼容已知 `kimi/`、`moonshot/`、`moonshotai/` 前缀的 Kimi 名称。精确名单仍区分 Pro 与 highspeed；未知裸名和命名空间不自动放行。只改变比较，不重写原始模型字段、正文或摘要；主站采集器与运营中心需配套更新，否则任意一端的旧白名单均可能拒绝这些新名称。
+
 新建归档的建议名单为 `gpt-6-astra`、`gpt-6-sol`、`gpt-6.1-sol`、`gpt-5.6-sol`、`claude-fable-5`、`claude-fable-5-1`、`claude-opus-5`、`claude-opus-5-5`、`gemini-carbon`，并勾选 Kimi K3 及后续版本。旧加密策略升级时保持原采集范围，模型筛选默认关闭，需显式保存新策略；旧客户端未提供模型配置时保留当前模型设置。
 
 主站在后台完成 HTTP 正文组装和模型识别，再检查原始及当前名单，运营中心入库前也会检查；不匹配或无法识别时不新增正文、元数据、索引、会话或该模型缺口。在途旧策略也必须符合当前名单。HTTP 从实际请求体或 Gemini / Vertex 的 `/models/` 路径取值；WebSocket 兼容顶层 / response 内的模型及同租约后续消息段继承。识别前只使用有界内存观察，不写原文临时文件，不阻断推理。
@@ -138,6 +140,8 @@ OpenAI Responses / Chat、Claude 和 Gemini 常见流式文本按消息组拼接
 脱敏引擎 v5 延续按字段上下文区分普通 HTTP URL 和实际媒体引用。消息 / 工具中的普通 `url` 不再仅因是链接而报错；URL 只在内存解析，不访问目标，按原有规则替换路径、凭据和参数中的敏感值，保留非敏感组件、参数名与拼写。异常百分号编码无法可靠检查时仍回退原文，图片 / 音频 / 文件引用不会被当成普通链接放行。
 
 已确认路径的 Claude thinking `signature` / `signature_delta` 和 Gemini `thoughtSignature` 原样保留，其余可读文本继续脱敏。记录新增独立 `inspection_warnings=["OPAQUE_SIGNATURE"]`，页面显示“可读文本已处理 · 部分内容未检查”，不再把整次文本处理视为失败；即使“仅脱敏”也保留加密原文。只对已知协议位置的签名做此兼容，工具内嵌 JSON、任意客户对象的同名字段或疑似明文敏感值不享受豁免。自定义规则若会改变签名仍报告保护字段冲突。Gemini 工具名及调用关联 ID 同样按确切协议位置保护，工具参数中的普通姓名 / ID 仍脱敏。保留签名不代表检查过其内部，也不保证修改文本后的副本能通过厂商签名校验或用于原协议回放。
+
+AI Studio 的 Chat 兼容接口新增 `messages[].tool_calls[].extra_content.google.thought_signature`，完整响应的 `choices[].message` 及流式 `choices[].delta` 对应字段也按确切协议结构识别。真实签名继续保留警告和既有原文回退策略；上游注入的公开固定占位符 `skip_thought_signature_validator` 不包含用户内容，原样保护且不产生不透明警告，其余内容正常脱敏并可使用脱敏推送。错误位置 / 结构及内嵌工具数据仍拒绝放行。此新增兼容保持引擎 v7 和既有策略哈希，不使已有成功副本或任务全局过期；历史失败可手动重处理，不自动改写全库。
 
 “处理策略 v5”等数字是处理时使用的保存策略版本，不是错误等级或脱敏引擎版本。旧引擎的普通链接 / 协议签名异常，可用保留的原文按新引擎重处理；不会升级时扫描或自动改写全库。“读取中断”是采集侧非 EOF 错误的统一分类，可能包含应用终止事件之后的传输异常；本次兼容不修改采集完整性、不补齐原文字节。线上有限抽样及其局限见[2026-11-17 诊断记录](conversation-diagnostics-20261117.md)。
 

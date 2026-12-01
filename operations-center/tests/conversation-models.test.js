@@ -18,6 +18,36 @@ test('model whitelist matches named versions and aliases while keeping unselecte
   assert.equal(normalizeModel(' Opus5.5 '),'claude-opus-5-5');
 });
 
+test('official Kimi bare and qualified aliases retain exact selection and reject unknown namespaces', () => {
+  for (const model of ['k3','k3-256k','k3.1-pro','k3.1-pro-highspeed',' K3.1-PRO ','Kimi / K3.1-pro','moonshot/k3.1-pro-highspeed','moonshotai/kimi-k4-thinking']) {
+    assert.equal(modelAllowed(defaults,model),true,model);
+  }
+  for (const model of ['k2.9','k4','k3.1-preview','k3.1-pro-unknown','unknown/k3.1-pro','other/kimi-k4','moonshot/gpt-6-sol','kimi/other/k3.1-pro']) {
+    assert.equal(modelAllowed(defaults,model),false,model);
+  }
+  for (const allowed of ['k3.1-pro','kimi-k3.1-pro','moonshotai/k3.1-pro']) {
+    const policy={...defaults,kimiK3Plus:false,allowedModels:[allowed]};
+    for (const model of ['k3.1-pro','kimi-k3.1-pro',' Kimi / K3.1-PRO ']) assert.equal(modelAllowed(policy,model),true,model);
+    for (const model of ['k3','k3.1-pro-highspeed','kimi-k3.1-pro-highspeed','unknown/k3.1-pro']) assert.equal(modelAllowed(policy,model),false,model);
+  }
+  assert.equal(modelAllowed({...defaults,modelFilterEnabled:false},'unknown/k3.1-pro'),true);
+});
+
+test('Kimi aliases save original bytes without renaming model metadata and still honor user exclusions', t => {
+  const f=fixture();t.after(()=>f.close());
+  const policy=f.store.configure({...f.store.policy(),mode:'dual',modelFilterEnabled:true,allowedModels:[],kimiK3Plus:true});
+  for (const model of ['k3.1-pro','k3.1-pro-highspeed','moonshotai/k3.1-pro']) {
+    const body='{ "model":'+JSON.stringify(model)+',"messages":[],"n":1.2300,"big":9007199254740993 }';
+    const row=event(model,{model,request:Buffer.from(body).toString('base64'),policy_version:policy.version});
+    assert(f.store.ingest(row).accepted);
+    assert.equal(f.store.detail(row.id).model,model);
+    assert.equal(f.store.payload(row.id,'original','request').text,body);
+  }
+  const excluded=f.store.configure({...policy,excludedUserIds:[2]});
+  assert.deepEqual(f.store.receive(event('excluded-kimi',{model:'k3.1-pro',policy_version:excluded.version})),{accepted:false});
+  assert.equal(f.store.status().records,3);
+});
+
 test('unlisted and unknown models create no archive data, including queued older policy events', t => {
   const f=fixture();t.after(()=>f.close());
   const historical=event('historical-filter');f.store.ingest(historical);
