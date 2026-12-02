@@ -4,6 +4,7 @@ const { ConversationLogStore } = require('../conversation-log-store');
 const { ConversationPushStore } = require('../conversation-push-store');
 const { ConversationPushService } = require('./conversation-push-service');
 const { processingBudgets } = require('./conversation-memory');
+const { ConversationPushPressure } = require('./conversation-push-pressure');
 
 process.once('message', settings => {
   if (settings?.type !== 'initialize') return process.exit(1);
@@ -14,7 +15,8 @@ process.once('message', settings => {
     archive.db.pragma('busy_timeout = 250');
     const budget = () => processingBudgets(settings.memoryBudgetBytes, { activeFileCacheCredit: true });
     let priorityUntil = 0, cleanupUntil = 0;
-    const priorityAvailable = () => Date.now() < priorityUntil;
+    const pressure = new ConversationPushPressure();
+    const priorityAvailable = () => Date.now() < priorityUntil && pressure.canWork();
     service = new ConversationPushService(new ConversationPushStore(archive).initialize(), { memoryBudget: budget,
       // Raw delivery does not need a redaction result. Keep it moving while the
       // optional inspection queue is paused or draining; masked delivery and
@@ -26,10 +28,10 @@ process.once('message', settings => {
         catch { return false; }
       },
       canJsonlWork: priorityAvailable,
-      canCleanup: () => Date.now() < cleanupUntil });
+      canCleanup: () => Date.now() < cleanupUntil && pressure.canWork() });
     const report = () => { if (process.connected) process.send({ type: 'status', lastError: service.lastError, lastRun: service.lastRun,
       jsonlError: service.jsonl.lastError, jsonlRun: service.jsonl.lastRun,cleanupError:service.cleanupError,
-      pricingError:service.pricingError,pricingPause:service.pricingPause,jsonlRestartRequired:service.jsonl.needsRestart() }, () => {}); };
+      pricingError:service.pricingError,pricingPause:service.pricingPause,backgroundPause:pressure.status(),jsonlRestartRequired:service.jsonl.needsRestart() }, () => {}); };
     process.on('message', async message => {
       if (message?.type === 'priority') { priorityUntil = message.allowed === true ? Date.now() + 1000 : 0; cleanupUntil = message.cleanupAllowed === true ? Date.now() + 1000 : 0; }
       if (message?.type === 'wake') service.wake();

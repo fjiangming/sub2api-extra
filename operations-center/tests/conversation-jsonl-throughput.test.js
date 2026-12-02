@@ -8,15 +8,15 @@ const { s3Receiver } = require('./conversation-s3-fixture');
 const { ConversationLogStore } = require('../src/conversation-log-store');
 const { ConversationPushStore } = require('../src/conversation-push-store');
 const { ConversationPushService } = require('../src/services/conversation-push-service');
-const { PART_BYTES, validCheckpoint } = require('../src/services/conversation-jsonl-checkpoint');
+const { PART_BYTES, validCheckpoint, replayIncrementBytes } = require('../src/services/conversation-jsonl-checkpoint');
 
-function setup(t, receiver, { automatic = false, streaming = false, maxAttempts = 5 } = {}) {
+function setup(t, receiver, { automatic = false, streaming = false, maxAttempts = 5, jsonlOptions } = {}) {
   let now = Date.now();
   const f = fixture({ now: () => now });
   f.store.configure({ ...f.store.policy(), mode: 'original', retention: 0 });
   const open = () => {
     f.push = new ConversationPushStore(f.store, { now: () => now }).initialize();
-    f.service = new ConversationPushService(f.push); f.jsonl = f.service.jsonl.store;
+    f.service = new ConversationPushService(f.push, { jsonlOptions }); f.jsonl = f.service.jsonl.store;
   };
   open();
   f.push.configure({ ...f.push.policy(), enabled: true, source: 'original', automatic, maxAttempts,
@@ -166,7 +166,7 @@ for (const version of [1, 2, 3, 4]) test(`old schema v${version} failed uploads 
   assert.deepEqual(f.push.policy(), policy); assert.equal(f.jsonl.recover(), 0); assert.equal(receiver.completed.length, 0);
   assert.deepEqual(f.push.db.prepare('SELECT DISTINCT status,attempts,error_code FROM cl_push_jobs').all(), [{ status: 'buffered', attempts: 0, error_code: '' }]);
   fail = false; await f.service.jsonl.tick(); const done = f.jsonl.get(id);
-  assert.equal(done.status, 'sent'); assert.equal(done.object_key, legacyKey); assert.equal(creates(receiver).length, 1);
+  assert.equal(done.status, 'sent', JSON.stringify(done)); assert.equal(done.object_key, legacyKey); assert.equal(creates(receiver).length, 1);
   assert.deepEqual(puts(receiver).map(entry => entry.query.get('partNumber')), ['1', '2', '2', '2', '2']);
   assert(puts(receiver).every(entry => entry.query.get('uploadId') === failed.upload_id));
   const received = JSON.parse(receiver.completed[0].body);
@@ -277,4 +277,208 @@ test('shared multipart checkpoint validation rejects inconsistent counters, orde
   assert(validCheckpoint(file, [part])); assert(validCheckpoint({ ...file, uploaded_parts: 0, uploaded_bytes: 0, upload_id: '' }, []));
   for (const change of [{ number: 2 }, { bytes: 100 }, { etag: '' }, { sha256: 'invalid' }]) assert.equal(validCheckpoint(file, [{ ...part, ...change }]), false);
   for (const change of [{ uploaded_bytes: 1 }, { uploaded_parts: 2 }, { upload_id: '' }, { bytes: NaN }]) assert.equal(validCheckpoint({ ...file, ...change }, [part]), false);
+});
+
+test('cold replay increments grow with the confirmed prefix without 32-bit overflow or changing the 8 MiB part size', () => {
+  assert.equal(replayIncrementBytes(0), PART_BYTES); assert.equal(replayIncrementBytes(8 * PART_BYTES), PART_BYTES);
+  assert.equal(replayIncrementBytes(9 * PART_BYTES), 2 * PART_BYTES);
+  assert.equal(replayIncrementBytes(9999999999), 1024 ** 3);
+  for (const bytes of [NaN, -1, 1.5, Number.MAX_SAFE_INTEGER + 1]) assert.equal(replayIncrementBytes(bytes), PART_BYTES);
+});
+
+test('coalescing bounds cold-prefix amplification for a 10 GB volume without requiring a timer or smaller files', t => {
+  const simulate = increment => {
+    let confirmed = 0, reread = 0, resumes = 0;
+    while (confirmed < 10000000000) {
+      const added = Math.min(increment(confirmed), 10000000000 - confirmed);
+      reread += confirmed; confirmed += added; resumes++;
+    }
+    return { resumes, reread };
+  };
+  const old = simulate(() => PART_BYTES), next = simulate(replayIncrementBytes);
+  assert(next.resumes < old.resumes / 10); assert(next.reread < old.reread / 20);
+  t.diagnostic('synthetic cold resumes, not a production throughput claim: ' + JSON.stringify({ old, next }));
+});
+
+test('an open volume resumes at the exact coalesced threshold and still honors its retry deadline', async t => {
+  const receiver = await s3Receiver(); t.after(() => receiver.close());
+  const f = setup(t, receiver, { automatic: true, streaming: true }); f.add('coalesced-exact', 1000); assert(f.jsonl.assignOne());
+  const id = f.jsonl.list().files[0].id, uploaded = 1100 * PART_BYTES, increment = replayIncrementBytes(uploaded);
+  f.jsonl.db.prepare("UPDATE cl_push_jsonl_files SET bytes=?,uploaded_bytes=?,uploaded_parts=1100,upload_id='original-upload',upload_version=1 WHERE id=?")
+    .run(uploaded + increment - 1, uploaded, id);
+  assert.equal(f.jsonl.claim(), null);
+  f.jsonl.db.prepare('UPDATE cl_push_jsonl_files SET bytes=bytes+1,next_at=? WHERE id=?').run(f.jsonl.now() + 10000, id);
+  assert.equal(f.jsonl.claim(), null); f.advance(10000);
+  const claimed = f.jsonl.claim(); assert.equal(claimed.id, id); assert.equal(claimed.streaming, true);
+  assert.equal(claimed.upload_id, 'original-upload'); assert.equal(claimed.bytes - claimed.uploaded_bytes, increment);
+  assert.equal(receiver.requests.length, 0);
+});
+
+test('coalescing never hides a malformed checkpoint or authorizes sending, billing or cleanup from it', async t => {
+  const receiver = await s3Receiver(); t.after(() => receiver.close());
+  const f = setup(t, receiver, { automatic: true, streaming: true }); const row = f.add('coalesced-invalid'); assert(f.jsonl.assignOne());
+  const id = f.jsonl.list().files[0].id;
+  f.jsonl.db.prepare("UPDATE cl_push_jsonl_files SET uploaded_bytes=-1,upload_id='malformed-checkpoint',upload_version=1 WHERE id=?").run(id);
+  await f.service.jsonl.tick(); const file = f.jsonl.get(id);
+  assert.equal(file.error_code, 'MULTIPART_CHECKPOINT_INVALID'); assert.equal(file.upload_version, 0);
+  assert.equal(receiver.requests.length, 0); assert.equal(f.push.billing.report().summary.files, 0);
+  assert.equal(f.push.cleanup.step().deleted, false); assert(original(f, row));
+});
+
+test('large open prefixes coalesce new work, admit other models, and seal without changing the original checkpoint', async t => {
+  const receiver = await s3Receiver(); t.after(() => receiver.close());
+  const f = setup(t, receiver, { automatic: true, streaming: true }); f.add('coalesced-metadata', 1000); assert(f.jsonl.assignOne());
+  const id = f.jsonl.list().files[0].id, uploaded = 1100 * PART_BYTES;
+  f.jsonl.db.prepare("UPDATE cl_push_jsonl_files SET bytes=?,uploaded_bytes=?,uploaded_parts=1100,upload_id='old-upload',upload_version=1 WHERE id=?")
+    .run(uploaded + PART_BYTES, uploaded, id);
+  const before = f.jsonl.get(id);
+  for (let n = 0; n < 5; n++) { f.advance(); assert.equal(f.jsonl.claim(), null); }
+  assert.deepEqual(f.jsonl.get(id), before); assert.equal(receiver.requests.length, 0);
+  f.add('coalesced-ready-model', 9 * 1024 ** 2, 'another-model'); assert(f.jsonl.assignOne());
+  const other = f.jsonl.claim(); assert(other); assert.notEqual(other.id, id);
+  f.jsonl.finish(other, { status: 'failed', errorCode: 'HTTP_REJECTED', httpStatus: 403 });
+  f.jsonl.seal(id); const sealed = f.jsonl.claim(); assert.equal(sealed.id, id); assert.equal(sealed.streaming, false);
+  assert.equal(sealed.upload_id, before.upload_id); assert.equal(sealed.object_key, before.object_key);
+  assert.equal(sealed.uploaded_bytes, before.uploaded_bytes); assert.equal(sealed.uploaded_parts, before.uploaded_parts);
+});
+
+test('a real coalesced multipart prefix resumes once, verifies every byte and preserves billing and cleanup gates', async t => {
+  const receiver = await s3Receiver(); t.after(() => receiver.close());
+  const f = setup(t, receiver, { automatic: true, streaming: true, jsonlOptions: { streamingIdleMs: 0 } });
+  const rows = [];
+  for (let n = 0; n < 8; n++) { rows.push(f.add('coalesced-real-' + n)); assert(f.jsonl.assignOne()); }
+  await f.service.jsonl.tick(); const before = f.jsonl.get(f.jsonl.list().files[0].id), parts = f.jsonl.parts(before);
+  assert.equal(before.status, 'open'); assert.equal(before.uploaded_parts, 9);
+  assert.equal(replayIncrementBytes(before.uploaded_bytes), 2 * PART_BYTES);
+  rows.push(f.add('coalesced-real-tail')); assert(f.jsonl.assignOne()); f.advance();
+  const delivery = f.push.delivery.bind(f.push); let reads = 0;
+  f.push.delivery = (...args) => { reads++; return delivery(...args); };
+  const requests = receiver.requests.length; await f.service.jsonl.tick();
+  assert.equal(reads, 0); assert.equal(receiver.requests.length, requests);
+  assert.deepEqual(f.jsonl.parts(before), parts); assert.equal(f.jsonl.get(before.id).upload_id, before.upload_id);
+  assert.equal(f.push.billing.report().summary.files, 0); assert.equal(f.push.cleanup.step().deleted, false);
+  f.jsonl.seal(before.id); await f.service.jsonl.tick(); const done = f.jsonl.get(before.id);
+  assert.equal(done.status, 'sent'); assert.equal(done.object_key, before.object_key); assert.equal(creates(receiver).length, 1);
+  assert.equal(receiver.completed.length, 1); assert.equal(reads, rows.length);
+  assert.equal(done.sha256, crypto.createHash('sha256').update(receiver.completed[0].body).digest('hex'));
+  assert.deepEqual(receiver.completed[0].body.toString().trimEnd().split('\n').map(line => JSON.parse(line).request_id), rows.map(row => row.request_id));
+  for (const part of parts) assert.equal(puts(receiver).filter(entry => Number(entry.query.get('partNumber')) === part.number).length, 1);
+  assert.equal(f.push.billing.report().summary.files, 1);
+  for (const row of rows) assert(original(f, row));
+  let deleted = 0;
+  for (let n = 0; n < rows.length && deleted < rows.length; n++) deleted += f.push.cleanup.batch({ maxBytes: 256 * 1024 ** 2 }).deleted;
+  assert.equal(deleted, rows.length);
+  for (const row of rows) assert.equal(original(f, row), undefined);
+  await f.restart(); await f.service.jsonl.tick(); assert.equal(receiver.completed.length, 1); assert.equal(f.push.billing.report().summary.files, 1);
+});
+
+test('a caught-up open stream yields its slot to a sealed file without waiting for its idle timeout or cancelling a part', async t => {
+  let held, release; const started = new Promise(resolve => { held = resolve; });
+  const gate = new Promise(resolve => { release = resolve; });
+  const receiver = await s3Receiver({ beforeRequest: async entry => {
+    if (entry.query.get('partNumber') === '1' && !held.done) { held.done = true; held(); await gate; }
+  } }); t.after(() => receiver.close());
+  const f = setup(t, receiver, { automatic: true, streaming: true, jsonlOptions: { uploadConcurrency: 1, streamingIdleMs: 30000 } });
+  const first = f.add('handoff-open'); f.service.start();
+  try {
+    await started; const open = f.jsonl.list().files[0];
+    const second = f.add('handoff-sealed', 1000, 'another-model'); assert(f.jsonl.assignOne());
+    const sealed = f.jsonl.list().files.find(file => file.id !== open.id); f.jsonl.seal(sealed.id);
+    assert.equal(f.jsonl.get(open.id).status, 'streaming'); assert.equal(receiver.completed.length, 0);
+    release(); const deadline = Date.now() + 10000;
+    while (f.jsonl.get(sealed.id).status !== 'sent' && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 10));
+    assert.equal(f.jsonl.get(sealed.id).status, 'sent'); assert.equal(f.jsonl.get(open.id).status, 'open');
+    assert.equal(f.jsonl.get(open.id).uploaded_parts, 1); assert.equal(f.jsonl.get(open.id).attempts, 0);
+    assert.equal(receiver.completed.length, 1); assert.equal(JSON.parse(receiver.completed[0].body).request_id, second.request_id);
+    assert(original(f, first)); assert.equal(puts(receiver).filter(entry => entry.path.endsWith(open.object_key)).length, 1);
+    assert.equal(f.push.policy().s3.jsonl.maxFileBytes, 10000000000); assert.equal(f.push.policy().s3.jsonl.flushMinutes, 0);
+  } finally { release(); await f.service.stop(); }
+});
+
+test('adaptive collection preserves every body across two occupied uploads, pause, restart and final completion', async t => {
+  let release;
+  const gate = new Promise(resolve => { release = resolve; }), held = new Set();
+  const receiver = await s3Receiver({ beforeRequest: async entry => {
+    if (entry.query.get('partNumber') === '1' && !held.has(entry.path)) { held.add(entry.path); await gate; }
+  } }); t.after(() => receiver.close());
+  const f = setup(t, receiver, { automatic: true, streaming: true, jsonlOptions: { streamingIdleMs: 0 } });
+  const until = async predicate => {
+    const deadline = Date.now() + 15000;
+    while (!predicate() && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 10));
+    assert(predicate(), JSON.stringify(f.jsonl.list()));
+  };
+  const buffered = () => f.push.db.prepare("SELECT COUNT(*) n FROM cl_push_jobs WHERE status='buffered'").get().n;
+  let allowed = true;
+  const canWork = f.service.jsonl.canWork;
+  f.service.jsonl.canWork = () => allowed && canWork();
+  f.service.canCleanup = () => false;
+  const policy = f.push.policy(), rows = [f.add('complete-first-a'), f.add('complete-first-b', 9 * 1024 ** 2, 'another-model')];
+  f.service.start();
+  try {
+    await until(() => held.size === 2);
+    allowed = false; await f.service.jsonl.collecting;
+    for (let n = 0; n < 44; n++) rows.push(f.add('complete-tail-' + n, 128 * 1024 + n * 37, n % 2 ? 'another-model' : 'Opus5'));
+    for (let n = 0; n < 20; n++) f.service.wake();
+    assert.equal(await f.service.jsonl.collect(), false); assert.equal(buffered(), 2);
+    const ciphers = new Map(rows.map(row => [row.id, original(f, row)]));
+    allowed = true; f.service.wake();
+    await until(() => buffered() === rows.length); await f.service.jsonl.collecting;
+    assert.equal(f.service.jsonl.activeUploads.size, 2);
+    const files = f.jsonl.list().files;
+    assert.equal(files.length, 2); assert(files.every(file => file.records === 23 && file.status === 'streaming'));
+    const manifest = f.push.db.prepare(`SELECT m.file_id,m.ordinal,j.record_id FROM cl_push_jsonl_members m
+      JOIN cl_push_jobs j ON j.id=m.job_id ORDER BY m.file_id,m.ordinal`).all();
+    assert.equal(manifest.length, rows.length);
+    assert.deepEqual(manifest.map(member => member.record_id).sort(), rows.map(row => row.id).sort());
+    for (const file of files) assert.deepEqual(manifest.filter(member => member.file_id === file.id).map(member => member.ordinal),
+      Array.from({ length: 23 }, (_, n) => n));
+    assert.equal(receiver.completed.length, 0); assert.equal(f.push.billing.report().summary.files, 0);
+    assert.equal(f.push.cleanup.step().deleted, false);
+    release(); await until(() => files.every(file => f.jsonl.get(file.id).status === 'open'));
+    const snapshots = files.map(file => ({ file: f.jsonl.get(file.id), parts: f.jsonl.parts(file), members: members(f, file.id) }));
+    assert(snapshots.every(snapshot => snapshot.file.uploaded_parts === 1 && snapshot.file.sealed_at === 0));
+    await f.restart();
+    assert.deepEqual(f.push.policy(), policy);
+    for (const snapshot of snapshots) {
+      const restored = f.jsonl.get(snapshot.file.id);
+      for (const key of ['id', 'object_key', 'upload_id', 'bytes', 'records', 'uploaded_bytes', 'uploaded_parts']) {
+        assert.equal(restored[key], snapshot.file[key], key);
+      }
+      assert.deepEqual(f.jsonl.parts(restored), snapshot.parts); assert.deepEqual(members(f, restored.id), snapshot.members);
+      assert.equal(f.jsonl.seal(restored.id), 1);
+    }
+    f.service.canCleanup = () => false; f.service.start();
+    await until(() => files.every(file => f.jsonl.get(file.id).status === 'sent'));
+    await f.service.stop();
+    assert.equal(receiver.completed.length, 2); assert.equal(creates(receiver).length, 2);
+    const byId = new Map(rows.map(row => [row.id, row])), seen = new Set();
+    for (const snapshot of snapshots) {
+      const file = f.jsonl.get(snapshot.file.id), received = receiver.completed.find(entry => entry.path.endsWith(file.object_key));
+      assert(received); assert.equal(received.body.at(-1), 10);
+      const lines = received.body.toString().trimEnd().split('\n').map(line => JSON.parse(line));
+      const expected = manifest.filter(member => member.file_id === file.id).map(member => byId.get(member.record_id));
+      assert.equal(lines.length, file.records); assert.equal(received.body.length, file.bytes);
+      assert.equal(file.sha256, crypto.createHash('sha256').update(received.body).digest('hex'));
+      assert.deepEqual(lines.map(line => line.request_id), expected.map(row => row.request_id));
+      for (const [index, line] of lines.entries()) {
+        const row = expected[index]; assert.equal(seen.has(line.request_id), false); seen.add(line.request_id);
+        assert.deepEqual(exportBodyBytes(line, 'request'), Buffer.from(row.request, 'base64'));
+        assert.deepEqual(exportBodyBytes(line, 'response'), Buffer.from(row.response, 'base64'));
+        assert.deepEqual(original(f, row), ciphers.get(row.id));
+      }
+      const requests = puts(receiver).filter(entry => entry.path === received.path);
+      assert.deepEqual(requests.map(entry => entry.query.get('partNumber')), ['1', '2']);
+      assert(requests.every(entry => entry.query.get('uploadId') === snapshot.file.upload_id));
+    }
+    assert.equal(seen.size, rows.length); assert.equal(f.push.billing.report().summary.files, 2);
+    assert.equal(f.push.list({ status: 'sent' }).total, rows.length);
+    let deleted = 0;
+    for (let n = 0; n < rows.length && deleted < rows.length; n++) deleted += f.push.cleanup.batch().deleted;
+    assert.equal(deleted, rows.length);
+    for (const row of rows) assert.equal(original(f, row), undefined);
+    await f.restart(); await f.service.jsonl.tick();
+    assert.equal(receiver.completed.length, 2); assert.equal(f.push.billing.report().summary.files, 2);
+    assert.equal(f.push.cleanup.status().deleted, rows.length);
+    assert.equal(f.push.policy().s3.jsonl.maxFileBytes, 10000000000); assert.equal(f.push.policy().s3.jsonl.flushMinutes, 0);
+  } finally { release(); await f.service.stop(); }
 });

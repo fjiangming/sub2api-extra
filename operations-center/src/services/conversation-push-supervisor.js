@@ -19,7 +19,7 @@ class ConversationPushSupervisor extends ConversationPushService {
   send(message) { if (this.child?.connected) this.child.send(message, () => {}); }
   wake() { this.send({ type: 'wake' }); }
   invalidate() { this.send({ type: 'invalidate' }); }
-  status(query) { return { ...super.status(query), workerReady: this.ready }; }
+  status(query) { return { ...super.status(query), workerReady: this.ready, backgroundPause: this.backgroundPause || '' }; }
   restartWorker() {
     if (!this.child || this.retiring || this.stopping) return;
     this.retiring = true; this.ready = false; this.lastError = 'UPLOAD_STALLED';
@@ -55,6 +55,7 @@ class ConversationPushSupervisor extends ConversationPushService {
         this.jsonl.lastError = message.jsonlError || ''; this.jsonl.lastRun = message.jsonlRun || null;
         this.cleanupError = message.cleanupError || '';
         this.pricingError = message.pricingError || ''; this.pricingPause = message.pricingPause || '';
+        this.backgroundPause = message.backgroundPause || '';
       }
       if (message?.type === 'test-result') { const pending = this.pending.get(message.id); if (pending) { this.pending.delete(message.id); pending.resolve(message.result); } }
     });

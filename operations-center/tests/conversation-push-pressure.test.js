@@ -1,0 +1,77 @@
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { ConversationPushPressure } = require('../src/services/conversation-push-pressure');
+
+const MiB = 1024 ** 2;
+function fixture() {
+  let now = 0, reads = 0;
+  const cpu = [0, 0, 0, 0, 0, 0, 0, 0];
+  const files = new Map([
+    ['/proc/meminfo', 'MemTotal: 16777216 kB\nMemAvailable: 12582912 kB\n'],
+    ['/sys/fs/cgroup/memory.max', String(6 * 1024 ** 3)],
+    ['/sys/fs/cgroup/memory.current', String(6 * 1024 ** 3)],
+    ['/sys/fs/cgroup/memory.stat', 'file 5905580032\ninactive_file 4294967296\nactive_file 1610612736\n']
+  ]);
+  const pressure = new ConversationPushPressure({ platform: 'linux', now: () => now, readFile: file => {
+    reads++;
+    if (file === '/proc/stat') return 'cpu ' + cpu.join(' ') + '\ncpu0 0 0 0 0 0 0 0 0\n';
+    if (!files.has(file)) throw new Error('ENOENT');
+    return files.get(file);
+  } });
+  const step = ({ user = 20, idle = 80, io = 0, steal = 0 } = {}) => {
+    cpu[0] += user; cpu[3] += idle; cpu[4] += io; cpu[7] += steal; now += 1000;
+    return pressure.status();
+  };
+  return { pressure, files, step, reads: () => reads };
+}
+
+test('push pressure permits clean reclaimable cache without treating cgroup usage as anonymous memory', () => {
+  const f = fixture(); assert(f.pressure.canWork()); assert.equal(f.step(), '');
+  const reads = f.reads();
+  for (let n = 0; n < 100; n++) assert(f.pressure.canWork());
+  assert.equal(f.reads(), reads, 'record checkpoints share one cached resource sample per second');
+});
+
+for (const [reason, load] of [
+  ['cpu_pressure', { user: 90, idle: 10 }],
+  ['io_pressure', { user: 20, idle: 60, io: 20 }],
+  ['cpu_pressure', { user: 20, idle: 65, steal: 15 }]
+]) test(`push pressure pauses for ${reason} and requires two healthy samples before recovery`, () => {
+  const f = fixture(); f.pressure.status(); assert.equal(f.step(load), reason); assert.equal(f.pressure.canWork(), false);
+  assert.equal(f.step(), reason); assert.equal(f.step(), ''); assert(f.pressure.canWork());
+  assert.equal(f.step(load), reason);
+  assert.equal(f.step({ user: 80, idle: 20 }), reason, 'hysteresis avoids restarting at the pause threshold');
+  assert.equal(f.step(), reason); assert.equal(f.step(), '');
+});
+
+test('push pressure protects host memory and unreclaimable cgroup headroom, not dirty cache', () => {
+  const f = fixture(); f.pressure.status();
+  f.files.set('/proc/meminfo', 'MemTotal: 16777216 kB\nMemAvailable: 131072 kB\n');
+  assert.equal(f.step(), 'memory_pressure');
+  f.files.set('/proc/meminfo', 'MemTotal: 16777216 kB\nMemAvailable: 12582912 kB\n');
+  assert.equal(f.step(), 'memory_pressure'); assert.equal(f.step(), '');
+  f.files.set('/sys/fs/cgroup/memory.stat', 'file 5905580032\nfile_dirty 5905580032\ninactive_file 4294967296\n');
+  assert.equal(f.step(), 'memory_pressure');
+  f.files.set('/sys/fs/cgroup/memory.current', String(6 * 1024 ** 3 - 256 * MiB));
+  assert.equal(f.step(), 'memory_pressure'); assert.equal(f.step(), '');
+});
+
+test('missing Linux resource probes fail closed and retry, while non-Linux workers keep bounded scheduling', () => {
+  const f = fixture(); f.files.delete('/proc/meminfo');
+  assert.equal(f.pressure.status(), 'resource_unavailable'); assert.equal(f.pressure.canWork(), false);
+  f.files.set('/proc/meminfo', 'MemTotal: 16777216 kB\nMemAvailable: 12582912 kB\n');
+  assert.equal(f.step(), 'resource_unavailable'); assert.equal(f.step(), 'resource_unavailable'); assert.equal(f.step(), '');
+  const portable = new ConversationPushPressure({ platform: 'win32', readFile: () => { throw new Error('must not probe'); } });
+  assert(portable.canWork()); assert.equal(portable.status(), '');
+});
+
+test('counter resets and malformed resource data cannot clear an existing resource pause', () => {
+  const f = fixture(); f.pressure.status(); f.step({ user: 90, idle: 10 });
+  f.files.set('/proc/meminfo', 'MemTotal: unknown\nMemAvailable: unknown\n');
+  assert.equal(f.step(), 'resource_unavailable');
+  f.files.set('/proc/meminfo', 'MemTotal: 16777216 kB\nMemAvailable: 12582912 kB\n');
+  f.pressure.previous = Array(8).fill(Number.MAX_SAFE_INTEGER);
+  assert.equal(f.step(), 'resource_unavailable'); assert.equal(f.step(), 'resource_unavailable'); assert.equal(f.step(), '');
+});

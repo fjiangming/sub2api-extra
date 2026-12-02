@@ -10,7 +10,7 @@ const { deliveryBody } = require('./services/conversation-envelope');
 const { processingBudgets } = require('./services/conversation-memory');
 const { prepareWithMemoryWait, withArchiveRetry } = require('./services/conversation-jsonl-flow');
 const { pushMetadataStatus } = require('./services/conversation-metadata');
-const { PART_BYTES, validCheckpoint } = require('./services/conversation-jsonl-checkpoint');
+const { PART_BYTES, validCheckpoint, replayIncrementBytes } = require('./services/conversation-jsonl-checkpoint');
 
 // Older failed manifests receive at most one recovery after this upgrade.
 const RETRY_VERSION = 1;
@@ -319,7 +319,8 @@ class ConversationJsonlStore {
         AND (upload_id='' OR upload_version=1) AND next_at<=? AND bytes-uploaded_bytes>=?
         ORDER BY CASE WHEN upload_id!='' THEN 0 ELSE 1 END,created_at,id`)
         .all(...ids, this.now(), PART_BYTES);
-      const open = openFiles.find(row => target(policy, row.destination)?.type === 's3' && target(policy, row.destination)?.format === 'jsonl' && target(policy, row.destination)?.jsonl?.streamingUpload);
+      const open = openFiles.find(row => target(policy, row.destination)?.type === 's3' && target(policy, row.destination)?.format === 'jsonl' &&
+        target(policy, row.destination)?.jsonl?.streamingUpload && row.bytes - row.uploaded_bytes >= replayIncrementBytes(row.uploaded_bytes));
       if (!open) return null;
       const token = crypto.randomUUID();
       this.db.prepare("UPDATE cl_push_jsonl_files SET status='streaming',attempts=attempts+1,error_code='',http_status=0,lease_token=?,lease_until=?,updated_at=?,retry_version=? WHERE id=? AND status='open' AND sealed_at=0")

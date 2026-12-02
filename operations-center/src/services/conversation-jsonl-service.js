@@ -8,7 +8,9 @@ const { delay, waitForTurn, withArchiveRetry } = require('./conversation-jsonl-f
 
 const LEASE_RECOVERY_INTERVAL_MS = 30000;
 const CHECKPOINT_TIMEOUT_MS = 120000;
-const COLLECTION_BUDGET_MS = 100;
+const COLLECTION_BUDGET_MS = 50;
+const COLLECTION_SHARE = 0.35;
+const COLLECTION_IDLE_MS = 1000;
 const DEFAULT_UPLOAD_CONCURRENCY = 2;
 const MAX_UPLOAD_CONCURRENCY = 2;
 const STREAMING_POLL_MS = 250;
@@ -31,7 +33,10 @@ class ConversationJsonlService {
     this.abortGraceMs = options?.abortGraceMs ?? 5000;
     this.archiveRetryMs = options?.archiveRetryMs ?? 5000;
     this.settlementRetryMs = options?.settlementRetryMs ?? 15000;
+    this.streamingIdleMs = options?.streamingIdleMs ?? STREAMING_IDLE_MS;
+    this.collectionNow = options?.collectionNow || (() => performance.now());
     this.nextCollectionAt = 0;
+    this.nextReconcileAt = 0; this.nextMemberCleanupAt = 0; this.nextSealAt = 0;
     this.busyUsers = 0; this.busyTimeout = null;
   }
   _syncActive() {
@@ -92,22 +97,60 @@ class ConversationJsonlService {
     })().finally(() => { this.cleanupRunning = null; });
     return this.cleanupRunning;
   }
+  _scheduleCollection(delayMs) {
+    if (!this.timer || this.stopping) return;
+    clearTimeout(this.collectionTimer);
+    this.collectionTimer = setTimeout(() => {
+      this.collectionTimer = null;
+      const remaining = this.nextCollectionAt - this.collectionNow();
+      if (remaining > 0) { this._scheduleCollection(Math.ceil(remaining)); return; }
+      this.collect().then(worked => {
+        if (worked && this._activeCount() < this.uploadConcurrency) this.wake();
+      }).catch(error => { if (!/^SQLITE_(?:BUSY|LOCKED)/.test(error.code || '')) this.lastError = 'JSONL_QUEUE_FAILED'; });
+    }, delayMs);
+    this.collectionTimer.unref();
+  }
   collect() {
     if (this.collecting) return this.collecting;
-    if (this.stopping || !this.canWork()) return Promise.resolve(false);
+    if (this.stopping) return Promise.resolve(false);
+    const started = this.collectionNow();
+    if (this.timer && started < this.nextCollectionAt) return Promise.resolve(false);
+    if (!this.canWork()) {
+      this.nextCollectionAt = started + COLLECTION_IDLE_MS; this._scheduleCollection(COLLECTION_IDLE_MS);
+      return Promise.resolve(false);
+    }
+    let steps = 0, drained = false, failed = false;
     this.collecting = (async () => {
-      const started = performance.now(), duringUpload = this._activeCount() > 0;
-      if (!duringUpload) this.store.reconcile();
-      let worked = this.store.cleanupMembers() > 0;
-      // Network waits must not freeze the next file's manifest. Yield between
-      // records and bound each collection turn to protect foreground work.
-      for (let index = 0; index < 20 && !this.stopping && this.canWork() && (!duringUpload || index === 0 || performance.now() - started < COLLECTION_BUDGET_MS); index++) {
-        if (!this.store.assignOne()) break;
-        worked = true; await new Promise(resolve => setImmediate(resolve));
-      }
-      if (!this.stopping && this.canWork()) this.store.sealDue();
-      return worked;
-    })().finally(() => { this.collecting = null; });
+      this._acquireBusyTimeout();
+      try {
+        const managed = Boolean(this.timer), duringUpload = this._activeCount() > 0;
+        if (!duringUpload && (!managed || started >= this.nextReconcileAt)) {
+          this.nextReconcileAt = started + COLLECTION_IDLE_MS; this.store.reconcile();
+        }
+        let worked = false;
+        if (!managed || started >= this.nextMemberCleanupAt) {
+          this.nextMemberCleanupAt = started + COLLECTION_IDLE_MS; worked = this.store.cleanupMembers() > 0;
+        }
+        // Refill manifests independently of upload slots. Small yielding turns
+        // share a bounded duty cycle instead of waiting a full second per batch.
+        for (; steps < 20 && !this.stopping && this.canWork() &&
+          (!managed && !duringUpload || steps === 0 || this.collectionNow() - started < COLLECTION_BUDGET_MS); steps++) {
+          if (!this.store.assignOne()) { drained = true; break; }
+          worked = true; await new Promise(resolve => setImmediate(resolve));
+        }
+        if (!this.stopping && this.canWork() && (!managed || drained || started >= this.nextSealAt)) {
+          this.nextSealAt = started + COLLECTION_IDLE_MS; this.store.sealDue();
+        }
+        return worked;
+      } catch (error) { failed = true; throw error; }
+      finally { this._releaseBusyTimeout(); }
+    })().finally(() => {
+      this.collecting = null;
+      const elapsed = Math.max(0, this.collectionNow() - started);
+      const delayMs = !failed && steps && !drained ? Math.max(25, Math.ceil(elapsed * (1 / COLLECTION_SHARE - 1))) : COLLECTION_IDLE_MS;
+      this.nextCollectionAt = this.collectionNow() + delayMs;
+      this._scheduleCollection(delayMs);
+    });
     return this.collecting;
   }
   async tick({ wait = true } = {}) {
@@ -160,13 +203,16 @@ class ConversationJsonlService {
         await checkpoint();
         let current = await local(() => store.get(file.id));
         if (!current || current.status !== 'streaming' || current.lease_token !== file.lease_token) throw failure('DELIVERY_INVALIDATED', true);
+        const sealedWaiting = () => local(() => store.db.prepare("SELECT 1 FROM cl_push_jsonl_files WHERE status='pending' AND next_at<=? LIMIT 1").get(store.now()));
+        if (!current.sealed_at && await sealedWaiting()) return false;
         if (current.records > observedRecords) { observedRecords = current.records; idleSince = performance.now(); return true; }
         if (current.sealed_at > 0) return false;
-        while (performance.now() - idleSince < STREAMING_IDLE_MS) {
+        while (performance.now() - idleSince < this.streamingIdleMs) {
           await delay(STREAMING_POLL_MS, controller.signal);
           await checkpoint();
           current = await local(() => store.get(file.id));
           if (!current || current.status !== 'streaming' || current.lease_token !== file.lease_token) throw failure('DELIVERY_INVALIDATED', true);
+          if (!current.sealed_at && await sealedWaiting()) return false;
           if (current.records > observedRecords) { observedRecords = current.records; idleSince = performance.now(); return true; }
           if (current.sealed_at > 0) return false;
         }
@@ -224,8 +270,7 @@ class ConversationJsonlService {
   wake() {
     if (this.stopping) return;
     if (this._activeCount() >= this.uploadConcurrency) {
-      if (this.collecting || performance.now() < this.nextCollectionAt) return;
-      this.nextCollectionAt = performance.now() + 1000;
+      if (this.collecting || this.collectionNow() < this.nextCollectionAt) return;
       this.collect().catch(error => { if (!/^SQLITE_(?:BUSY|LOCKED)/.test(error.code || '')) this.lastError = 'JSONL_QUEUE_FAILED'; });
       return;
     }
@@ -239,12 +284,13 @@ class ConversationJsonlService {
   }
   start() {
     if (this.timer) return;
-    this.stopping = false; this.store.recover();
+    this.stopping = false; this.nextCollectionAt = 0; this.store.recover();
     this.recoveryTimer = setInterval(() => this.recoverExpired(), LEASE_RECOVERY_INTERVAL_MS); this.recoveryTimer.unref();
     this.timer = setInterval(() => this.wake(), 1000); this.timer.unref(); this.wake();
   }
   async stop() {
-    this.stopping = true; clearInterval(this.timer); clearInterval(this.recoveryTimer); this.timer = null; this.recoveryTimer = null;
+    this.stopping = true; clearInterval(this.timer); clearInterval(this.recoveryTimer); clearTimeout(this.collectionTimer);
+    this.timer = null; this.recoveryTimer = null; this.collectionTimer = null;
     this.invalidate(); await this.running; await this.collecting?.catch(() => {});
     await Promise.allSettled([...this.activeUploads.values()].map(active => active.promise));
   }

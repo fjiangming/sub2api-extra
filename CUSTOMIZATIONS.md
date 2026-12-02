@@ -1,5 +1,25 @@
 # 个性化功能维护台账
 
+## 2026-12-02：加快 JSONL 汇总并合并大文件冷续传
+
+用户授权优化汇总速度，尽量减少持续保存时的数据积压。本轮只修改运营中心，保持 10 GB 文件上限、零定时上传间隔、两路上传、队列 / 限速 / 内存配额、完整性 / 防重 / 计费及确认后清理规则；不部署、不改生产配置或重排历史。
+
+- `operations-center/src/services/conversation-jsonl-service.js`：正式后台增加独立的自适应汇总计时器，两路网络繁忙时仍能继续短批；最多 20 条、记录边界约 50ms，每条让出事件循环，按本轮耗时安排约 35% 的软占用目标和至少 25ms 退让。空队列 / 内存暂缓 / 写锁竞争退回约一秒节奏，频繁唤醒共用冷却，不放大元数据巡检；汇总也使用 1ms 写锁等待，停止清理新计时器。开放流追平成员后优先让出槽位给已到期封卷任务，不提前封卷或取消正在发送的分片。单条及系统 IO 仍不能抢占，保留无后台计时器的直接 tick 调用原有有界批处理语义。
+- `operations-center/src/services/conversation-jsonl-checkpoint.js`、`src/conversation-jsonl-store.js`：开放卷冷恢复按已确认前缀约八分之一、8 MiB 向上取整、最小 8 MiB / 最大 1 GiB 的新增量领取，降低重复解密 / 序列化大前缀的频率。封卷优先且绕过新增量门槛，原退避生效，其他模型不被未达门槛卷阻塞；每次真正恢复仍完整校验前缀和最终摘要，不新增明文缓存、持久 hash、读取事务或 schema。
+- `operations-center/src/services/conversation-push-pressure.js`（新增）、`conversation-push-worker.js`、`conversation-push-supervisor.js`：Linux 低优先级 worker 每秒共用只读 CPU / I/O / steal / 宿主与保守容器内存采样，压力高或探针不可用时暂停后续后台步骤，连续两次健康采样再恢复；原优先级、内存准入、租约和心跳保留，不反复取消在途分片。管理员状态增加固定 `backgroundPause` 原因码，无新配置，不把压力伪装成网络失败；非 Linux 保留其他保护。
+- `operations-center/tests/conversation-jsonl-scheduling.test.js`、`conversation-push-pressure.test.js`（新增）、`tests/conversation-jsonl-throughput.test.js`：补充确定性预算 / 唤醒风暴 / 停止 / 真实 SQLite 写锁与元数据巡检、真实计时器持续汇总、压力及恢复 / 探针失败 / 干净缓存、十进制 10 GB 冷回放估算、阈值 / 到期 / 其他模型 / 封卷，以及真实 loopback multipart 的前缀 / 摘要 / 同 key / 不重发分片 / 计费 / 清理 / 重启回归；保留既有 v1–v4 恢复断言。
+- `operations-center/package.json`：新源码和测试纳入语法检查；`operations-center/docs/conversation-jsonl-push.md`、`docs/conversation-logs.md`、`docs/conversation-reliability.md`、`operations-center/README.md`：同步短批预算、资源阈值、冷续传等待及旧卷续办边界。没有主站改动或服务器资源配置变更。
+
+验证：以最终源码重新执行运营中心全量 **1025 项全部通过，零失败 / 零跳过**（本轮新增 23 项）；`npm run check`（含前后置检查）及 `git diff --check` 通过。覆盖真实 SQLite 写锁快退、自适应计时器 / 停止 / 压力恢复、旧格式 v1–v4 原断点恢复，以及 loopback S3 的原 key / UploadId / 分片、整卷摘要 / 顺序、计费仅一次、确认后清理与重启不重发。两路槽位持续占用时，真实计时器在本机约 950ms 汇总 80 条虚构小日志；该用例不模拟生产正文大小。
+
+本地同数据 A/B：与 `74db746a27d455265f33c6f374f0a34ca62a7d8e` 的旧调度对照，两版共用当前存储实现、真实临时 SQLite、相同 32 条 1 MiB 虚构请求和两路被占用的上传槽位，禁止外部网络。交替新旧执行顺序的四组中，旧版耗时 2.068–3.065s，新版 0.725–0.823s，汇总吞吐比中位数 **2.83 倍**；只衡量汇总，不冒充端到端上传速度。十进制 10 GB 冷恢复估算由 1193 次 / 约 5.96 TB 前缀回放降为 48 次 / 约 86.6 GB，明确属于合成估算而非实测服务器读盘。资源不足和未封卷尾部仍可能保留积压，不承诺生产倍率、零积压或主站 P95 不变。
+
+本轮只使用本地虚构正文和 loopback 接收器，没有界面改动，未执行浏览器回归或连接生产。保留 Provider Monitor 既有未提交修改和八份未跟踪文档，未提交 / 推送 / 部署，服务器尚未更新本轮优化。
+
+用户随后要求再次确认汇总完整性，确认无问题后提交 GitHub。本轮复核汇总短事务、唯一成员 / 连续序号、正文重放与 Complete 门禁，不改变输出格式或完整性检查；在 `operations-center/tests/conversation-jsonl-throughput.test.js` 补充真实双路 multipart、46 条跨批次成员的端到端回归，覆盖暂停期间继续保存、恢复汇总、关闭重开后原 key / UploadId / 分片 / 成员不变、逐条请求及响应原始字节、顺序 / 总长度 / 摘要、无漏记 / 重复、仅确认后计费清理及再重启不重发。
+
+复核验证：新增端到端单项及提交前运营中心全量 **1026 项全部通过，零失败 / 零跳过**；`npm run check`（含前后置检查）通过。未发现新调度导致遗漏、截断、成员重复或提前确认的问题，本次不再修改生产源码，只追加完整性回归和本记录。按用户授权仅提交并推送上述运营中心优化、测试及配套说明至 `origin/main`，保留 Provider Monitor 修改和八份未跟踪说明；沿用原 GitHub 测试 / GHCR 构建流程，结果须按本次完整 SHA 核对，本地通过不等同于 CI 或生产部署验收。不连接生产、不修改资源配置、不部署服务器，低流量未封卷尾部仍按原规则等待。
+
 ## 2026-12-02：手动压缩对话归档数据库并保留小步自动回收
 
 用户要求评估自动归还磁盘空间的资源影响，并在影响较大时增加手动按钮。完整 VACUUM 会重写有效页面并锁住归档写入，不自动执行；保留原有低频增量回收。只修改运营中心，不部署、不连接生产执行压缩、不修改生产策略。
