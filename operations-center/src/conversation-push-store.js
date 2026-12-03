@@ -11,6 +11,7 @@ const { defaults,normalizePolicy,parsePolicy,publicPolicy,targetHash,targets:pol
 const { ConversationStorageBillingStore } = require('./conversation-storage-billing-store');
 const { ConversationStoragePricingStore } = require('./conversation-storage-pricing-store');
 const { ConversationStorageSettlementStore } = require('./conversation-storage-settlement-store');
+const { ConversationStorageRatesStore } = require('./conversation-storage-rates-store');
 const { ConversationPushCleanupStore, historyColumns, historySource } = require('./conversation-push-cleanup-store');
 const { metadataStatus, pushMetadataStatus } = require('./services/conversation-metadata');
 
@@ -57,6 +58,7 @@ class ConversationPushStore {
       this.policy();
     })();
     this.cleanup = new ConversationPushCleanupStore(this).initialize();
+    this.rates = new ConversationStorageRatesStore(this).initialize();
     this.billing = new ConversationStorageBillingStore(this).initialize();
     this.pricing = new ConversationStoragePricingStore(this).initialize();
     this.settlements = new ConversationStorageSettlementStore(this).initialize();

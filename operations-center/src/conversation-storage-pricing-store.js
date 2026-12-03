@@ -2,7 +2,7 @@
 
 const crypto = require('node:crypto');
 const { performance } = require('node:perf_hooks');
-const { targets, publicPolicy, invalid } = require('./services/conversation-push-policy');
+const { publicPolicy, invalid } = require('./services/conversation-push-policy');
 const { amountMicros, decimal } = require('./conversation-storage-billing-store');
 
 const BATCH_SIZE = 100, BATCH_MS = 8, INTERVAL_MS = 1000;
@@ -52,9 +52,7 @@ class ConversationStoragePricingStore {
         return existing;
       }
       const policy = this.push.policy(), at = this.now();
-      const prices = targets(policy).filter(row => row.billing?.enabled && (!filter.platform || row.id === filter.platform))
-        .flatMap(row => row.billing.rates.filter(rate => !filter.model || rate.model === filter.model)
-          .map(rate => ({ platform: row.id, model: rate.model, price: rate.price, version: row.billing.version })));
+      const prices = this.push.rates.snapshot(policy, filter, at);
       const history = this.db.prepare("SELECT 1 FROM sqlite_master WHERE name='cl_push_jsonl_files'").get()
         ? this.db.prepare('SELECT COALESCE(MAX(rowid),0) n FROM cl_push_jsonl_files').get().n : 0;
       const upper = this.db.prepare('SELECT COALESCE(MAX(rowid),0) n FROM cl_push_storage_usage').get().n;
@@ -138,7 +136,7 @@ class ConversationStoragePricingStore {
     // so a sparse date range cannot turn one batch into an unbounded scan or sort of the remaining ledger.
     const select = this.db.prepare(`SELECT rowid cursor,id,bytes,log_date,delivered_at FROM cl_push_storage_usage INDEXED BY cl_push_storage_unpriced
       WHERE platform_id=? AND model=? AND rate IS NULL AND rowid>? AND rowid<=? ORDER BY rowid LIMIT ?`);
-    const update = this.db.prepare('UPDATE cl_push_storage_usage SET rate=?,rate_version=?,amount_micros=?,billing_enabled=1 WHERE id=? AND rate IS NULL');
+    const update = this.db.prepare('UPDATE cl_push_storage_usage SET rate=?,rate_version=?,amount_micros=?,billing_enabled=1,rate_book_id=?,rate_effective_at=? WHERE id=? AND rate IS NULL');
     let pair = job.pair_index, cursor = job.cursor, scanned = 0, updated = 0, bytes = 0n, amount = 0n, seeks = 0;
     while (pair < snapshot.prices.length && scanned < BATCH_SIZE && seeks < 128 && allowed()) {
       const rate = snapshot.prices[pair], rows = select.all(rate.platform, rate.model, cursor, job.usage_upper, BATCH_SIZE - scanned);
@@ -148,8 +146,10 @@ class ConversationStoragePricingStore {
         if (!allowed()) break;
         scanned++; cursor = row.cursor;
         if (row.delivered_at > job.requested_at || snapshot.filter.start && row.log_date < snapshot.filter.start || snapshot.filter.end && row.log_date > snapshot.filter.end) continue;
-        const cost = amountMicros(row.bytes, rate.price);
-        const changed = update.run(rate.price, rate.version, cost, row.id).changes;
+        const selected = rate.periods ? rate.periods.find(period => row.delivered_at >= period.from && (period.to === null || row.delivered_at < period.to)) : rate;
+        if (!selected) continue;
+        const cost = amountMicros(row.bytes, selected.price);
+        const changed = update.run(selected.price, selected.version, cost, selected.bookId || '', selected.from || 0, row.id).changes;
         updated += changed;
         if (changed) { bytes += BigInt(row.bytes); amount += cost; }
       }

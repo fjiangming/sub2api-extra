@@ -168,7 +168,7 @@ function createApp({ config, database, auth, inspector, metrics, profiles, laten
   }));
   const jsonBody = express.json({ limit: '64kb' });
   app.use((req, res, next) => {
-    const dedicated = req.method === 'POST' && ['/api/billing-imports', '/api/billing-imports/inspect', '/api/conversation-logs/ingest'].includes(req.path) ||
+    const dedicated = req.method === 'POST' && ['/api/billing-imports', '/api/billing-imports/inspect', '/api/conversation-logs/ingest', '/api/conversation-logs/push/billing/rates'].includes(req.path) ||
       req.method === 'PUT' && req.path === '/api/conversation-logs/push/policy';
     return dedicated ? next() : jsonBody(req, res, next);
   });
@@ -378,6 +378,9 @@ function createApp({ config, database, auth, inspector, metrics, profiles, laten
   api.put('/conversation-logs/push/policy', csrf, pushLimiter, express.json({ limit: '4mb' }), asyncRoute(async (req, res) => res.json(await conversationPush.configure(req.body))));
   api.get('/conversation-logs/push/jobs', (req, res) => res.json(conversationPush.status(req.query)));
   api.get('/conversation-logs/push/billing', (req, res) => res.json(conversationPush.billing(req.query)));
+  api.get('/conversation-logs/push/billing/rates', (req, res) => res.json(conversationPush.storageRates(req.query)));
+  api.post('/conversation-logs/push/billing/rates', csrf, pushLimiter, express.json({ limit: '256kb' }), (req, res) => res.status(201).json(conversationPush.createStorageRates(req.body)));
+  api.post('/conversation-logs/push/billing/rates/:id/cancel', csrf, pushLimiter, (req, res) => res.json(conversationPush.cancelStorageRates(req.params.id,req.body)));
   api.get('/conversation-logs/push/billing/settlements', (req, res) => res.json(conversationPush.settlements(req.query)));
   api.post('/conversation-logs/push/billing/settlements/preview', csrf, pushLimiter, (req, res) => res.json(conversationPush.previewSettlement(req.body)));
   api.post('/conversation-logs/push/billing/settlements', csrf, pushLimiter, (req, res) => res.status(201).json(conversationPush.createSettlement(req.body)));

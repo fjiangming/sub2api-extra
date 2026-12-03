@@ -136,6 +136,17 @@
 .cls-preview .button { justify-self: start; }
 .cls-table table { min-width: 1060px; }
 .cls-note { max-width: 240px; overflow-wrap: anywhere; white-space: normal; }
+.clr-form { margin-block: 18px; border-block: 1px solid var(--line); padding-block: 12px; min-width: 0; }
+.clr-form[hidden],.clr-detail[hidden] { display: none; }
+.clr-form h3,.clr-detail h3 { font-size: 14px; margin: 0; overflow-wrap: anywhere; }
+.clr-form .cl-policy-grid { grid-template-columns: repeat(2,minmax(0,1fr)); }
+.clr-form .cl-policy-grid label { min-width: 0; }
+.clr-form input { width: 100%; min-width: 0; }
+.clr-confirm { margin-top: 16px; font-size: 12px; align-items: start; }
+.clr-form .clr-confirm input { width: 16px; min-width: 16px; height: 16px; min-height: 16px; padding: 0; margin: 2px 0 0; }
+.clr-table table { min-width: 720px; }
+.clr-detail { padding-block: 12px; border-block: 1px solid var(--line); margin-block: 16px; min-width: 0; }
+@media (max-width:680px) { .clr-form .cl-policy-grid { grid-template-columns: minmax(0,1fr); } }
 .clp-pricing:not(:empty) { display: flex; align-items: start; gap: 12px; margin-top: 16px; padding-block: 14px; border-block: 1px solid var(--line); }
 .clp-pricing > div { display: grid; gap: 6px; min-width: 0; flex: 1; overflow-wrap: anywhere; font-size: 13px; }
 .clp-pricing small { color: var(--muted); font-size: 12px; }

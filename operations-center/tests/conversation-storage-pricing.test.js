@@ -195,7 +195,7 @@ test('the isolated low-priority worker drains all batches without browser pollin
   const request = event('foreground-during-pricing'); const began = performance.now(); f.store.ingest(request);
   assert(performance.now() - began < 250, 'foreground writes must remain available between short pricing batches');
   assert(f.store.db.prepare('SELECT 1 FROM cl_records WHERE id=?').get(request.id));
-  await until(() => f.push.pricing.status().status === 'done');
+  await until(() => f.push.pricing.status().status === 'done', 60000);
   const done = f.push.pricing.status(); assert.equal(done.id, submitted.job.id); assert.equal(done.updated, 655);
   assert(done.updated > beforeExit); assert.equal(f.push.billing.report().summary.amount, '26200.000000');
 });

@@ -12,9 +12,9 @@ const priceSchema = z.preprocess(value=>typeof value==='number'&&Number.isFinite
   z.string().regex(/^(?:0|[1-9]\d{0,8})(?:\.\d{1,4})?$/)).transform(value=>{
   const [whole,fraction='']=value.split('.'),decimal=fraction.replace(/0+$/,'');return whole+(decimal?'.'+decimal:'');
 });
-const billingSchema = z.object({enabled:z.boolean(),version:z.number().int().positive().optional(),
-  rates:z.array(z.object({model:z.string().trim().min(1).max(160),price:priceSchema}).strict()).max(200)
-    .refine(rows=>new Set(rows.map(row=>row.model)).size===rows.length)}).strict();
+const storageRatesSchema = z.array(z.object({model:z.string().trim().min(1).max(160),price:priceSchema}).strict()).max(200)
+  .refine(rows=>new Set(rows.map(row=>row.model)).size===rows.length);
+const billingSchema = z.object({enabled:z.boolean(),version:z.number().int().positive().optional(),rates:storageRatesSchema}).strict();
 const billingDefaults = () => ({enabled:false,version:1,rates:defaultStorageRates.map(row=>({...row}))});
 const CLEANUP_BATCH_MIN_MIB = 32;
 const CLEANUP_BATCH_MAX_MIB = 64;
@@ -138,4 +138,4 @@ function targetHash(policy, destination) {
   if (value.type === 's3' && value.format === 'jsonl') Object.assign(identity,{format:'jsonl',timezone:value.jsonl.timezone});
   return crypto.createHash('sha256').update(JSON.stringify(identity)).digest('hex');
 }
-module.exports = {defaults,jsonlDefaults,CLEANUP_BATCH_MIN_MIB,CLEANUP_BATCH_MAX_MIB,CLEANUP_BATCH_DEFAULT_MIB,defaultStorageRates,normalizePolicy,policySchema,parsePolicy,publicPolicy,targetHash,targets,target,targetPolicy,platformIdSchema,invalid};
+module.exports = {defaults,jsonlDefaults,CLEANUP_BATCH_MIN_MIB,CLEANUP_BATCH_MAX_MIB,CLEANUP_BATCH_DEFAULT_MIB,defaultStorageRates,storageRatesSchema,normalizePolicy,policySchema,parsePolicy,publicPolicy,targetHash,targets,target,targetPolicy,platformIdSchema,invalid};
