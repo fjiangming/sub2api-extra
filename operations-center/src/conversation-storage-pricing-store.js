@@ -8,7 +8,7 @@ const { amountMicros, decimal } = require('./conversation-storage-billing-store'
 const BATCH_SIZE = 100, BATCH_MS = 8, INTERVAL_MS = 1000;
 const stateColumns = `id,status,phase,filters_json,policy_version,requested_at,updated_at,next_at,
   history_upper,history_cursor,history_scanned,imported,usage_upper,pair_index,pair_count,cursor,
-  scanned,updated,batches,bytes,amount_micros`;
+  scanned,updated,batches,bytes,amount_micros,kind,scope_json,cursor_id`;
 
 class ConversationStoragePricingStore {
   constructor(push) { this.push = push; this.db = push.db; this.now = push.now; }
@@ -22,18 +22,27 @@ class ConversationStoragePricingStore {
       pair_count INTEGER NOT NULL,cursor INTEGER NOT NULL DEFAULT 0,scanned INTEGER NOT NULL DEFAULT 0,
       updated INTEGER NOT NULL DEFAULT 0,batches INTEGER NOT NULL DEFAULT 0,bytes INTEGER NOT NULL DEFAULT 0,
       amount_micros INTEGER NOT NULL DEFAULT 0);`);
+    const columns = new Set(this.db.pragma('table_info(cl_push_storage_pricing)').map(row => row.name));
+    for (const [name, definition] of [['kind', "TEXT NOT NULL DEFAULT 'missing'"], ['scope_json', "TEXT NOT NULL DEFAULT '{}'"], ['cursor_id', "TEXT NOT NULL DEFAULT ''"]]) {
+      if (!columns.has(name)) this.db.exec(`ALTER TABLE cl_push_storage_pricing ADD COLUMN ${name} ${definition}`);
+    }
     return this;
   }
   status() {
     const row = this.db.prepare(`SELECT ${stateColumns} FROM cl_push_storage_pricing WHERE singleton=1`).safeIntegers(true).get();
     if (!row) return null;
-    return { id: row.id, status: row.status, phase: row.phase, filter: JSON.parse(row.filters_json),
+    return { id: row.id, status: row.status, phase: row.phase, kind: row.kind, filter: JSON.parse(row.filters_json),
       policyVersion: Number(row.policy_version), requestedAt: Number(row.requested_at), updatedAt: Number(row.updated_at),
       historyScanned: Number(row.history_scanned), imported: Number(row.imported), scanned: Number(row.scanned),
       updated: Number(row.updated), batches: Number(row.batches), modelsDone: Number(row.pair_index), models: Number(row.pair_count),
-      bytes: Number(row.bytes), terabytes: decimal(row.bytes, 12), amount: decimal(row.amount_micros) };
+      bytes: Number(row.bytes), terabytes: decimal(row.bytes, 12), amount: decimal(row.amount_micros),
+      ...(row.kind === 'reprice' ? { revaluation: this.push.repricing.summary(row.id) } : {}) };
   }
   pending() { return Boolean(this.db.prepare("SELECT 1 FROM cl_push_storage_pricing WHERE singleton=1 AND status IN ('pending','running')").get()); }
+  repricing(platform) {
+    const row = this.db.prepare("SELECT filters_json FROM cl_push_storage_pricing WHERE singleton=1 AND kind='reprice' AND status IN ('pending','running')").get();
+    return Boolean(row && (!platform || JSON.parse(row.filters_json).platform === platform));
+  }
   mutate(action) {
     const timeout = this.db.pragma('busy_timeout', { simple: true });
     this.db.pragma('busy_timeout = 1');
@@ -48,6 +57,7 @@ class ConversationStoragePricingStore {
     return this.mutate(() => this.db.transaction(() => {
       const existing = this.status();
       if (existing && ['pending','running'].includes(existing.status)) {
+        if (existing.kind === 'reprice') throw invalid('历史调价重算正在进行，请等待完成', 'STORAGE_REPRICING_ACTIVE', 409);
         if (JSON.stringify(existing.filter) !== JSON.stringify(filter)) throw invalid('已有补记任务，请等待完成或先停止', 'CONVERSATION_STORAGE_PRICING_ACTIVE', 409);
         return existing;
       }
@@ -67,12 +77,16 @@ class ConversationStoragePricingStore {
   cancel(id) {
     if (typeof id !== 'string' || !/^[a-f0-9-]{36}$/.test(id)) throw invalid('补记任务无效');
     return this.mutate(() => {
+      const job = this.status();
+      if (job?.id === id && job.kind === 'reprice' && ['pending','running'].includes(job.status)) {
+        throw invalid('历史调价重算不能中途停止，关闭页面后会继续', 'STORAGE_REPRICING_REQUIRED', 409);
+      }
       this.db.prepare("UPDATE cl_push_storage_pricing SET status='cancelled',updated_at=? WHERE singleton=1 AND id=? AND status IN ('pending','running')").run(this.now(), id);
       return this.status();
     });
   }
   snapshot(job) {
-    if (this.cached?.id !== job.id) this.cached = { id: job.id, filter: JSON.parse(job.filters_json),
+    if (this.cached?.id !== job.id) this.cached = { id: job.id, filter: JSON.parse(job.filters_json), scope: JSON.parse(job.scope_json),
       prices: JSON.parse(this.db.prepare('SELECT rates_json FROM cl_push_storage_pricing WHERE singleton=1').get().rates_json) };
     if (job.phase === 'history' && !this.cached.policy) {
       this.cached.policy = publicPolicy(this.push.policy(job.policy_version));
@@ -99,7 +113,8 @@ class ConversationStoragePricingStore {
         if (!job || job.id !== pending.id || this.now() < job.next_at || !canWork()) return { worked: false };
         const began = performance.now();
         const allowed = () => canWork() && performance.now() - began < BATCH_MS;
-        return job.phase === 'history' ? this.importHistory(job, snapshot, allowed) : this.price(job, snapshot, allowed);
+        return job.phase === 'history' ? this.importHistory(job, snapshot, allowed)
+          : job.kind === 'reprice' ? this.push.repricing.price(job, snapshot, allowed) : this.price(job, snapshot, allowed);
       }).immediate();
       // Reuse WAL pages during long jobs without holding the pricing transaction or waiting for readers.
       if (result.worked && (result.completed || this.now() >= (this.nextCheckpoint || 0)) && canWork()) {
@@ -121,7 +136,9 @@ class ConversationStoragePricingStore {
       if (!allowed()) break;
       scanned++; cursor = row.cursor;
       if (row.status !== 'sent' || row.updated_at > job.requested_at || exists.get('jsonl:' + row.id)) continue;
-      if (!snapshot.models.get(row.destination)?.has(row.model) || filter.start && row.day < filter.start || filter.end && row.day > filter.end) continue;
+      if (job.kind === 'reprice') {
+        if (row.destination !== snapshot.scope.platform || row.updated_at < snapshot.scope.from || snapshot.scope.to !== null && row.updated_at >= snapshot.scope.to) continue;
+      } else if (!snapshot.models.get(row.destination)?.has(row.model) || filter.start && row.day < filter.start || filter.end && row.day > filter.end) continue;
       imported += this.push.billing.recordFile(row, snapshot.policy, true);
     }
     const finished = !rows.length || cursor >= job.history_upper;

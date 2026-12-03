@@ -12,6 +12,7 @@ const { ConversationStorageBillingStore } = require('./conversation-storage-bill
 const { ConversationStoragePricingStore } = require('./conversation-storage-pricing-store');
 const { ConversationStorageSettlementStore } = require('./conversation-storage-settlement-store');
 const { ConversationStorageRatesStore } = require('./conversation-storage-rates-store');
+const { ConversationStorageRepricingStore } = require('./conversation-storage-repricing-store');
 const { ConversationPushCleanupStore, historyColumns, historySource } = require('./conversation-push-cleanup-store');
 const { metadataStatus, pushMetadataStatus } = require('./services/conversation-metadata');
 
@@ -62,6 +63,7 @@ class ConversationPushStore {
     this.billing = new ConversationStorageBillingStore(this).initialize();
     this.pricing = new ConversationStoragePricingStore(this).initialize();
     this.settlements = new ConversationStorageSettlementStore(this).initialize();
+    this.repricing = new ConversationStorageRepricingStore(this).initialize();
     return this;
   }
   latest() { return {cursor_id:this.db.prepare("SELECT seq FROM sqlite_sequence WHERE name='cl_push_arrivals'").get()?.seq || 0,id:''}; }

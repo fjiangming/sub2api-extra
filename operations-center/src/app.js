@@ -379,6 +379,7 @@ function createApp({ config, database, auth, inspector, metrics, profiles, laten
   api.get('/conversation-logs/push/jobs', (req, res) => res.json(conversationPush.status(req.query)));
   api.get('/conversation-logs/push/billing', (req, res) => res.json(conversationPush.billing(req.query)));
   api.get('/conversation-logs/push/billing/rates', (req, res) => res.json(conversationPush.storageRates(req.query)));
+  api.get('/conversation-logs/push/billing/rates/repricing/:id', (req, res) => res.json(conversationPush.storageRepricing(req.params.id,req.query)));
   api.post('/conversation-logs/push/billing/rates', csrf, pushLimiter, express.json({ limit: '256kb' }), (req, res) => res.status(201).json(conversationPush.createStorageRates(req.body)));
   api.post('/conversation-logs/push/billing/rates/:id/cancel', csrf, pushLimiter, (req, res) => res.json(conversationPush.cancelStorageRates(req.params.id,req.body)));
   api.get('/conversation-logs/push/billing/settlements', (req, res) => res.json(conversationPush.settlements(req.query)));

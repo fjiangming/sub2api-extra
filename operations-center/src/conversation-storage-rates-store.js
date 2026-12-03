@@ -8,7 +8,8 @@ const { storageRatesSchema, platformIdSchema, targets, target, invalid } = requi
 const MAX_BOOKS = 512, MAX_RATE_ROWS = 20000;
 const listSchema = z.object({ platform: platformIdSchema.optional(), page: z.coerce.number().int().min(1).max(1000000).default(1) }).strict();
 const createSchema = z.object({ platform: platformIdSchema, version: z.number().int().positive(), requestId: z.string().uuid(),
-  effectiveAt: z.string().max(35), rates: storageRatesSchema.refine(rows => rows.length > 0), note: z.string().trim().max(300).default('') }).strict();
+  effectiveAt: z.string().max(35), rates: storageRatesSchema.refine(rows => rows.length > 0), note: z.string().trim().max(300).default(''),
+  replaces: z.string().uuid().optional() }).strict();
 const cancelSchema = z.object({ version: z.number().int().positive() }).strict();
 function parse(schema, input) {
   const result = schema.safeParse(input);
@@ -33,6 +34,9 @@ class ConversationStorageRatesStore {
         request_id TEXT NOT NULL UNIQUE,digest TEXT NOT NULL,note TEXT NOT NULL);
       CREATE UNIQUE INDEX IF NOT EXISTS cl_storage_rate_point ON cl_push_storage_rate_books(platform_id,effective_at) WHERE cancelled_at=0;
       CREATE INDEX IF NOT EXISTS cl_storage_rate_history ON cl_push_storage_rate_books(platform_id,effective_at DESC,id);`);
+    if (!this.db.pragma('table_info(cl_push_storage_rate_books)').some(row => row.name === 'superseded_by')) {
+      this.db.exec("ALTER TABLE cl_push_storage_rate_books ADD COLUMN superseded_by TEXT NOT NULL DEFAULT ''");
+    }
     return this;
   }
   version() { return this.db.prepare('SELECT version FROM cl_push_storage_rates_state WHERE singleton=1').get().version; }
@@ -81,7 +85,8 @@ class ConversationStorageRatesStore {
     const next = this.db.prepare(`SELECT MIN(effective_at) at FROM cl_push_storage_rate_books
       WHERE platform_id=? AND cancelled_at=0 AND effective_at>?`).get(row.platform_id, row.effective_at).at;
     return { id: row.id, platform: row.platform_id, platformName: row.platform_name, effectiveAt: row.effective_at, endAt: next,
-      version: row.rate_version, createdAt: row.created_at, cancelledAt: row.cancelled_at, note: row.note, rates: JSON.parse(row.rates_json) };
+      version: row.rate_version, createdAt: row.created_at, cancelledAt: row.cancelled_at, supersededBy: row.superseded_by,
+      note: row.note, rates: JSON.parse(row.rates_json), revaluation: this.push.repricing.summary(row.id) };
   }
   report(input = {}) {
     const { platform: selected, page } = parse(listSchema, input);
@@ -112,37 +117,44 @@ class ConversationStorageRatesStore {
   }
   checkVersion(version) {
     if (version !== this.version()) throw invalid('价表已更新，请刷新后重试', 'STORAGE_RATES_CONFLICT', 409);
-    if (this.push.pricing.pending()) throw invalid('请先完成或停止当前补价任务', 'STORAGE_RATES_PRICING_ACTIVE', 409);
+    if (this.push.pricing.pending()) throw invalid('请先完成当前调价重算或补记任务', 'STORAGE_RATES_PRICING_ACTIVE', 409);
   }
   create(input) {
     const value = parse(createSchema, input), at = effectiveTime(value.effectiveAt);
     const rates = value.rates.sort((a, b) => a.model < b.model ? -1 : a.model > b.model ? 1 : 0), json = JSON.stringify(rates);
-    const digest = crypto.createHash('sha256').update(JSON.stringify([value.platform, at, rates, value.note])).digest('hex');
+    const digest = crypto.createHash('sha256').update(JSON.stringify([value.platform, at, rates, value.note, ...(value.replaces ? [value.replaces] : [])])).digest('hex');
     return this.write(() => {
       const existing = this.db.prepare('SELECT * FROM cl_push_storage_rate_books WHERE request_id=?').get(value.requestId);
       if (existing) {
         if (existing.digest !== digest) throw invalid('同一提交标识不能用于不同价表', 'STORAGE_RATES_CONFLICT', 409);
-        return { book: this.publicBook(existing), version: this.version(), reused: true };
+        return { book: this.publicBook(existing), version: this.version(), pricing: this.push.pricing.status(), reused: true };
       }
       this.checkVersion(value.version);
       const destination = target(this.push.policy(), value.platform);
       if (!destination || !(destination.enabled || destination.endpoint || destination.url)) throw invalid('推送平台不存在');
+      const replaced = value.replaces ? this.db.prepare('SELECT * FROM cl_push_storage_rate_books WHERE id=?').get(value.replaces) : null;
+      if (value.replaces && (!replaced || replaced.cancelled_at || replaced.platform_id !== value.platform || replaced.effective_at !== at || !at)) {
+        throw invalid('待更正价表已变化，请刷新后重试', 'STORAGE_RATES_CONFLICT', 409);
+      }
       const count = this.db.prepare('SELECT COUNT(*) n FROM cl_push_storage_rate_books WHERE platform_id=? AND cancelled_at=0').get(value.platform).n;
-      if (count >= MAX_BOOKS) throw invalid('该平台的有效价表已达上限');
-      if (this.db.prepare('SELECT 1 FROM cl_push_storage_rate_books WHERE platform_id=? AND effective_at=? AND cancelled_at=0').get(value.platform, at)) {
+      if (!replaced && count >= MAX_BOOKS) throw invalid('该平台的有效价表已达上限');
+      if (!replaced && this.db.prepare('SELECT 1 FROM cl_push_storage_rate_books WHERE platform_id=? AND effective_at=? AND cancelled_at=0').get(value.platform, at)) {
         throw invalid('该平台在同一时刻已有价表', 'STORAGE_RATES_DUPLICATE', 409);
       }
       const rows = this.db.prepare('SELECT COALESCE(SUM(json_array_length(rates_json)),0) n FROM cl_push_storage_rate_books WHERE cancelled_at=0').get().n;
-      if (rows + rates.length + (count ? 0 : destination.billing.rates.length) > MAX_RATE_ROWS) throw invalid('分时模型定价总数已达上限');
+      if (rows - (replaced ? JSON.parse(replaced.rates_json).length : 0) + rates.length + (count ? 0 : destination.billing.rates.length) > MAX_RATE_ROWS) throw invalid('分时模型定价总数已达上限');
       const insert = this.db.prepare(`INSERT INTO cl_push_storage_rate_books(id,platform_id,platform_name,effective_at,rates_json,rate_version,created_at,request_id,digest,note)
         VALUES(?,?,?,?,?,?,?,?,?,?)`), now = this.now(), version = value.version + 1;
       // Freeze the pre-schedule base so later platform edits cannot reprice earlier periods.
       if (!count) insert.run(crypto.randomUUID(), value.platform, destination.name, 0, JSON.stringify(destination.billing.rates),
         destination.billing.version, now, 'baseline:' + value.platform, '', '原基础价表');
       const id = crypto.randomUUID();
+      if (replaced) this.db.prepare('UPDATE cl_push_storage_rate_books SET cancelled_at=?,superseded_by=? WHERE id=?').run(now, id, replaced.id);
       insert.run(id, value.platform, destination.name, at, json, version, now, value.requestId, digest, value.note);
       this.db.prepare('UPDATE cl_push_storage_rates_state SET version=? WHERE singleton=1').run(version);
-      return { book: this.publicBook(this.db.prepare('SELECT * FROM cl_push_storage_rate_books WHERE id=?').get(id)), version, reused: false };
+      const book = this.publicBook(this.db.prepare('SELECT * FROM cl_push_storage_rate_books WHERE id=?').get(id));
+      const pricing = this.push.repricing.request(book);
+      return { book: this.publicBook(this.db.prepare('SELECT * FROM cl_push_storage_rate_books WHERE id=?').get(id)), version, pricing, reused: false };
     });
   }
   cancel(id, input) {
@@ -153,7 +165,7 @@ class ConversationStorageRatesStore {
       if (!book) throw invalid('价表不存在', 'STORAGE_RATES_NOT_FOUND', 404);
       if (book.cancelled_at) return { book: this.publicBook(book), version: this.version(), reused: true };
       this.checkVersion(value.version);
-      if (book.effective_at <= this.now()) throw invalid('已生效的价表须保留；调价请新增生效时间', 'STORAGE_RATES_EFFECTIVE', 409);
+      if (book.effective_at <= this.now()) throw invalid('已生效价表不能撤销，请更正该时段或新增生效时间', 'STORAGE_RATES_EFFECTIVE', 409);
       this.db.prepare('UPDATE cl_push_storage_rate_books SET cancelled_at=? WHERE id=?').run(this.now(), id);
       this.db.prepare('UPDATE cl_push_storage_rates_state SET version=version+1 WHERE singleton=1').run();
       return { book: this.publicBook(this.db.prepare('SELECT * FROM cl_push_storage_rate_books WHERE id=?').get(id)), version: this.version(), reused: false };

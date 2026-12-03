@@ -22,11 +22,17 @@ function parse(schema, input) {
   return result.data;
 }
 function publicRow(row) {
+  const unpriced = Number(row.valuation_unpriced || 0), known = row.valuation_micros ?? row.system_micros;
   return { id: row.id, requestId: row.request_id, platform: row.platform_id, platformName: row.platform_name,
     startAt: row.start_at === null ? null : Number(row.start_at), endAt: Number(row.end_at), createdAt: Number(row.created_at), updatedAt: Number(row.updated_at),
-    version: Number(row.version), actualAmount: decimal(row.actual_micros), systemAmount: decimal(row.system_micros),
-    difference: signed(BigInt(row.actual_micros) - BigInt(row.system_micros)), note: row.note, ...JSON.parse(row.snapshot_json) };
+    version: Number(row.version), actualAmount: decimal(row.actual_micros), systemAmount: unpriced ? null : decimal(known),
+    difference: unpriced ? null : signed(BigInt(row.actual_micros) - BigInt(known)), note: row.note, ...JSON.parse(row.snapshot_json),
+    originalSystemAmount: decimal(row.system_micros), knownSystemAmount: decimal(known), unpricedFiles: unpriced,
+    priceAdjustments: Number(row.valuation_adjustments || 0), priceUpdatedAt: Number(row.valuation_at || 0), modelsBasis: 'original_settlement' };
 }
+
+const valuedColumns = 's.*,v.known_micros valuation_micros,v.unpriced valuation_unpriced,v.adjustments valuation_adjustments,v.updated_at valuation_at';
+const valuedTables = 'cl_push_storage_settlements s LEFT JOIN cl_push_storage_settlement_valuations v ON v.settlement_id=s.id';
 
 class ConversationStorageSettlementStore {
   constructor(push) { this.push = push; this.db = push.db; this.now = push.now; }
@@ -54,6 +60,7 @@ class ConversationStorageSettlementStore {
   }
   latest(platform) { return this.db.prepare('SELECT * FROM cl_push_storage_settlements WHERE platform_id=? ORDER BY end_at DESC LIMIT 1').get(platform); }
   snapshot({ platform, endAt }) {
+    if (this.push.pricing.repricing(platform)) throw invalid('该平台正在追溯重算价格，完成后才可预览或确认结算', 'STORAGE_SETTLEMENT_REPRICING', 409);
     const previous = this.latest(platform), startAt = previous?.end_at ?? null;
     if (startAt !== null && endAt <= startAt) throw invalid('截止时间须晚于该平台上一批结算，不能重复或交叉结算', 'STORAGE_SETTLEMENT_ORDER', 409);
     const name = target(this.push.policy(), platform)?.name || this.db.prepare('SELECT platform_name FROM cl_push_storage_usage WHERE platform_id=? ORDER BY delivered_at DESC LIMIT 1').get(platform)?.platform_name;
@@ -70,7 +77,7 @@ class ConversationStorageSettlementStore {
       firstDeliveryAt: row.first_delivery === null ? null : Number(row.first_delivery), lastDeliveryAt: row.last_delivery === null ? null : Number(row.last_delivery),
       models: models.slice(0, 1000).map(item => ({ model: item.model, files: Number(item.files), bytes: Number(item.bytes), amount: item.amount === null ? null : decimal(item.amount) })) };
     const previewToken = crypto.createHmac('sha256', this.push.archive.key).update(JSON.stringify([platform, startAt, endAt,
-      String(row.upper), String(row.amount), summary])).digest('hex');
+      String(row.upper), String(row.amount), summary, this.push.rates.version()])).digest('hex');
     return { platform, platformName: name || previous.platform_name, startAt, endAt, systemAmount: decimal(row.amount), ...summary, previewToken };
   }
   preview(input) { const scope = this.scope(input); return this.db.transaction(() => this.snapshot(scope))(); }
@@ -88,7 +95,7 @@ class ConversationStorageSettlementStore {
       const existing = this.db.prepare('SELECT * FROM cl_push_storage_settlements WHERE request_id=?').get(value.requestId);
       if (existing) {
         if (existing.digest !== digest) throw invalid('同一提交标识不能用于不同结算', 'STORAGE_SETTLEMENT_CONFLICT', 409);
-        return { settlement: publicRow(existing), reused: true };
+        return { settlement: publicRow(this.db.prepare(`SELECT ${valuedColumns} FROM ${valuedTables} WHERE s.id=?`).safeIntegers(true).get(existing.id)), reused: true };
       }
       const snapshot = this.snapshot(scope);
       if (snapshot.previewToken !== value.previewToken) throw invalid('待结算数据已变化，请重新预览', 'STORAGE_SETTLEMENT_CHANGED', 409);
@@ -102,7 +109,7 @@ class ConversationStorageSettlementStore {
       this.db.prepare(`INSERT INTO cl_push_storage_settlement_items(usage_id,settlement_id,amount_micros)
         SELECT u.id,?,u.amount_micros ${availableSql}`).run(id, platform, endAt);
       this.db.prepare('INSERT INTO cl_push_storage_settlement_revisions VALUES(?,1,?,?,?)').run(id, actual, value.note, at);
-      return { settlement: publicRow(this.db.prepare('SELECT * FROM cl_push_storage_settlements WHERE id=?').get(id)), reused: false };
+      return { settlement: publicRow(this.db.prepare('SELECT * FROM cl_push_storage_settlements WHERE id=?').safeIntegers(true).get(id)), reused: false };
     });
   }
   update(id, input) {
@@ -111,25 +118,29 @@ class ConversationStorageSettlementStore {
     return this.write(() => {
       const row = this.db.prepare('SELECT * FROM cl_push_storage_settlements WHERE id=?').get(id);
       if (!row) throw invalid('结算批次不存在', 'STORAGE_SETTLEMENT_NOT_FOUND', 404);
-      if (BigInt(row.actual_micros) === actual && row.note === value.note) return { settlement: publicRow(row), reused: true };
+      const read = () => publicRow(this.db.prepare(`SELECT ${valuedColumns} FROM ${valuedTables} WHERE s.id=?`).safeIntegers(true).get(id));
+      if (BigInt(row.actual_micros) === actual && row.note === value.note) return { settlement: read(), reused: true };
       if (row.version !== value.version) throw invalid('结算记录已更新，请刷新后重试', 'STORAGE_SETTLEMENT_CONFLICT', 409);
       const at = this.now();
       this.db.prepare('UPDATE cl_push_storage_settlements SET actual_micros=?,note=?,version=version+1,updated_at=? WHERE id=?').run(actual, value.note, at, id);
       this.db.prepare('INSERT INTO cl_push_storage_settlement_revisions VALUES(?,?,?,?,?)').run(id, row.version + 1, actual, value.note, at);
-      return { settlement: publicRow(this.db.prepare('SELECT * FROM cl_push_storage_settlements WHERE id=?').get(id)), reused: false };
+      return { settlement: read(), reused: false };
     });
   }
   report(input = {}) {
-    const { platform, page } = parse(listSchema, input), sql = platform ? ' WHERE platform_id=?' : '', args = platform ? [platform] : [];
+    const { platform, page } = parse(listSchema, input), sql = platform ? ' WHERE s.platform_id=?' : '', args = platform ? [platform] : [];
     return this.db.transaction(() => {
-      const total = this.db.prepare(`SELECT COUNT(*) files,COALESCE(SUM(actual_micros),0) actual,COALESCE(SUM(system_micros),0) system
-        FROM cl_push_storage_settlements${sql}`).safeIntegers(true).get(...args);
-      const items = this.db.prepare(`SELECT * FROM cl_push_storage_settlements${sql} ORDER BY end_at DESC,platform_id LIMIT 20 OFFSET ?`).safeIntegers(true).all(...args, (page - 1) * 20);
+      const total = this.db.prepare(`SELECT COUNT(*) files,COALESCE(SUM(s.actual_micros),0) actual,COALESCE(SUM(s.system_micros),0) original,
+        COALESCE(SUM(COALESCE(v.known_micros,s.system_micros)),0) system,COALESCE(SUM(v.unpriced),0) unpriced
+        FROM ${valuedTables}${sql}`).safeIntegers(true).get(...args);
+      const items = this.db.prepare(`SELECT ${valuedColumns} FROM ${valuedTables}${sql} ORDER BY s.end_at DESC,s.platform_id LIMIT 20 OFFSET ?`).safeIntegers(true).all(...args, (page - 1) * 20);
       const pending = this.db.prepare(`SELECT COUNT(*) files,COALESCE(SUM(u.amount_micros),0) amount,
         SUM(CASE WHEN u.amount_micros IS NULL THEN 1 ELSE 0 END) unpriced FROM cl_push_storage_usage u
         WHERE NOT EXISTS(SELECT 1 FROM cl_push_storage_settlement_items i WHERE i.usage_id=u.id)${platform ? ' AND u.platform_id=?' : ''}`).safeIntegers(true).get(...args);
       return { currency: 'CNY', timezone: 'Asia/Shanghai', basis: 'delivered_at', page, total: Number(total.files), pages: Math.ceil(Number(total.files) / 20),
-        summary: { actualAmount: decimal(total.actual), systemAmount: decimal(total.system), difference: signed(total.actual - total.system),
+        repricingActive: this.push.pricing.repricing(platform),
+        summary: { actualAmount: decimal(total.actual), systemAmount: total.unpriced ? null : decimal(total.system), difference: total.unpriced ? null : signed(total.actual - total.system),
+          originalSystemAmount: decimal(total.original), knownSystemAmount: decimal(total.system), settledUnpricedFiles: Number(total.unpriced),
           unsettledAmount: decimal(pending.amount), unsettledFiles: Number(pending.files), unpricedFiles: Number(pending.unpriced || 0) },
         items: items.map(publicRow), platforms: this.db.prepare(`SELECT platform_id id,platform_name name FROM cl_push_storage_usage
           UNION SELECT platform_id,platform_name FROM cl_push_storage_settlements`).all(),

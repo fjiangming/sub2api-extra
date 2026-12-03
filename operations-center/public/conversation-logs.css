@@ -146,6 +146,11 @@
 .clr-form .clr-confirm input { width: 16px; min-width: 16px; height: 16px; min-height: 16px; padding: 0; margin: 2px 0 0; }
 .clr-table table { min-width: 720px; }
 .clr-detail { padding-block: 12px; border-block: 1px solid var(--line); margin-block: 16px; min-width: 0; }
+.clr-audit p { font-size: 12px; overflow-wrap: anywhere; }
+.clr-audit table { min-width: 760px; }
+.clr-audit td { font-size: 12px; }
+.clr-audit td:first-child { max-width: 260px; overflow-wrap: anywhere; }
+.clr-audit small { display: block; margin-top: 5px; color: var(--muted); font-size: 11px; }
 @media (max-width:680px) { .clr-form .cl-policy-grid { grid-template-columns: minmax(0,1fr); } }
 .clp-pricing:not(:empty) { display: flex; align-items: start; gap: 12px; margin-top: 16px; padding-block: 14px; border-block: 1px solid var(--line); }
 .clp-pricing > div { display: grid; gap: 6px; min-width: 0; flex: 1; overflow-wrap: anywhere; font-size: 13px; }

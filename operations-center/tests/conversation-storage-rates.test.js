@@ -39,10 +39,11 @@ function finish(f) {
 }
 const row = (f, id) => f.push.db.prepare('SELECT * FROM cl_push_storage_usage WHERE id=?').get(id);
 
-test('legacy rates stay unchanged until scheduling; exact seconds split by confirmed delivery rather than log date', t => {
+test('scheduling queues historical repricing and exact seconds split by confirmed delivery rather than log date', t => {
   const f = setup(t); f.usage('legacy'); const original = row(f, 'legacy'), policy = f.push.policy();
   const saved = f.push.rates.create(f.book());
   assert.deepEqual(f.push.policy(), policy); assert.deepEqual(row(f, 'legacy'), original);
+  assert.equal(finish(f).updated, 1); assert.equal(row(f, 'legacy').rate, '60000');
   f.usage('before', { at: boundary - 1 }); f.usage('at'); f.usage('after', { at: boundary + 1 });
   assert.equal(row(f, 'before').rate, '40000'); assert.equal(row(f, 'before').rate_effective_at, 0);
   for (const id of ['at', 'after']) {
@@ -219,21 +220,22 @@ test('a reopened historical-import job retains its frozen delivery periods and s
   } finally { archive.close(); }
 });
 
-test('price changes and explicit backpricing never rewrite already priced receipts or frozen manual settlements', t => {
+test('retroactive prices change the affected paid interval but not earlier settlements; missing-only backfill remains additive', t => {
   const f = setup(t); f.usage('settled', { at: boundary - 1 }); f.usage('unsettled', { at: boundary + 1 });
   const scope = { platform: 's3', cutoff: start }, preview = f.push.settlements.preview(scope);
   const settlement = f.push.settlements.create({ ...scope, requestId: crypto.randomUUID(), previewToken: preview.previewToken, actualAmount: '12.50' });
   const before = f.push.settlements.report(), settled = row(f, 'settled'), unsettled = row(f, 'unsettled');
-  f.push.rates.create(f.book()); f.usage('late-unpriced', { historical: true, at: boundary + 1 });
+  f.push.rates.create(f.book()); assert.equal(finish(f).updated, 1);
+  f.usage('late-unpriced', { historical: true, at: boundary + 1 });
   f.push.pricing.request({}); assert.equal(finish(f).updated, 1);
-  assert.deepEqual(row(f, 'settled'), settled); assert.deepEqual(row(f, 'unsettled'), unsettled);
+  assert.deepEqual(row(f, 'settled'), settled); assert.equal(unsettled.rate, '40000'); assert.equal(row(f, 'unsettled').rate, '60000');
   assert.deepEqual(f.push.settlements.report().items, before.items); assert.equal(settlement.settlement.systemAmount, '40.000000');
   assert.equal(row(f, 'late-unpriced').rate, '60000');
 });
 
 test('legacy usage schema gains only default provenance and preserves amounts and ciphertext across reopening', t => {
   const f = setup(t); f.usage('old-schema');
-  const original = row(f, 'old-schema'), captured = event('source-ciphertext'); assert(f.store.ingest(captured).accepted);
+  const original = row(f, 'old-schema'), captured = event('source-ciphertext', { at: f.now() - 1000 }); assert(f.store.ingest(captured).accepted);
   const encrypted = f.store.db.prepare('SELECT original FROM cl_records WHERE id=?').get(captured.id);
   assert(encrypted.original.length > 0);
   f.push.db.exec('ALTER TABLE cl_push_storage_usage DROP COLUMN rate_book_id; ALTER TABLE cl_push_storage_usage DROP COLUMN rate_effective_at;');
@@ -253,7 +255,7 @@ test('changing a rate book while a real JSONL Complete is in flight preserves up
   f.push.configure({ ...policy, enabled: true, source: 'original', allowPrivateNetwork: true,
     s3: { ...policy.s3, enabled: true, endpoint: receiver.url, bucket: 'test-bucket', accessKeyId: 'fictional', secretAccessKey: 'fictional',
       jsonl: { ...policy.s3.jsonl, uploadMiBPerSecond: 64 } } });
-  const captured = event('scheduled-complete', { model: 'gpt' }); f.store.ingest(captured);
+  const captured = event('scheduled-complete', { model: 'gpt', at: f.now() - 1000 }); assert(f.store.ingest(captured).accepted);
   const selection = { filter: {}, destinations: ['s3'] }, preview = f.push.preview(selection);
   f.push.enqueue({ ...selection, previewToken: preview.previewToken, batchId: crypto.randomUUID() });
   const uploading = f.service.jsonl.tick();
@@ -281,9 +283,11 @@ test('scheduled pricing endpoints enforce admin, CSRF and compaction gates and d
   const request = (path, method = 'GET', headers = {}, body) => fetch(base + path, { method,
     headers: { 'content-type': 'application/json', ...headers }, ...(body ? { body: JSON.stringify(body) } : {}) });
   const path = 'conversation-logs/push/billing/rates';
+  const auditPath = path + '/repricing/' + crypto.randomUUID();
   for (const headers of [{}, { authorization: 'Bearer ' + f.token }]) {
     assert.equal((await request(path, 'GET', headers)).status, 401);
     assert.equal((await request(path, 'POST', headers, f.book())).status, 401);
+    assert.equal((await request(auditPath, 'GET', headers)).status, 401);
   }
   const login = await (await request('auth/login', 'POST', {}, { username: 'admin', password: f.config.adminPassword })).json();
   const session = { authorization: 'Session ' + login.sessionToken }, headers = { ...session, 'x-csrf-token': login.csrfToken };
@@ -301,5 +305,20 @@ test('scheduled pricing endpoints enforce admin, CSRF and compaction gates and d
   assert.equal((await request(path + '/' + saved.book.id + '/cancel', 'POST', headers, { version: saved.version })).status, 200);
   const largeBook = f.book({ rates: Array.from({ length: 200 }, (_, index) => ({ model: '\u6a21'.repeat(150) + index, price: '1' })) });
   assert(Buffer.byteLength(JSON.stringify(largeBook)) > 65536);
-  assert.equal((await request(path, 'POST', headers, largeBook)).status, 201, 'one valid full book has a dedicated bounded body limit');
+  f.usage('http-repriced');
+  const largeResponse = await request(path, 'POST', headers, largeBook);
+  assert.equal(largeResponse.status, 201, 'one valid full book has a dedicated bounded body limit');
+  const largeSaved = await largeResponse.json(); finish(f);
+  const auditResponse = await request(path + '/repricing/' + largeSaved.book.id, 'GET', session);
+  assert.equal(auditResponse.status, 200); assert.equal(auditResponse.headers.get('cache-control'), 'no-store');
+  const auditText = await auditResponse.text(), audit = JSON.parse(auditText);
+  assert.equal(audit.total, 1); assert.equal(audit.items[0].previousRate, '40000'); assert.equal(audit.items[0].rate, null);
+  assert.equal(audit.items[0].amount, null); assert.equal(audit.previousAmount, '40.000000');
+  assert(!/secretAccessKey|accessKeyId|object_key|sha256|alice@example.com|original|authorization/i.test(auditText));
+  assert.equal((await request(path + '/repricing/not-a-uuid', 'GET', session)).status, 400);
+  assert.equal((await request(auditPath, 'GET', session)).status, 404);
+  assert.equal((await request(path + '/repricing/' + audit.id + '?page=0', 'GET', session)).status, 400);
+  assert.equal((await request(path + '/repricing/' + audit.id + '?body=true', 'GET', session)).status, 400);
+  compaction.busy = true;
+  assert.equal((await request(path + '/repricing/' + audit.id, 'GET', session)).status, 200, 'audit remains read-only during compaction');
 });

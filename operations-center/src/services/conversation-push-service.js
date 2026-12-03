@@ -130,8 +130,13 @@ class ConversationPushService {
   billing(query) { return {...this.store.billing.report(query),pricing:this.pricingStatus()}; }
   settlements(query) { return this.store.settlements.report(query); }
   storageRates(query) { return this.store.rates.report(query); }
-  createStorageRates(input) { return this.store.rates.create(input); }
+  createStorageRates(input) {
+    const result=this.store.rates.create(input);
+    if(result.pricing&&['pending','running'].includes(result.pricing.status))setImmediate(()=>{if(!this.stopping)this.wake();});
+    return result;
+  }
   cancelStorageRates(id,input) { return this.store.rates.cancel(id,input); }
+  storageRepricing(id,query) { return this.store.repricing.report(id,query); }
   previewSettlement(input) { return this.store.settlements.preview(input); }
   createSettlement(input) { return this.store.settlements.create(input); }
   updateSettlement(id,input) { return this.store.settlements.update(id,input); }

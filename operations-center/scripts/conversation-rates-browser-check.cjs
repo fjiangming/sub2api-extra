@@ -10,6 +10,10 @@ const { startPreview } = require('./conversation-logs-live-preview.cjs');
 
 const localTime = at => new Date(at + 8 * 3600000).toISOString().slice(0, 19);
 const zonedTime = at => localTime(at) + '+08:00';
+async function finishPricing(store) {
+  const end = Date.now() + 60000;
+  while (store.pricing.pending()) { assert(Date.now() < end, 'automatic repricing must finish'); await new Promise(resolve => setTimeout(resolve, 100)); }
+}
 
 async function main() {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'sub2api-rates-browser-'));
@@ -53,6 +57,8 @@ async function main() {
         await page.locator('[data-clr="save"]').click();
         await page.locator('[data-clr="notice"].amber').filter({ hasText: 'Failed' }).waitFor();
         assert.equal(store.rates.report().total, 2, 'the lost-reply POST committed with its baseline');
+        const firstJob = store.pricing.status().id;
+        await finishPricing(store);
         await page.locator('[data-clr-action="refresh"]').click();
         await page.locator('[data-clr="pages"]').filter({ hasText: '2 份价表' }).waitFor();
         await page.locator('[data-clr="save"]:enabled').click();
@@ -60,18 +66,55 @@ async function main() {
         assert.equal(attempts.length, 2); assert.equal(attempts[0].requestId, attempts[1].requestId);
         await page.unroute('**/billing/rates');
         assert.equal(store.rates.report().total, 2);
-        assert.deepEqual(store.db.prepare('SELECT * FROM cl_push_storage_usage WHERE id=?').get('already-priced'), original);
+        assert.equal(store.pricing.status().id, firstJob, 'lost-reply retry must not enqueue another historical rewrite');
+        const firstBook = store.rates.report({ platform: 's3' }).current;
+        assert.deepEqual(store.db.prepare('SELECT * FROM cl_push_storage_usage WHERE id=?').get('already-priced'),
+          { ...original, rate: '60000', amount_micros: 60000000, rate_book_id: firstBook.id, rate_effective_at: boundary, rate_version: firstBook.version });
         usage('before', boundary - 1); usage('exact', boundary); usage('after', boundary + 1); usage('free', boundary, 'fictional-free');
-        assert.equal(store.billing.report().summary.amount, '200.000000');
+        assert.equal(store.billing.report().summary.amount, '220.000000');
         assert.equal(store.db.prepare('SELECT rate FROM cl_push_storage_usage WHERE id=?').get('exact').rate, '60000');
         assert.equal(store.db.prepare('SELECT rate FROM cl_push_storage_usage WHERE id=?').get('free').rate, '0');
         await page.locator('[data-clp-action="bill-refresh"]').click();
         await page.locator('#clp-billing').filter({ hasText: '2026/11/29 20:00:17' }).waitFor();
+        await page.locator('[data-clp-bill-view="detail"]').click();
+        await page.locator('#clp-billing thead').filter({ hasText: '送达时间（北京时间）' }).waitFor();
+        await page.locator('#clp-billing tbody tr').filter({ hasText: '2026/11/29 20:00:17' }).first().waitFor();
+        await page.locator('[data-clp-bill-view="summary"]').click();
         assert.equal(await page.locator('.clr-section img').count(), 0);
         await page.locator('[data-clr-detail]').first().click();
         await page.locator('[data-clr="detail"]').filter({ hasText: '60000' }).waitFor();
+        const scope = { platform: 's3', cutoff: zonedTime(boundary + 1000) }, settled = store.settlements.preview(scope);
+        store.settlements.create({ ...scope, actualAmount: '100', previewToken: settled.previewToken, requestId: crypto.randomUUID() });
+        await preview.push.stop();
+        await page.locator('[data-clr-edit="' + firstBook.id + '"]').click();
+        assert(await page.locator('[data-clr="effective"]').isDisabled());
+        assert.equal(await page.locator('[data-clr="effective"]').inputValue(), '2026-11-29T20:00:17');
+        await page.locator('[data-clr="rates"] tr').filter({ has: page.locator('[data-model][value="fictional-gpt"]') }).locator('[data-price]').fill('80000');
+        await page.locator('[data-clr="ack"]').check(); await page.locator('[data-clr="save"]').click();
+        await page.locator('[data-clr="pages"]').filter({ hasText: '3 份价表' }).waitFor();
+        assert.equal(await page.locator('[data-clp-action="bill-stop"]').count(), 0, 'required repricing cannot be cancelled');
+        await page.locator('#clp-bill-pricing').filter({ hasText: '2026/11/29 20:00:17 至' }).waitFor();
+        await page.locator('[data-cls="reprice"]:visible').waitFor();
+        await page.locator('[data-cls="platform"]').selectOption('s3');
+        await page.locator('[data-cls="preview-button"]:disabled').waitFor();
+        await page.screenshot({ path: path.join(directory, name + '-repricing.png'), fullPage: true });
+        preview.push.start(); await finishPricing(store);
+        await page.locator('[data-clp-action="bill-refresh"]').click();
+        await page.locator('[data-clr-action="add"]:enabled').waitFor();
+        const correction = store.rates.report({ platform: 's3' }).current, valuation = store.settlements.report({ platform: 's3' }).items[0];
+        assert.equal(store.billing.report().summary.amount, '280.000000');
+        assert.equal(valuation.systemAmount, '280.000000'); assert.equal(valuation.originalSystemAmount, '220.000000'); assert.equal(valuation.actualAmount, '100.000000');
+        await page.locator('[data-cls="rows"]').filter({ hasText: '结算时 ¥220.00' }).waitFor();
+        await page.locator('[data-clr-audit="' + correction.revaluation.id + '"]').click();
+        await page.locator('[data-clr="audit"]').filter({ hasText: '已结算批次 · 实收不变' }).waitFor();
+        assert.equal(await page.locator('[data-clr="audit"] tbody tr').count(), 4);
+        assert.equal(await page.locator('[data-clr="audit"] img').count(), 0);
+        assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), name + ' repricing audit must not overflow');
+        await page.screenshot({ path: path.join(directory, name + '-audit.png'), fullPage: true });
+        await page.locator('[data-clr="audit"]').screenshot({ path: path.join(directory, name + '-audit-detail.png') });
+        await page.locator('[data-clr-action="close-audit"]').click();
         const futureAt = Math.ceil((Date.now() + 86400000) / 1000) * 1000;
-        await page.locator('[data-clr-copy]').first().click();
+        await page.locator('[data-clr-copy="' + correction.id + '"]').click();
         assert.equal(await page.locator('[data-clr="rates"] tr').count(), 2);
         await page.locator('[data-clr="effective"]').fill(localTime(futureAt));
         await page.locator('[data-clr="rates"] tr').filter({ has: page.locator('[data-model][value="fictional-gpt"]') }).locator('[data-price]').fill('70000');
@@ -80,11 +123,11 @@ async function main() {
         await page.screenshot({ path: path.join(directory, name + '-form.png'), fullPage: true });
         await page.locator('[data-clr="form"]').screenshot({ path: path.join(directory, name + '-form-detail.png') });
         await page.locator('[data-clr="save"]').click();
-        await page.locator('[data-clr="pages"]').filter({ hasText: '3 份价表' }).waitFor();
+        await page.locator('[data-clr="pages"]').filter({ hasText: '4 份价表' }).waitFor();
         await page.locator('[data-clr-cancel]').click(); await page.locator('[data-clr-action="confirm-cancel"]').click();
         await page.locator('[data-clr="notice"]').filter({ hasText: '未生效价表已撤销' }).waitFor();
-        assert.equal(store.rates.report().total, 3); assert(store.rates.report().items.some(row => row.cancelledAt));
-        assert.equal(store.rates.resolve('s3', 'fictional-gpt', futureAt, store.policy().s3.billing).price, '60000');
+        assert.equal(store.rates.report().total, 4); assert(store.rates.report().items.some(row => row.cancelledAt));
+        assert.equal(store.rates.resolve('s3', 'fictional-gpt', futureAt, store.policy().s3.billing).price, '80000');
         await preview.push.stop();
         store.pricing.request({ platform: 's3' });
         await page.locator('[data-clp-action="bill-refresh"]').click();
@@ -95,7 +138,7 @@ async function main() {
         store.rates.create({ platform: 's3', version: store.rates.version(), requestId: crypto.randomUUID(), effectiveAt: zonedTime(activatesAt),
           rates: [{ model: 'fictional-gpt', price: '80000' }, { model: 'fictional-free', price: '0' }, { model: 'fictional-new', price: '1' }] });
         await page.locator('[data-clr-action="refresh"]').click();
-        await page.locator('[data-clr="pages"]').filter({ hasText: '4 份价表' }).waitFor();
+        await page.locator('[data-clr="pages"]').filter({ hasText: '5 份价表' }).waitFor();
         await page.locator('[data-clr-action="add"]:enabled').click();
         await page.locator('[data-clr="note"]').fill('Unsaved form stays intact');
         await page.locator('[data-clr="current"]').filter({ hasText: '3 个模型' }).waitFor({ timeout: 25000 });
@@ -107,7 +150,7 @@ async function main() {
         await page.locator('[data-clr="pages"]').filter({ hasText: '21 份价表' }).waitFor();
         await page.locator('[data-clr="next"]:enabled').click();
         await page.locator('[data-clr="pages"]').filter({ hasText: '2 / 2' }).waitFor();
-        await page.locator('[data-clr-copy]').click();
+        await page.locator('[data-clr-copy]').first().click();
         await page.locator('[data-clr="effective"]').fill(localTime(futureAt + 300000));
         await page.locator('[data-clr="ack"]').check(); await page.locator('[data-clr="save"]').click();
         await page.locator('[data-clr="pages"]').filter({ hasText: '22 份价表' }).waitFor();
@@ -122,7 +165,7 @@ async function main() {
         assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), name + ' page must not overflow');
         assert.equal(await page.locator('form form').count(), 0); assert.deepEqual(errors, []);
         await page.screenshot({ path: path.join(directory, name + '-books.png'), fullPage: true });
-        console.log(name + ': second boundary, immutable amounts, zero, copy/view/cancel, lost reply/retry, pricing unlock, activation, pagination, reload and layout passed');
+        console.log(name + ': delivery boundary, automatic historic repricing, same-point correction, settled valuation/cash audit, zero, copy/view/cancel, lost reply/retry, pricing unlock, activation, pagination, reload and layout passed');
       } finally { await context.close(); await preview.stop(); }
     }
   } finally { await browser.close(); }
