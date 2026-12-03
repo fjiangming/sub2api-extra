@@ -164,7 +164,7 @@ test('writer contention returns promptly without blocking the HTTP process or lo
   assert.equal(finish(f).updated, 300);
 });
 
-test('pricing yields to foreground work and active pushes, checks priority inside a batch and observes the one-second interval', t => {
+test('pricing yields to foreground work and connection tests but progresses during active uploads with bounded pacing', t => {
   const f = setup(t); seed(f, 250);
   let work = false, cleanup = true;
   const service = new ConversationPushService(f.push, { canWork: () => work, canCleanup: () => cleanup });
@@ -172,12 +172,20 @@ test('pricing yields to foreground work and active pushes, checks priority insid
   service.fillBilling({}); service.maintain(); assert.equal(f.push.pricing.status().updated, 0);
   assert.equal(service.pricingStatus().pauseReason, 'foreground');
   work = true; cleanup = false; service.maintain(); assert.equal(f.push.pricing.status().updated, 0);
-  cleanup = true; service.jsonl.active = {}; service.maintain(); assert.equal(service.pricingStatus().pauseReason, 'push');
-  service.jsonl.active = null; service.maintain(); const updated = f.push.pricing.status().updated; assert(updated > 0);
+  cleanup = true; service.testing = true; service.maintain(); assert.equal(service.pricingStatus().pauseReason, 'test');
+  assert.equal(f.push.pricing.status().updated, 0);
+  service.testing = false;
+  const delivery = { controller: new AbortController() }, jsonl = { controller: new AbortController() };
+  service.active = delivery; service.jsonl.active = jsonl;
+  service.maintain(); const updated = f.push.pricing.status().updated; assert(updated > 0 && updated <= BATCH_SIZE);
+  assert.equal(service.pricingStatus().pauseReason, '');
+  assert.equal(service.active, delivery); assert.equal(service.jsonl.active, jsonl);
+  assert(!delivery.controller.signal.aborted); assert(!jsonl.controller.signal.aborted);
   service.maintain(); assert.equal(f.push.pricing.status().updated, updated);
   f.advance(); let checks = 0;
   f.push.pricing.step({ canWork: () => ++checks < 8 });
   assert(f.push.pricing.status().updated - updated < BATCH_SIZE);
+  service.active = null; service.jsonl.active = null;
   f.advance(); assert.equal(finish(f).updated, 250);
 });
 
@@ -200,17 +208,27 @@ test('the isolated low-priority worker drains all batches without browser pollin
   assert(done.updated > beforeExit); assert.equal(f.push.billing.report().summary.amount, '26200.000000');
 });
 
-test('long pricing tasks interleave local delivered-body cleanup instead of postponing it until every batch completes', t => {
+test('pricing and delivered-body cleanup interleave during uploads without admitting prune or legacy backfill work', t => {
   const f = setup(t); seed(f, 350);
   const policy = f.push.policy(); f.push.configure({ ...policy, enabled: true, deleteAfterPush: true,
     webhook: { ...policy.webhook, enabled: true, url: 'https://receiver.example/logs' } });
-  let cleanupSteps = 0;
+  let cleanupSteps = 0, pruneSteps = 0, backfillSteps = 0;
   f.push.cleanup.batch = () => { cleanupSteps++; return { deleted: 0, bytes: 0 }; };
-  f.push.billing.backfill = () => { throw new Error('active pricing already imports historical receipts in bounded batches'); };
+  f.push.cleanup.prune = () => { pruneSteps++; };
+  f.push.billing.backfill = () => { backfillSteps++; };
+  f.service.active = { controller: new AbortController() }; f.service.jsonl.active = { controller: new AbortController() };
   f.push.pricing.request({}); f.service.maintain(); const first = f.push.pricing.status().updated;
   assert(first > 0); f.advance(); f.service.maintain(); assert.equal(cleanupSteps, 1);
   assert.equal(f.push.pricing.status().updated, first); assert(f.push.pricing.pending());
   f.advance(); f.service.maintain(); assert(f.push.pricing.status().updated > first);
+  for (let attempts = 0; f.push.pricing.pending(); attempts++) {
+    assert(attempts < 100); f.advance(); f.service.maintain();
+  }
+  f.advance(); f.service.maintain();
+  assert.equal(f.push.pricing.status().updated, 350); assert(cleanupSteps > 1);
+  assert.equal(pruneSteps, 0); assert.equal(backfillSteps, 0);
+  f.service.active = null; f.service.jsonl.active = null; f.advance(); f.service.maintain();
+  assert.equal(pruneSteps, 1); assert.equal(backfillSteps, 1);
 });
 
 test('a batch failure rolls back both fees and progress so a retry cannot omit or double-price records', t => {

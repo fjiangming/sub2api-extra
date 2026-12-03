@@ -251,11 +251,12 @@
       if(wasActive!==Boolean(pricingActive())||previousId!==pricing?.job?.id){run(()=>ratePlans?.load());run(()=>settlements?.load());}
       const job=pricing?.job,node=$('bill-pricing');
       if(!job){node.innerHTML='';updateControls();return;}
-      const active=pricingActive(),paused={foreground:'等待采集、读取或导出完成',push:'等待当前推送完成',worker:'等待后台进程恢复',retry:'归档忙，稍后自动继续',stopped:'等待后台恢复'};
+      const active=pricingActive(),paused={foreground:'等待前台任务或资源恢复',push:'等待当前推送完成',test:'等待连接测试完成',worker:'等待后台进程恢复',retry:value.error==='CONVERSATION_STORAGE_PRICING_BUSY'?'归档写入忙，稍后自动重试':'计价暂缓，稍后自动重试',stopped:'等待后台恢复'};
       const reprice=job.kind==='reprice';
-      const label=job.status==='done'?(reprice?'历史计费重算已完成':'补记已完成'):job.status==='cancelled'?'补记已停止':paused[value.pauseReason]||(job.phase==='history'?'正在核对历史成功文件':reprice?'正在追溯重算历史计费':'正在自动补记');
+      const label=job.status==='done'?(reprice?'历史计费重算已完成':'补记已完成'):job.status==='cancelled'?'补记已停止':paused[value.pauseReason]||(job.status==='pending'?'等待后台执行':job.phase==='history'?'正在核对历史成功文件':reprice?'正在追溯重算历史计费':'正在自动补记');
+      const updated=job.status==='pending'?'尚未开始执行':'最近更新 '+billingTime(job.updatedAt)+'（北京时间）';
       const scope=reprice?`${targetName(job.revaluation.platform)} · ${billingTime(job.revaluation.from)} 至 ${job.revaluation.to===null?'后续调价前':billingTime(job.revaluation.to)}（不含）`:[job.filter.platform?targetName(job.filter.platform):'全部平台',job.filter.model||'全部模型',job.filter.start||job.filter.end?`${job.filter.start||'不限'} 至 ${job.filter.end||'不限'}`:'全部日期'].join(' · ');
-      node.innerHTML=`<div><strong>${esc(label)}</strong><span>已${reprice?'重算':'补记'} ${number(job.updated)} 项 · ${esc(job.terabytes)} TB · ¥${esc(job.amount)}</span><small>${esc(scope)} · ${esc(billingTime(job.requestedAt))} 冻结价表（北京时间），按各凭证送达时间匹配</small>${reprice?`<small>原已知金额 ¥${esc(job.revaluation.previousAmount)} · 新已知金额 ¥${esc(job.revaluation.amount)} · ${number(job.revaluation.unpriced)} 份待定价 · 实际收款不变${active?' · 完成前暂不能结算':''}</small>`:''}<small>已检查 ${number(job.scanned)} 项${job.imported?` · 已核验补入 ${number(job.imported)} 份历史容量`:''}${active?'':' · 未启用计费或缺少单价的记录保留待处理'}</small></div>${active&&!reprice?tool('square','停止本次补记','data-clp-action="bill-stop"'):''}`;
+      node.innerHTML=`<div><strong>${esc(label)}</strong><span>已${reprice?'重算':'补记'} ${number(job.updated)} 项 · ${esc(job.terabytes)} TB · ¥${esc(job.amount)}</span><small>${esc(scope)} · ${esc(billingTime(job.requestedAt))} 冻结价表（北京时间），按各凭证送达时间匹配</small>${reprice?`<small>原已知金额 ¥${esc(job.revaluation.previousAmount)} · 新已知金额 ¥${esc(job.revaluation.amount)} · ${number(job.revaluation.unpriced)} 份待定价 · 实际收款不变${active?' · 完成前暂不能结算':''}</small>`:''}<small>已核对历史文件 ${number(job.historyScanned)} 份 · 已检查计费凭证 ${number(job.scanned)} 项${job.imported?` · 已核验补入 ${number(job.imported)} 份历史容量`:''}${active?'':' · 未启用计费或缺少单价的记录保留待处理'}</small><small>${esc(updated)}</small></div>${active&&!reprice?tool('square','停止本次补记','data-clp-action="bill-stop"'):''}`;
       updateControls();refreshIcons();
     }
     async function refreshBilling() {

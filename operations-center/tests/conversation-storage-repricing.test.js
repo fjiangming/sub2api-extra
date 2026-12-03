@@ -6,7 +6,8 @@ const crypto = require('node:crypto');
 const { once } = require('node:events');
 const { performance } = require('node:perf_hooks');
 const Database = require('better-sqlite3');
-const { fixture, event } = require('./conversation-logs-fixture');
+const { fixture, event, exportBodyBytes } = require('./conversation-logs-fixture');
+const { s3Receiver } = require('./conversation-s3-fixture');
 const { ConversationLogStore } = require('../src/conversation-log-store');
 const { ConversationPushStore } = require('../src/conversation-push-store');
 const { ConversationPushService } = require('../src/services/conversation-push-service');
@@ -239,4 +240,85 @@ test('a real low-priority worker resumes automatic paid-history repricing after 
   await until(() => f.push.pricing.status().status === 'done');
   assert.equal(f.push.pricing.status().updated, 350); assert.equal(f.push.repricing.report(saved.book.id).total, 350);
   assert.equal(f.push.billing.report().summary.amount, '21000.000000');
+});
+
+test('a real worker revalues history during two live streaming uploads while respecting foreground gates, writer locks and complete-only billing', async t => {
+  let release;
+  const gate = new Promise(resolve => { release = resolve; }), held = new Set();
+  const receiver = await s3Receiver({ beforeRequest: async entry => {
+    if (entry.method === 'PUT' && entry.query.get('partNumber') === '1') { held.add(entry.path); await gate; }
+  } });
+  t.after(async () => { release(); await receiver.close(); });
+  const f = setup(t, true), policy = f.push.policy();
+  f.push.configure({ ...policy, enabled: true, automatic: true, source: 'original', allowPrivateNetwork: true, deleteAfterPush: true, timeoutSeconds: 60,
+    s3: { ...policy.s3, enabled: true, endpoint: receiver.url, bucket: 'test-bucket', accessKeyId: 'fictional', secretAccessKey: 'fictional',
+      jsonl: { ...policy.s3.jsonl, streamingUpload: true, flushMinutes: 0, uploadMiBPerSecond: 64 } } });
+  for (let index = 0; index < 350; index++) f.usage('live-worker-' + index);
+  const settled = settle(f).settlement;
+  const captures = ['gpt', 'other'].map(model => event('live-upload-' + model, { model, at: Date.now() - 1000,
+    request: Buffer.from(JSON.stringify({ model, messages: [{ role: 'user', content: 'x'.repeat(9 * 1024 ** 2) }] })).toString('base64') }));
+  for (const captured of captures) assert(f.store.ingest(captured).accepted);
+  f.push.scanAutomatic();
+  let allowed = true, cleanupAllowed = false;
+  const supervisor = new ConversationPushSupervisor(f.push, { heapMiB: 512, canWork: () => allowed, canCleanup: () => cleanupAllowed });
+  f.disposers.push(() => supervisor.stop()); supervisor.start();
+  try {
+    await until(() => held.size === 2);
+    const activeFiles = () => f.push.db.prepare(`SELECT id,object_key,upload_id,lease_token,bytes,records,attempts FROM cl_push_jsonl_files
+      WHERE status='streaming' ORDER BY id`).all();
+    const files = activeFiles(), version = f.push.policy().version;
+    assert.equal(files.length, 2); assert(files.every(file => file.upload_id && file.lease_token));
+    const ciphertext = captures.map(captured => f.store.db.prepare('SELECT original FROM cl_records WHERE id=?').get(captured.id));
+    const saved = supervisor.createStorageRates(f.book());
+    await new Promise(resolve => setTimeout(resolve, 1100));
+    assert.equal(f.push.pricing.status().historyScanned, 0); assert.equal(f.push.pricing.status().updated, 0);
+
+    const writer = new Database(f.store.file);
+    writer.exec('BEGIN IMMEDIATE');
+    try {
+      cleanupAllowed = true; supervisor.refreshPriority();
+      await until(() => supervisor.pricingStatus().error === 'CONVERSATION_STORAGE_PRICING_BUSY');
+      assert.equal(f.push.pricing.status().updated, 0, 'pricing must yield to an existing writer rather than block capture');
+    } finally { writer.exec('ROLLBACK'); writer.close(); }
+    await until(() => f.push.pricing.status().updated > 0);
+    assert(f.push.pricing.pending()); assert.deepEqual(activeFiles(), files);
+    const captured = event('capture-during-live-repricing', { at: Date.now() - 1000, model: 'foreground-only' }), began = performance.now();
+    assert(f.store.ingest(captured).accepted); assert(performance.now() - began < 250, 'foreground capture must remain available between short batches');
+
+    allowed = false; supervisor.refreshPriority();
+    await until(() => supervisor.pricingPause === 'foreground');
+    const paused = f.push.pricing.status(); assert(f.push.pricing.pending());
+    await new Promise(resolve => setTimeout(resolve, 1100));
+    assert.deepEqual(f.push.pricing.status(), paused, 'foreground revocation must stop both history and price progress during live uploads');
+    assert.deepEqual(activeFiles(), files); assert.equal(receiver.completed.length, 0);
+    allowed = true; supervisor.refreshPriority();
+    await until(() => f.push.pricing.status().status === 'done');
+    assert.deepEqual(activeFiles(), files, 'no upload slot has to finish, restart or change its identity for repricing to complete');
+    assert.equal(f.push.policy().version, version); assert.equal(receiver.completed.length, 0);
+    assert.equal(f.push.pricing.status().updated, 350); assert.equal(f.push.repricing.report(saved.book.id).total, 350);
+    assert.equal(f.push.billing.report().summary.files, 350, 'unconfirmed parts must not become billed files');
+    assert.deepEqual(captures.map(item => f.store.db.prepare('SELECT original FROM cl_records WHERE id=?').get(item.id)), ciphertext);
+    const valuation = f.push.settlements.report().items.find(item => item.id === settled.id);
+    assert.equal(valuation.systemAmount, '21000.000000'); assert.equal(valuation.originalSystemAmount, '14000.000000');
+    assert.equal(valuation.actualAmount, settled.actualAmount);
+
+    for (const file of files) f.service.jsonl.store.seal(file.id);
+    release();
+    await until(() => receiver.completed.length === 2 && f.push.billing.report().summary.files === 352);
+    for (const file of files) {
+      const delivered = f.service.jsonl.store.get(file.id), received = receiver.completed.find(item => item.path.endsWith(file.object_key));
+      const usage = row(f, 'jsonl:' + file.id), source = captures.find(item => item.model === delivered.model);
+      assert.equal(delivered.status, 'sent'); assert.equal(delivered.attempts, 1); assert.equal(usage.bytes, received.body.length);
+      assert.equal(usage.sha256, crypto.createHash('sha256').update(received.body).digest('hex'));
+      assert.equal(usage.rate, delivered.model === 'gpt' ? '60000' : '50000'); assert.equal(usage.rate_book_id, saved.book.id);
+      assert.deepEqual(exportBodyBytes(JSON.parse(received.body), 'request'), Buffer.from(source.request, 'base64'));
+    }
+    await until(() => captures.every(item => !f.store.db.prepare('SELECT 1 FROM cl_records WHERE id=?').get(item.id)));
+    assert(f.store.db.prepare('SELECT 1 FROM cl_records WHERE id=?').get(captured.id), 'unconfirmed foreground logs must not be cleaned');
+    supervisor.wake(); await new Promise(resolve => setTimeout(resolve, 250));
+    assert.equal(receiver.completed.length, 2); assert.equal(f.push.billing.report().summary.files, 352);
+    assert.equal(receiver.requests.filter(item => item.query.has('uploads')).length, 2);
+    assert.equal(receiver.requests.filter(item => item.query.get('partNumber') === '1').length, 2);
+    assert.equal(f.push.repricing.report(saved.book.id).total, 350, 'new completions are not retroactively included in the frozen history task');
+  } finally { release(); }
 });

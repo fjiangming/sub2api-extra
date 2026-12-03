@@ -56,7 +56,7 @@ class ConversationPushService {
     this.maintenanceWake.unref();
   }
   maintain() {
-    this.pricingPause=this.stopping?'stopped':!this.canWork()||!this.canCleanup()?'foreground':this.active||this.testing||this.jsonl.active?'push':'';
+    this.pricingPause=this.stopping?'stopped':!this.canWork()||!this.canCleanup()?'foreground':this.testing?'test':'';
     if(this.pricingPause==='foreground'||this.pricingPause==='stopped')this.reclaimIdleSince=null;
     if (this.stopping || !this.canWork() || !this.canCleanup()) return;
     try {
@@ -74,8 +74,12 @@ class ConversationPushService {
           return;
         }
         this.pricingTurn=true;
-        if (this.store.now()>=this.nextPrune) {this.store.cleanup.prune();this.nextPrune=this.store.now()+5000;}
-        if(!pricing)this.store.billing.backfill();
+        // Uploads can await the network or an open tail indefinitely. Only the
+        // bounded pricing batches share those gaps; legacy maintenance still waits.
+        if (!this.active && !this.jsonl.active) {
+          if (this.store.now()>=this.nextPrune) {this.store.cleanup.prune();this.nextPrune=this.store.now()+5000;}
+          if(!pricing)this.store.billing.backfill();
+        }
       }
       if (this.store.now()<this.nextCleanup) return;
       this.nextCleanup=this.store.now()+200;
