@@ -378,6 +378,10 @@ function createApp({ config, database, auth, inspector, metrics, profiles, laten
   api.put('/conversation-logs/push/policy', csrf, pushLimiter, express.json({ limit: '4mb' }), asyncRoute(async (req, res) => res.json(await conversationPush.configure(req.body))));
   api.get('/conversation-logs/push/jobs', (req, res) => res.json(conversationPush.status(req.query)));
   api.get('/conversation-logs/push/billing', (req, res) => res.json(conversationPush.billing(req.query)));
+  api.get('/conversation-logs/push/billing/settlements', (req, res) => res.json(conversationPush.settlements(req.query)));
+  api.post('/conversation-logs/push/billing/settlements/preview', csrf, pushLimiter, (req, res) => res.json(conversationPush.previewSettlement(req.body)));
+  api.post('/conversation-logs/push/billing/settlements', csrf, pushLimiter, (req, res) => res.status(201).json(conversationPush.createSettlement(req.body)));
+  api.patch('/conversation-logs/push/billing/settlements/:id', csrf, pushLimiter, (req, res) => res.json(conversationPush.updateSettlement(req.params.id,req.body)));
   api.get('/conversation-logs/push/billing/price', (req, res) => res.json(conversationPush.pricingStatus()));
   api.post('/conversation-logs/push/billing/price', csrf, pushLimiter, (req, res) => res.status(202).json(conversationPush.fillBilling(req.body)));
   api.post('/conversation-logs/push/billing/price/:id/cancel', csrf, pushLimiter, (req, res) => res.json(conversationPush.cancelBilling(req.params.id)));

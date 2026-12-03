@@ -394,7 +394,8 @@ async function main() {
         await startPricing();await page.locator('#clp-message').filter({hasText:'补记任务已提交'}).waitFor();
         assert.notEqual(preview.push.store.pricing.status().id,backgroundId);
         await page.locator('#cl-tab-requests').click();assert.equal(await page.locator('#clp-form').count(),0);
-        await until(()=>preview.push.store.pricing.status().status==='done');
+        // The 8 ms pricing batches yield between steps; lower-priority workers can need more than 20 seconds for 605 receipts.
+        await until(()=>preview.push.store.pricing.status().status==='done',120000);
         assert.equal(preview.push.store.pricing.status().updated+stopped.updated,605);
         await page.locator('#cl-tab-push').click();await view('billing');
         await page.locator('#clp-bill-pricing').filter({hasText:'补记已完成'}).waitFor();await layout();await shot('billing-background-complete');

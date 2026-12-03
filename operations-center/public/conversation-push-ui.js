@@ -12,7 +12,7 @@
     const $=id=>container.querySelector('#clp-'+id),base='/api/conversation-logs/push/';
     let policy=null,dirty=false,busy=false,mounted=false,epoch=0,controller=null,jobsController=null,jobsSeq=0,timer=null,page=1,preview=null,batchBody=null,jobsError='';
     let platforms=null,view='platforms',billingPage=1,billingView='summary',billingController=null,billingSeq=0,jobsTableKey='';
-    let pricing=null,pricingController=null,pricingSeq=0,lastBillingRefresh=0;
+    let pricing=null,pricingController=null,pricingSeq=0,lastBillingRefresh=0,settlements=null;
     const pricingActive=()=>pricing?.job&&['pending','running'].includes(pricing.job.status);
     const targets=()=>root.ConversationPlatformsUi.all(policy);
     const targetName=id=>targets().find(row=>row.id===id)?.name||id;
@@ -44,6 +44,10 @@
         <section id="clp-files-section" class="clp-section" aria-labelledby="clp-files-title"><div class="cl-section-heading"><h2 id="clp-files-title">JSONL 文件</h2><button type="button" class="button secondary" id="clp-flush" data-clp-action="flush">${icon('upload')}立即上传待汇总日志</button></div><div id="clp-backlog" class="cl-notice" role="status"></div><div id="clp-files"></div></section>
         <section class="clp-section" aria-labelledby="clp-jobs-title"><div class="cl-section-heading"><h2 id="clp-jobs-title">推送记录</h2><div class="clp-actions"><select id="clp-job-status" aria-label="推送状态"><option value="">全部状态</option>${Object.entries(states).map(([key,label])=>`<option value="${key}">${label}</option>`).join('')}</select>${tool('refresh-cw','刷新推送记录','data-clp-action="refresh"')}</div></div>
         <div id="clp-counts" class="clp-counts"></div><div id="clp-skipped" class="cl-notice"></div><div id="clp-jobs"></div><div class="cl-pagination"><span id="clp-pages"></span><div>${tool('chevron-left','上一页推送记录','data-clp-action="prev" id="clp-prev"')}${tool('chevron-right','下一页推送记录','data-clp-action="next" id="clp-next"')}</div></div><div id="clp-batches"></div></section></section><section id="clp-view-billing" role="tabpanel" aria-labelledby="clp-tab-billing" hidden><div class="cl-section-heading"><h2>存储计费</h2><span>人民币 · 1 TB = 10¹² 字节</span></div><div class="cl-filters clpp-billing-filters"><label>推送平台<select id="clp-bill-platform"><option value="">全部平台</option></select></label><label>模型<input id="clp-bill-model" maxlength="160"></label><label>开始日期<input type="date" id="clp-bill-start"></label><label>结束日期<input type="date" id="clp-bill-end"></label><div class="clp-actions"><button class="button secondary" type="button" data-clp-action="bill-filter">${icon('list-filter')}查询</button>${tool('refresh-cw','刷新计费','data-clp-action="bill-refresh"')}</div></div><div class="cl-modes"><button type="button" class="active" data-clp-bill-view="summary" aria-pressed="true">按模型汇总</button><button type="button" data-clp-bill-view="detail" aria-pressed="false">送达明细</button></div><div id="clp-billing" aria-live="polite"></div><div class="clp-actions"><button class="button secondary" type="button" data-clp-action="bill-price">${icon('calculator')}自动补记全部未计费记录</button><span class="cl-muted">当前筛选范围 · 保留已计费记录原单价</span></div><div id="clp-bill-pricing" class="clp-pricing" role="status" aria-live="polite"></div><div class="cl-pagination"><span id="clp-bill-pages"></span><div>${tool('chevron-left','上一页计费明细','data-clp-action="bill-prev" id="clp-bill-prev"')}${tool('chevron-right','下一页计费明细','data-clp-action="bill-next" id="clp-bill-next"')}</div></div></section>`;
+      const settlementHost=document.createElement('section');settlementHost.className='clp-section cls-section';
+      $('view-billing').firstElementChild.after(settlementHost);
+      settlementHost.insertAdjacentHTML('afterend','<div class="cl-section-heading"><h2>系统容量估值</h2></div>');
+      settlements=root.ConversationSettlementsUi.create({container:settlementHost,api,escapeHtml:esc,icon,refreshIcons,isActive});
       $('history').addEventListener('submit',event=>{event.preventDefault();run(previewBatch);});
       $('history').addEventListener('input',clearPreview);$('history').addEventListener('change',clearPreview);
       $('job-status').addEventListener('change',()=>{page=1;run(refreshJobs);});
@@ -63,6 +67,7 @@
       $('form').addEventListener('input',markDirty);$('form').addEventListener('change',markDirty);
       $('form').addEventListener('submit',event=>{event.preventDefault();run(save);});
       platforms=root.ConversationPlatformsUi.create({container:$('platforms'),escapeHtml:esc,icon,refreshIcons,onChange:markDirty,onSave:()=>$('form').requestSubmit()});platforms.render(value);
+      settlements?.addPlatforms(targets().filter(row=>row.enabled||row.endpoint||row.url).map(row=>({id:row.id,name:row.name})));
       $('destinations').innerHTML=targets().filter(row=>row.enabled||row.endpoint||row.url).map(target=>`<label><input type="checkbox" name="destination" value="${esc(target.id)}" ${target.enabled?'checked':'disabled'}>${esc(target.name)}</label>`).join('');
       const billPlatform=$('bill-platform'),selected=billPlatform.value;
       billPlatform.innerHTML='<option value="">全部平台</option>'+targets().filter(row=>row.enabled||row.endpoint||row.url).map(row=>`<option value="${esc(row.id)}">${esc(row.name)}</option>`).join('');billPlatform.value=selected;
@@ -214,7 +219,7 @@
       view=value;
       container.querySelectorAll('[data-clp-view]').forEach(button=>{const selected=button.dataset.clpView===value;button.classList.toggle('active',selected);button.setAttribute('aria-selected',String(selected));});
       for(const name of ['platforms','jobs','billing'])$('view-'+name).hidden=name!==value;
-      if(value==='billing'&&policy)run(refreshBilling);
+      if(value==='billing'&&policy){run(refreshBilling);run(()=>settlements?.load());}
     }
     function billingQuery() {
       const result={page:String(billingPage)};
@@ -225,7 +230,7 @@
       const money=value=>value===null?'待定价':'¥'+Number(value).toLocaleString('zh-CN',{minimumFractionDigits:2,maximumFractionDigits:6});
       const summary=value.summary,list=billingView==='summary'?value.models:value.items;
       const billingStatus=row=>row.rate!==null?'已计费':row.billing_enabled?'待定价':'未启用计费';
-      $('billing').innerHTML=`<div class="clpp-billing-stats"><div><span>确认送达容量</span><strong>${esc(summary.terabytes)} TB</strong><small>按平台分别累计</small></div><div><span>已计费金额</span><strong>${money(summary.amount)}</strong><small>${number(summary.pricedFiles)} 个已定价文件</small></div><div><span>待定价</span><strong>${number(summary.pendingFiles)} 项</strong><small>另有 ${number(summary.disabledFiles)} 项未启用计费</small></div></div><div class="table-wrap clpp-billing-table"><table><thead><tr><th>平台${billingView==='detail'?' / 送达时间':''}</th><th>模型${billingView==='detail'?' / 日志日期':''}</th><th>成功容量（TB）</th><th>单价（元 / TB）</th><th>费用（元）</th><th>${billingView==='detail'?'状态':'文件数'}</th></tr></thead><tbody>${list.map(row=>`<tr><td>${esc(row.platform_name)}${billingView==='detail'?`<small>${esc(time(row.delivered_at))}</small>`:''}</td><td>${esc(row.model)}${billingView==='detail'?`<small>${esc(row.log_date)} · ${number(row.records)} 条</small>`:''}</td><td class="clp-money">${esc(row.terabytes)}<small>${number(row.bytes)} 字节</small></td><td class="clp-money">${row.rate===null?'—':esc(row.rate)}<small>v${number(row.rate_version)}</small></td><td class="clp-money">${row.rate===null?esc(billingStatus(row)):money(row.amount)}</td><td>${billingView==='detail'?esc(billingStatus(row)):number(row.files)}</td></tr>`).join('')||'<tr><td colspan="6" class="cl-muted">暂无已确认送达的数据</td></tr>'}</tbody><tfoot><tr><td colspan="2">合计</td><td class="clp-money">${esc(summary.terabytes)}</td><td></td><td class="clp-money">${money(summary.amount)}</td><td>${number(summary.files)}</td></tr></tfoot></table></div><p class="cl-muted">仅确认送达的完整文件参与计费；同一平台同一文件重试只计费一次。正文清理后保留费用凭证。${value.modelsTruncated?'模型汇总最多展示 1,000 行，可缩小筛选范围；合计仍包含全部匹配数据。':''}</p>`;
+      $('billing').innerHTML=`<div class="clpp-billing-stats"><div><span>确认送达容量</span><strong>${esc(summary.terabytes)} TB</strong><small>按平台分别累计</small></div><div><span>系统估算金额</span><strong>${money(summary.amount)}</strong><small>${number(summary.pricedFiles)} 个已定价文件</small></div><div><span>待定价</span><strong>${number(summary.pendingFiles)} 项</strong><small>另有 ${number(summary.disabledFiles)} 项未启用计费</small></div></div><div class="table-wrap clpp-billing-table"><table><thead><tr><th>平台${billingView==='detail'?' / 送达时间':''}</th><th>模型${billingView==='detail'?' / 日志日期':''}</th><th>成功容量（TB）</th><th>单价（元 / TB）</th><th>费用（元）</th><th>${billingView==='detail'?'状态':'文件数'}</th></tr></thead><tbody>${list.map(row=>`<tr><td>${esc(row.platform_name)}${billingView==='detail'?`<small>${esc(time(row.delivered_at))}</small>`:''}</td><td>${esc(row.model)}${billingView==='detail'?`<small>${esc(row.log_date)} · ${number(row.records)} 条</small>`:''}</td><td class="clp-money">${esc(row.terabytes)}<small>${number(row.bytes)} 字节</small></td><td class="clp-money">${row.rate===null?'—':esc(row.rate)}<small>v${number(row.rate_version)}</small></td><td class="clp-money">${row.rate===null?esc(billingStatus(row)):money(row.amount)}</td><td>${billingView==='detail'?esc(billingStatus(row)):number(row.files)}</td></tr>`).join('')||'<tr><td colspan="6" class="cl-muted">暂无已确认送达的数据</td></tr>'}</tbody><tfoot><tr><td colspan="2">合计</td><td class="clp-money">${esc(summary.terabytes)}</td><td></td><td class="clp-money">${money(summary.amount)}</td><td>${number(summary.files)}</td></tr></tfoot></table></div><p class="cl-muted">仅确认送达的完整文件参与计费；同一平台同一文件重试只计费一次。正文清理后保留费用凭证。${value.modelsTruncated?'模型汇总最多展示 1,000 行，可缩小筛选范围；合计仍包含全部匹配数据。':''}</p>`;
       $('bill-pages').textContent=billingView==='detail'?`${number(value.total)} 个文件 · ${billingPage} / ${Math.max(1,value.pages)} 页`:`${number(value.models.length)} 行模型汇总`;
       $('bill-prev').disabled=billingView!=='detail'||billingPage<=1;$('bill-next').disabled=billingView!=='detail'||billingPage>=value.pages;
       container.querySelectorAll('[data-clp-bill-view]').forEach(button=>{const selected=button.dataset.clpBillView===billingView;button.classList.toggle('active',selected);button.setAttribute('aria-pressed',String(selected));});
@@ -303,10 +308,11 @@
       if(current!==epoch||!isActive())return;
       if(!dirty){if(policy?.version!==value.version)clearPreview();renderPolicy(value);}
       if(!timer)timer=setInterval(()=>run(view==='billing'?pollBilling:refreshJobs),5000);
-      await refreshJobs();await refreshBilling();
+      await refreshJobs();await refreshBilling();await settlements?.load();
     }
     function leave() {
       ++epoch;++jobsSeq;++billingSeq;++pricingSeq;controller?.abort();jobsController?.abort();billingController?.abort();pricingController?.abort();platforms?.clear();platforms=null;clearInterval(timer);timer=null;
+      settlements?.leave();settlements=null;
       policy=null;dirty=false;busy=false;mounted=false;preview=null;batchBody=null;jobsError='';actions.clear();container.innerHTML='';page=1;jobsTableKey='';
       pricing=null;lastBillingRefresh=0;
     }

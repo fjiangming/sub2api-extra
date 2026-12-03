@@ -120,6 +120,10 @@ class ConversationPushService {
     return {job,workerReady:this.ready!==false,pauseReason:active?(this.ready===false?'worker':!this.canWork()||!this.canCleanup()?'foreground':this.pricingError?'retry':this.pricingPause):'',error:active?this.pricingError:''};
   }
   billing(query) { return {...this.store.billing.report(query),pricing:this.pricingStatus()}; }
+  settlements(query) { return this.store.settlements.report(query); }
+  previewSettlement(input) { return this.store.settlements.preview(input); }
+  createSettlement(input) { return this.store.settlements.create(input); }
+  updateSettlement(id,input) { return this.store.settlements.update(id,input); }
   fillBilling(input) {
     const job=this.store.pricing.request(input);
     setImmediate(()=>{if(!this.stopping)this.wake();});

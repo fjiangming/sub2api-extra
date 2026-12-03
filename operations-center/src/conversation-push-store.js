@@ -10,6 +10,7 @@ const { processingBudgets } = require('./services/conversation-memory');
 const { defaults,normalizePolicy,parsePolicy,publicPolicy,targetHash,targets:policyTargets,target,platformIdSchema,invalid } = require('./services/conversation-push-policy');
 const { ConversationStorageBillingStore } = require('./conversation-storage-billing-store');
 const { ConversationStoragePricingStore } = require('./conversation-storage-pricing-store');
+const { ConversationStorageSettlementStore } = require('./conversation-storage-settlement-store');
 const { ConversationPushCleanupStore, historyColumns, historySource } = require('./conversation-push-cleanup-store');
 const { metadataStatus, pushMetadataStatus } = require('./services/conversation-metadata');
 
@@ -58,6 +59,7 @@ class ConversationPushStore {
     this.cleanup = new ConversationPushCleanupStore(this).initialize();
     this.billing = new ConversationStorageBillingStore(this).initialize();
     this.pricing = new ConversationStoragePricingStore(this).initialize();
+    this.settlements = new ConversationStorageSettlementStore(this).initialize();
     return this;
   }
   latest() { return {cursor_id:this.db.prepare("SELECT seq FROM sqlite_sequence WHERE name='cl_push_arrivals'").get()?.seq || 0,id:''}; }
