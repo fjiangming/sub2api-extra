@@ -395,6 +395,121 @@ test('a caught-up open stream yields its slot to a sealed file without waiting f
   } finally { release(); await f.service.stop(); }
 });
 
+test('managed streaming retains bounded hot state across a gap longer than the old idle timeout and never rereads its confirmed prefix', async t => {
+  const receiver = await s3Receiver(); t.after(() => receiver.close());
+  const f = setup(t, receiver, { automatic: true, streaming: true });
+  f.service.canCleanup = () => false;
+  const until = async predicate => {
+    const deadline = Date.now() + 15000;
+    while (!predicate() && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 10));
+    assert(predicate(), JSON.stringify(f.jsonl.list()));
+  };
+  const reads = new Map(), delivery = f.push.delivery.bind(f.push);
+  f.push.delivery = (job, ...args) => { reads.set(job.record_id, (reads.get(job.record_id) || 0) + 1); return delivery(job, ...args); };
+  const first = f.add('warm-gap-first'); f.service.start();
+  try {
+    await until(() => f.jsonl.list().files[0]?.uploaded_parts === 1);
+    const file = f.jsonl.get(f.jsonl.list().files[0].id), parts = f.jsonl.parts(file);
+    await new Promise(resolve => setTimeout(resolve, 5500));
+    assert.equal(f.jsonl.get(file.id).status, 'streaming');
+    assert.equal(f.push.db.inTransaction, false);
+    assert.equal(f.push.cleanup.step().deleted, false); assert.equal(f.push.billing.report().summary.files, 0);
+    const second = f.add('warm-gap-second');
+    await until(() => f.jsonl.get(file.id).uploaded_parts === 2);
+    assert.equal(f.jsonl.get(file.id).upload_id, file.upload_id);
+    assert.deepEqual(f.jsonl.parts(file)[0], parts[0]);
+    assert.equal(reads.get(first.id), 2); assert.equal(reads.get(second.id), 2);
+    f.jsonl.seal(file.id); await until(() => f.jsonl.get(file.id).status === 'sent');
+    await f.service.stop();
+    const done = f.jsonl.get(file.id), body = receiver.completed[0].body;
+    assert.equal(receiver.completed.length, 1); assert.equal(creates(receiver).length, 1);
+    assert.equal(done.bytes, body.length); assert.equal(done.sha256, crypto.createHash('sha256').update(body).digest('hex'));
+    const lines = body.toString().trimEnd().split('\n').map(line => JSON.parse(line));
+    assert.deepEqual(lines.map(line => line.request_id), [first.request_id, second.request_id]);
+    for (const [index, row] of [first, second].entries()) {
+      assert.deepEqual(exportBodyBytes(lines[index], 'request'), Buffer.from(row.request, 'base64'));
+      assert.deepEqual(exportBodyBytes(lines[index], 'response'), Buffer.from(row.response, 'base64'));
+      assert.equal(reads.get(row.id), 2); assert(original(f, row));
+    }
+    assert.equal(puts(receiver).filter(entry => entry.query.get('partNumber') === '1').length, 1);
+    assert.equal(f.push.billing.report().summary.files, 1);
+    let deleted = 0;
+    for (let n = 0; n < 2; n++) deleted += f.push.cleanup.batch({ maxMs: 1000 }).deleted;
+    assert.equal(deleted, 2);
+    await f.restart(); await f.service.jsonl.tick();
+    assert.equal(receiver.completed.length, 1); assert.equal(f.push.billing.report().summary.files, 1);
+  } finally { await f.service.stop(); }
+});
+
+test('a warm caught-up stream releases a full slot to another eligible open model without prematurely completing either file', async t => {
+  const receiver = await s3Receiver(); t.after(() => receiver.close());
+  const f = setup(t, receiver, { automatic: true, streaming: true, jsonlOptions: { uploadConcurrency: 1 } });
+  f.service.canCleanup = () => false;
+  const until = async predicate => {
+    const deadline = Date.now() + 10000;
+    while (!predicate() && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 10));
+    assert(predicate(), JSON.stringify(f.jsonl.list()));
+  };
+  const first = f.add('warm-other-first'); f.service.start();
+  try {
+    await until(() => f.jsonl.list().files[0]?.uploaded_parts === 1);
+    const file = f.jsonl.get(f.jsonl.list().files[0].id), before = f.jsonl.parts(file);
+    const second = f.add('warm-other-second', 9 * 1024 ** 2, 'another-model');
+    await until(() => f.jsonl.list().files.some(row => row.id !== file.id && row.uploaded_parts === 1));
+    const other = f.jsonl.list().files.find(row => row.id !== file.id);
+    assert.equal(f.jsonl.get(file.id).status, 'open'); assert.equal(other.status, 'streaming');
+    assert.equal(f.jsonl.get(file.id).upload_id, file.upload_id); assert.deepEqual(f.jsonl.parts(file), before);
+    assert.equal(f.service.jsonl.activeUploads.size, 1);
+    assert.equal(receiver.completed.length, 0); assert.equal(f.push.billing.report().summary.files, 0);
+    assert.equal(f.push.cleanup.step().deleted, false); assert(original(f, first)); assert(original(f, second));
+  } finally { await f.service.stop(); }
+});
+
+test('slow prefix work does not consume the streaming tail idle window', async t => {
+  const receiver = await s3Receiver(); t.after(() => receiver.close());
+  const f = setup(t, receiver, { automatic: true, streaming: true, jsonlOptions: { streamingIdleMs: 1000 } });
+  const envelopes = f.jsonl.envelopes.bind(f.jsonl);
+  f.jsonl.envelopes = async function* (...args) {
+    await new Promise(resolve => setTimeout(resolve, 1200)); yield* envelopes(...args);
+  };
+  const first = f.add('slow-prefix-tail'); await f.service.jsonl.tick({ wait: false });
+  const file = f.jsonl.list().files[0], task = f.service.jsonl.activeUploads.get(file.id).promise;
+  try {
+    const deadline = Date.now() + 10000;
+    while (f.jsonl.get(file.id).uploaded_parts < 1 && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 10));
+    assert.equal(f.jsonl.get(file.id).uploaded_parts, 1);
+    await new Promise(resolve => setTimeout(resolve, 200)); assert.equal(f.jsonl.get(file.id).status, 'streaming');
+    const second = f.add('slow-prefix-append', 1000); assert(f.jsonl.assignOne()); f.jsonl.seal(file.id);
+    await task;
+    assert.equal(f.jsonl.get(file.id).status, 'sent'); assert.equal(creates(receiver).length, 1);
+    const lines = receiver.completed[0].body.toString().trimEnd().split('\n').map(line => JSON.parse(line));
+    assert.deepEqual(lines.map(line => line.request_id), [first.request_id, second.request_id]);
+    assert.equal(f.jsonl.get(file.id).sha256, crypto.createHash('sha256').update(receiver.completed[0].body).digest('hex'));
+  } finally { await f.service.stop(); await task; }
+});
+
+test('ready-file inspection is read-only and shares sealed priority, retry and cold-prefix admission with claiming', async t => {
+  const receiver = await s3Receiver(); t.after(() => receiver.close());
+  const f = setup(t, receiver, { automatic: true, streaming: true });
+  f.add('ready-inspect-large', 1000); assert(f.jsonl.assignOne());
+  const first = f.jsonl.list().files[0], uploaded = 100 * PART_BYTES;
+  f.jsonl.db.prepare("UPDATE cl_push_jsonl_files SET upload_id='fictional-checkpoint',upload_version=1,uploaded_parts=100,uploaded_bytes=?,bytes=? WHERE id=?")
+    .run(uploaded, uploaded + PART_BYTES, first.id);
+  const before = f.jsonl.get(first.id); assert.equal(f.jsonl.readyFile(), null); assert.deepEqual(f.jsonl.get(first.id), before);
+  f.add('ready-inspect-small', 9 * 1024 ** 2, 'another-model'); assert(f.jsonl.assignOne());
+  const second = f.jsonl.list().files.find(file => file.id !== first.id);
+  f.jsonl.db.prepare('UPDATE cl_push_jsonl_files SET next_at=? WHERE id=?').run(f.jsonl.now() + 1000, second.id);
+  assert.equal(f.jsonl.readyFile(), null);
+  f.advance(1001); const ready = f.jsonl.readyFile(); assert.equal(ready.id, second.id); assert.equal(ready.status, 'open');
+  assert.deepEqual(f.jsonl.get(second.id), ready); assert.equal(f.push.db.inTransaction, false);
+  f.jsonl.seal(first.id); assert.equal(f.jsonl.readyFile().id, first.id);
+  const snapshot = f.jsonl.get(first.id), claimed = f.jsonl.claim();
+  assert.equal(claimed.id, first.id); assert.equal(claimed.streaming, false);
+  assert.equal(claimed.upload_id, snapshot.upload_id); assert.equal(claimed.uploaded_bytes, snapshot.uploaded_bytes);
+  f.jsonl.finish(claimed, { status: 'failed', errorCode: 'ABORTED', retryable: true });
+  assert.equal(receiver.requests.length, 0);
+});
+
 test('adaptive collection preserves every body across two occupied uploads, pause, restart and final completion', async t => {
   let release;
   const gate = new Promise(resolve => { release = resolve; }), held = new Set();

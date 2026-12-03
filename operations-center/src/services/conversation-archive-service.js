@@ -7,13 +7,18 @@ const os = require('node:os');
 const { fork } = require('node:child_process');
 
 class ConversationArchiveService {
-  constructor(archive, { timeoutMs = 20000, memoryBudgetBytes, role = 'receive', canWork = () => true, processingIntervalMs = 250 } = {}) {
+  constructor(archive, { timeoutMs = 20000, memoryBudgetBytes, role = 'receive', canWork = () => true, processingIntervalMs = 250, onActivity = () => {} } = {}) {
     this.archive = archive; this.timeoutMs = timeoutMs; this.memoryBudgetBytes = memoryBudgetBytes;
     this.role = role; this.canWork = canWork; this.processingIntervalMs = processingIntervalMs;
+    this.onActivity = onActivity;
     this.child = null; this.port = 0; this.busy = ''; this.stopped = false; this.pending = new Set();
     this.secret = crypto.randomBytes(32).toString('hex');
     if (role === 'receive') this.processor = new ConversationArchiveService(archive, { timeoutMs, memoryBudgetBytes, role: 'process',
-      processingIntervalMs, canWork: () => this.canWork() && !this.busy && Date.now() - (this.lastReceive || 0) >= 100 });
+      processingIntervalMs, onActivity, canWork: () => this.canWork() && !this.busy && Date.now() - (this.lastReceive || 0) >= 100 });
+  }
+  setBusy(value) {
+    this.busy = value;
+    try { this.onActivity(); } catch { /* Background notification must never fail a receipt. */ }
   }
   get processingBusy() { return Boolean(this.processor?.busy); }
   get processingPending() {
@@ -42,7 +47,7 @@ class ConversationArchiveService {
     child.on('message', message => {
       if (this.child !== child) return;
       if (message?.type === 'finished' && message.job === this.busy) {
-        this.busy = ''; clearTimeout(this.jobTimer);
+        this.setBusy(''); clearTimeout(this.jobTimer);
         if (this.role === 'receive') this.lastReceive = Date.now();
         if (['capacity', 'storage_failed', 'processor_memory', 'processor_failed'].includes(message.error)) this.reportError(message.error);
         else if (!message.error) this.reportError(null);
@@ -52,7 +57,7 @@ class ConversationArchiveService {
     child.on('error', () => { this.reportError('processor_failed'); });
     child.once('exit', () => {
       if (this.child !== child) return;
-      this.child = null; this.port = 0; this.busy = ''; clearTimeout(this.jobTimer);
+      this.child = null; this.port = 0; this.setBusy(''); clearTimeout(this.jobTimer);
       this.reportError('processor_failed');
       for (const request of this.pending) request.destroy(new Error('ARCHIVE_PROCESSOR_UNAVAILABLE'));
       if (!this.stopped) {
@@ -84,7 +89,7 @@ class ConversationArchiveService {
       const maintenance = !this.processingPending;
       if (maintenance && Date.now() < (this.nextMaintenance || 0)) return this.schedule();
       if (maintenance) this.nextMaintenance = Date.now() + 1000;
-      this.busy = crypto.randomBytes(16).toString('hex');
+      this.setBusy(crypto.randomBytes(16).toString('hex'));
       const child = this.child;
       this.jobTimer = setTimeout(() => { this.reportError('processor_failed'); child.kill('SIGKILL'); }, this.timeoutMs);
       this.jobTimer.unref();
@@ -99,7 +104,7 @@ class ConversationArchiveService {
       req.resume();
       return res.status(503).json({ accepted: false, reason: this.busy ? 'processor_busy' : 'processor_failed' });
     }
-    this.busy = crypto.randomBytes(16).toString('hex');
+    this.setBusy(crypto.randomBytes(16).toString('hex'));
     const child = this.child;
     this.jobTimer = setTimeout(() => {
       this.reportError('processor_failed'); child.kill('SIGKILL');

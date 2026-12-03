@@ -17,6 +17,12 @@ class ConversationPushSupervisor extends ConversationPushService {
     this.canWork = canWork; this.canCleanup = canCleanup; this.workerFile = workerFile;
   }
   send(message) { if (this.child?.connected) this.child.send(message, () => {}); }
+  refreshPriority() {
+    if (!this.ready || this.stopping || this.retiring) return;
+    let allowed = false,cleanupAllowed = false;
+    try { allowed = this.canWork(); cleanupAllowed = allowed && this.canCleanup(); } catch { /* Pause on unavailable metadata. */ }
+    this.send({type:'priority',allowed,cleanupAllowed});
+  }
   wake() { this.send({ type: 'wake' }); }
   invalidate() { this.send({ type: 'invalidate' }); }
   status(query) { return { ...super.status(query), workerReady: this.ready, backgroundPause: this.backgroundPause || '' }; }
@@ -42,9 +48,7 @@ class ConversationPushSupervisor extends ConversationPushService {
         clearTimeout(startupTimer); this.ready = true; this.lastError = ''; this.lastHeartbeatAt = performance.now();
         const priority = () => {
           this.checkHeartbeat(); if (!this.ready) return;
-          let allowed = false,cleanupAllowed = false;
-          try { allowed = this.canWork(); cleanupAllowed = allowed && this.canCleanup(); } catch { /* Pause on unavailable metadata. */ }
-          this.send({type:'priority',allowed,cleanupAllowed});
+          this.refreshPriority();
         };
         priority(); this.priorityTimer = setInterval(priority,250); this.priorityTimer.unref();
       }

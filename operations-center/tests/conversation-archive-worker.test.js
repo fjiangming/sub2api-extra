@@ -94,6 +94,24 @@ test('processor memory admission refuses the whole archive without a synchronous
   assert.equal(unavailable.status, 503); assert.equal(f.store.status().records, 0);
 });
 
+test('archive activity notifications bracket durable reception and a failing observer cannot reject a receipt', async t => {
+  let archive; const activity = [];
+  const f = await setup(t, { onActivity: () => {
+    if (archive) activity.push({ busy: Boolean(archive.busy), processing: archive.processingBusy });
+    throw new Error('fictional notification failure');
+  } });
+  archive = f.archive;
+  const policy = f.store.configure({ ...f.store.policy(), mode: 'original', backgroundCheckEnabled: false });
+  const row = event('activity-receipt', { policy_version: policy.version });
+  const response = await fetch(f.base + '/api/conversation-logs/ingest', { method: 'POST', headers: f.headers, body: JSON.stringify(row) });
+  assert.equal(response.status, 200); assert((await response.json()).accepted);
+  await waitFor(() => !archive.busy);
+  assert(activity.some(item => item.busy));
+  assert(activity.slice(activity.findIndex(item => item.busy) + 1).some(item => !item.busy && !item.processing));
+  assert.equal(f.store.payload(row.id, 'original', 'request').body.toString('base64'), row.request);
+  assert.equal((await fetch(f.base + '/healthz')).status, 200);
+});
+
 test('a stuck archive is killed by its background deadline without holding the API event loop', async t => {
   const f = await setup(t, { timeoutMs: 150 });
   const request = http.request(f.base + '/api/conversation-logs/ingest', { method: 'POST', headers: { ...f.headers, 'content-length': 100000 } });

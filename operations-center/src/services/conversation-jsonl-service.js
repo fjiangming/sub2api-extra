@@ -11,10 +11,13 @@ const CHECKPOINT_TIMEOUT_MS = 120000;
 const COLLECTION_BUDGET_MS = 50;
 const COLLECTION_SHARE = 0.35;
 const COLLECTION_IDLE_MS = 1000;
+const COLLECTION_BUSY_MIN_MS = 25;
+const COLLECTION_BUSY_MAX_MS = 250;
 const DEFAULT_UPLOAD_CONCURRENCY = 2;
 const MAX_UPLOAD_CONCURRENCY = 2;
 const STREAMING_POLL_MS = 250;
 const STREAMING_IDLE_MS = 5000;
+const STREAMING_WARM_IDLE_MS = 30000;
 
 function localFailure(error) {
   if (error.pushCode) return error;
@@ -33,9 +36,10 @@ class ConversationJsonlService {
     this.abortGraceMs = options?.abortGraceMs ?? 5000;
     this.archiveRetryMs = options?.archiveRetryMs ?? 5000;
     this.settlementRetryMs = options?.settlementRetryMs ?? 15000;
-    this.streamingIdleMs = options?.streamingIdleMs ?? STREAMING_IDLE_MS;
+    this.streamingIdleMs = options?.streamingIdleMs;
     this.collectionNow = options?.collectionNow || (() => performance.now());
     this.nextCollectionAt = 0;
+    this.collectionBusyMs = COLLECTION_BUSY_MIN_MS;
     this.nextReconcileAt = 0; this.nextMemberCleanupAt = 0; this.nextSealAt = 0;
     this.busyUsers = 0; this.busyTimeout = null;
   }
@@ -119,7 +123,7 @@ class ConversationJsonlService {
       this.nextCollectionAt = started + COLLECTION_IDLE_MS; this._scheduleCollection(COLLECTION_IDLE_MS);
       return Promise.resolve(false);
     }
-    let steps = 0, drained = false, failed = false;
+    let steps = 0, drained = false, failed = false, busy = false;
     this.collecting = (async () => {
       this._acquireBusyTimeout();
       try {
@@ -142,12 +146,14 @@ class ConversationJsonlService {
           this.nextSealAt = started + COLLECTION_IDLE_MS; this.store.sealDue();
         }
         return worked;
-      } catch (error) { failed = true; throw error; }
+      } catch (error) { failed = true; busy = /^SQLITE_(?:BUSY|LOCKED)/.test(error.code || ''); throw error; }
       finally { this._releaseBusyTimeout(); }
     })().finally(() => {
       this.collecting = null;
       const elapsed = Math.max(0, this.collectionNow() - started);
-      const delayMs = !failed && steps && !drained ? Math.max(25, Math.ceil(elapsed * (1 / COLLECTION_SHARE - 1))) : COLLECTION_IDLE_MS;
+      const dutyDelay = Math.max(25, Math.ceil(elapsed * (1 / COLLECTION_SHARE - 1)));
+      const delayMs = busy ? Math.max(this.collectionBusyMs, dutyDelay) : !failed && steps && !drained ? dutyDelay : COLLECTION_IDLE_MS;
+      this.collectionBusyMs = busy ? Math.min(COLLECTION_BUSY_MAX_MS, this.collectionBusyMs * 2) : COLLECTION_BUSY_MIN_MS;
       this.nextCollectionAt = this.collectionNow() + delayMs;
       this._scheduleCollection(delayMs);
     });
@@ -196,24 +202,30 @@ class ConversationJsonlService {
       if (reason) { await local(() => this.store.cancel(file, reason)); return true; }
       const store = this.store;
       const streaming = Boolean(file.streaming);
+      const idleMs = this.streamingIdleMs ?? (this.timer ? STREAMING_WARM_IDLE_MS : STREAMING_IDLE_MS);
       let observedRecords = file.records;
-      let idleSince = performance.now();
+      let idleSince = null;
       const waitForMembers = async () => {
         if (!streaming) return false;
         await checkpoint();
         let current = await local(() => store.get(file.id));
         if (!current || current.status !== 'streaming' || current.lease_token !== file.lease_token) throw failure('DELIVERY_INVALIDATED', true);
-        const sealedWaiting = () => local(() => store.db.prepare("SELECT 1 FROM cl_push_jsonl_files WHERE status='pending' AND next_at<=? LIMIT 1").get(store.now()));
-        if (!current.sealed_at && await sealedWaiting()) return false;
-        if (current.records > observedRecords) { observedRecords = current.records; idleSince = performance.now(); return true; }
+        const shouldYield = () => local(() => {
+          const ready = store.readyFile();
+          return ready && (ready.status === 'pending' || current.records <= observedRecords && this._activeCount() >= this.uploadConcurrency);
+        });
+        if (!current.sealed_at && await shouldYield()) return false;
+        if (current.records > observedRecords) { observedRecords = current.records; idleSince = null; return true; }
         if (current.sealed_at > 0) return false;
-        while (performance.now() - idleSince < this.streamingIdleMs) {
+        // Inactivity starts at the tail, not while a large confirmed prefix is being verified.
+        idleSince ??= performance.now();
+        while (performance.now() - idleSince < idleMs) {
           await delay(STREAMING_POLL_MS, controller.signal);
           await checkpoint();
           current = await local(() => store.get(file.id));
           if (!current || current.status !== 'streaming' || current.lease_token !== file.lease_token) throw failure('DELIVERY_INVALIDATED', true);
-          if (!current.sealed_at && await sealedWaiting()) return false;
-          if (current.records > observedRecords) { observedRecords = current.records; idleSince = performance.now(); return true; }
+          if (!current.sealed_at && await shouldYield()) return false;
+          if (current.records > observedRecords) { observedRecords = current.records; idleSince = null; return true; }
           if (current.sealed_at > 0) return false;
         }
         // Release the upload slot while the open file is idle. Its multipart

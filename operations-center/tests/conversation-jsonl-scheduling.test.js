@@ -74,11 +74,31 @@ test('real SQLite writer contention backs off without holding a long busy timeou
   const other = new Database(f.store.file); other.exec('BEGIN IMMEDIATE');
   try {
     await assert.rejects(f.jsonl.collect(), error => error.code === 'SQLITE_BUSY');
-    assert.equal(f.delays.at(-1), 1000); assert.equal(f.buffered(), 0);
+    assert.equal(f.delays.at(-1), 25); assert.equal(f.buffered(), 0);
     assert.equal(f.store.db.pragma('busy_timeout', { simple: true }), 250);
     assert.equal(f.jsonl.collecting, null); assert.equal(f.jsonl.busyUsers, 0);
   } finally { other.exec('ROLLBACK'); other.close(); }
   f.next(); await f.jsonl.collect(); assert.equal(f.buffered(), 2);
+});
+
+test('repeated writer contention has bounded exponential retries, preserves the duty budget and resets after progress', async t => {
+  const f = setup(t); f.add();
+  const other = new Database(f.store.file); other.exec('BEGIN IMMEDIATE');
+  try {
+    for (const expected of [25, 50, 100, 200, 250, 250]) {
+      f.next(); await assert.rejects(f.jsonl.collect(), { code: 'SQLITE_BUSY' });
+      assert.equal(f.delays.at(-1), expected); assert.equal(f.buffered(), 0);
+      for (let n = 0; n < 20; n++) assert.equal(await f.jsonl.collect(), false);
+    }
+  } finally { other.exec('ROLLBACK'); other.close(); }
+  f.next(); await f.jsonl.collect(); assert.equal(f.buffered(), 2);
+  assert.equal(f.jsonl.collectionBusyMs, 25);
+  const assign = f.jsonl.store.assignOne;
+  f.jsonl.store.assignOne = () => { f.advance(300); throw Object.assign(new Error('busy'), { code: 'SQLITE_BUSY' }); };
+  f.next(); await assert.rejects(f.jsonl.collect(), { code: 'SQLITE_BUSY' });
+  assert(f.delays.at(-1) >= 557, 'slow failed reads still receive their proportional cooldown');
+  f.jsonl.store.assignOne = assign; f.allow(false); f.next();
+  assert.equal(await f.jsonl.collect(), false); assert.equal(f.delays.at(-1), 1000);
 });
 
 test('an empty or memory-deferred queue returns to the idle cadence instead of repeatedly rereading bodies', async t => {

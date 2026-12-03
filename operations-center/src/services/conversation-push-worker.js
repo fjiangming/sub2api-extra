@@ -33,7 +33,11 @@ process.once('message', settings => {
       jsonlError: service.jsonl.lastError, jsonlRun: service.jsonl.lastRun,cleanupError:service.cleanupError,
       pricingError:service.pricingError,pricingPause:service.pricingPause,backgroundPause:pressure.status(),jsonlRestartRequired:service.jsonl.needsRestart() }, () => {}); };
     process.on('message', async message => {
-      if (message?.type === 'priority') { priorityUntil = message.allowed === true ? Date.now() + 1000 : 0; cleanupUntil = message.cleanupAllowed === true ? Date.now() + 1000 : 0; }
+      if (message?.type === 'priority') {
+        const wasCleanupAllowed = Date.now() < cleanupUntil;
+        priorityUntil = message.allowed === true ? Date.now() + 1000 : 0; cleanupUntil = message.cleanupAllowed === true ? Date.now() + 1000 : 0;
+        if (!wasCleanupAllowed && message.allowed === true && message.cleanupAllowed === true) service.wakeMaintenance();
+      }
       if (message?.type === 'wake') service.wake();
       if (message?.type === 'invalidate') { service.invalidate(); service.wake(); }
       if (message?.type === 'stop') await stop();

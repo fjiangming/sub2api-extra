@@ -588,13 +588,14 @@ test('large single-record deletions keep the accelerated cleanup interval bounde
   f.service.maintain(); assert.equal(calls, 2);
 });
 
-test('cleanup byte budget follows the saved JSONL policy without changing the short transaction limits', t => {
+test('cleanup byte budget follows the saved JSONL policy while tightening the background time slice', t => {
   const f = setup(t), now = f.push.now(); let options;
   f.push.configure({ ...f.push.policy(), s3: { ...f.push.policy().s3,
     jsonl: { ...f.push.policy().s3.jsonl, cleanupBatchMiB: 64 } } });
   f.push.cleanup.batch = value => { options = value; return { deleted: 1, bytes: 64 * 1024 ** 2 }; };
   f.service.maintain();
   assert.equal(options.maxBytes, 64 * 1024 ** 2);
+  assert.equal(options.maxMs, 8);
   assert.equal(f.service.nextCleanup, now + 200);
   assert.equal(options.maxRecords, undefined);
   f.service.nextCleanup = 0; f.push.configure({ ...f.push.policy(), s3: { ...f.push.policy().s3,
@@ -602,6 +603,41 @@ test('cleanup byte budget follows the saved JSONL policy without changing the sh
   f.service.maintain();
   assert.equal(options.maxBytes, 32 * 1024 ** 2);
   assert.equal(f.service.nextCleanup, now + 400);
+});
+
+test('idle notifications coalesce, honor cleanup cooldown and revoke work before the scheduled turn', async t => {
+  const f = setup(t); let calls = 0;
+  f.push.cleanup.batch = () => { calls++; return { deleted: 1, bytes: 1024 }; };
+  for (let n = 0; n < 50; n++) f.service.wakeMaintenance();
+  const timer = f.service.maintenanceWake; assert(timer);
+  await new Promise(resolve => setTimeout(resolve, 30));
+  assert.equal(calls, 1); assert.equal(f.service.maintenanceWake, null);
+  f.advance(180);
+  for (let n = 0; n < 50; n++) f.service.wakeMaintenance();
+  assert(f.service.maintenanceWake); f.service.canCleanup = () => false; f.advance(20);
+  await new Promise(resolve => setTimeout(resolve, 40)); assert.equal(calls, 1);
+  f.service.canCleanup = () => true; f.service.wakeMaintenance();
+  await new Promise(resolve => setTimeout(resolve, 30)); assert.equal(calls, 2);
+  f.advance(); f.service.wakeMaintenance(); assert(f.service.maintenanceWake);
+  await f.service.stop(); assert.equal(f.service.maintenanceWake, null);
+  await new Promise(resolve => setTimeout(resolve, 30)); f.service.wakeMaintenance();
+  assert.equal(calls, 2); assert.equal(f.service.maintenanceWake, null);
+});
+
+test('priority refresh immediately reports archive activity and fails closed without bypassing foreground gates', t => {
+  const f = setup(t), worker = new ConversationPushSupervisor(f.push), messages = [];
+  t.after(() => worker.stop()); worker.send = message => messages.push(message);
+  worker.refreshPriority(); assert.equal(messages.length, 0);
+  worker.ready = true;
+  worker.canWork = () => true; worker.canCleanup = () => false;
+  worker.refreshPriority(); assert.deepEqual(messages.pop(), { type: 'priority', allowed: true, cleanupAllowed: false });
+  worker.canCleanup = () => true;
+  worker.refreshPriority(); assert.deepEqual(messages.pop(), { type: 'priority', allowed: true, cleanupAllowed: true });
+  worker.canWork = () => false;
+  worker.refreshPriority(); assert.deepEqual(messages.pop(), { type: 'priority', allowed: false, cleanupAllowed: false });
+  worker.canWork = () => { throw new Error('unavailable'); };
+  worker.refreshPriority(); assert.deepEqual(messages.pop(), { type: 'priority', allowed: false, cleanupAllowed: false });
+  worker.retiring = true; worker.refreshPriority(); assert.equal(messages.length, 0);
 });
 
 test('a successful file is cleaned during a different multipart upload without changing its bytes or checkpoints', async t => {

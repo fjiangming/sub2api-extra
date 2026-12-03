@@ -62,14 +62,15 @@ async function main() {
   try { conversations = conversationStore.initialize(); }
   catch { conversationStore.close(); console.warn('conversation archive unavailable: CONVERSATION_INITIALIZATION_FAILED'); }
   let conversationCompaction = null;
-  const conversationArchive = conversations ? new ConversationArchiveService(conversations, { canWork: () => !conversationCompaction?.busy }) : null;
+  let conversationPush = null;
+  const conversationArchive = conversations ? new ConversationArchiveService(conversations, { canWork: () => !conversationCompaction?.busy,
+    onActivity: () => conversationPush?.refreshPriority() }) : null;
   if (conversationArchive) conversationArchive.start().catch(() => console.warn('conversation processor unavailable: CONVERSATION_PROCESSOR_START_FAILED'));
   let conversationCleanup = null;
   let conversationRepair = null;
   const conversationPushForegroundAvailable = () => !conversationCompaction?.busy && !conversationCleanup?.child && !conversationRepair?.busy && !conversationRead?.active && !conversationRead?.queue.length && !conversationRead?.draining
     && !conversationExport?.active && !conversationExport?.queue.length && !conversationExport?.draining;
   const conversationPushCleanupAvailable = () => conversationPushForegroundAvailable() && !conversationArchive?.busy && !conversationArchive?.processingBusy;
-  let conversationPush = null;
   if (conversations) {
     try { conversationPush = new ConversationPushSupervisor(new ConversationPushStore(conversations).initialize(), {
       canWork: conversationPushForegroundAvailable,

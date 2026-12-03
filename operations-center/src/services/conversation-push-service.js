@@ -15,6 +15,7 @@ const RECLAIM_ACTIVE_MS = 30000;
 const RECLAIM_ACTIVE_PAGES = 128;
 const RECLAIM_PRESSURE_PAGES = 1024;
 const RECLAIM_PRESSURE_RATIO = 0.8;
+const CLEANUP_TURN_MS = 8;
 
 function cleanupBatchBytes(policy) {
   const mib = Number(policy?.s3?.jsonl?.cleanupBatchMiB);
@@ -47,6 +48,13 @@ class ConversationPushService {
   }
   invalidate() { this.active?.controller.abort();this.testController?.abort();this.jsonl.invalidate(); }
   status(query) { return {...this.store.list(query),automatic:this.store.automaticStatus(),jsonl:this.jsonl.store.list(),cleanup:{...this.store.cleanup.status(),error:this.cleanupError},lastError:this.jsonl.lastError||this.lastError,lastRun:this.jsonl.lastRun||this.lastRun,enabled:this.store.policy().enabled}; }
+  wakeMaintenance() {
+    if (this.stopping || this.maintenanceWake) return;
+    this.maintenanceWake=setTimeout(()=>{
+      this.maintenanceWake=null; this.maintain();
+    }, Math.max(0,Math.min(200,this.nextCleanup-this.store.now())));
+    this.maintenanceWake.unref();
+  }
   maintain() {
     this.pricingPause=this.stopping?'stopped':!this.canWork()||!this.canCleanup()?'foreground':this.active||this.testing||this.jsonl.active?'push':'';
     if(this.pricingPause==='foreground'||this.pricingPause==='stopped')this.reclaimIdleSince=null;
@@ -75,7 +83,7 @@ class ConversationPushService {
       if (!policy.enabled || !policy.deleteAfterPush) return;
       // Completed files can be cleaned while another file awaits the network.
       const maxBytes=cleanupBatchBytes(policy);
-      const cleaned=this.store.cleanup.batch({maxBytes,canWork:()=>!this.stopping&&this.canWork()&&this.canCleanup()});
+      const cleaned=this.store.cleanup.batch({maxBytes,maxMs:CLEANUP_TURN_MS,canWork:()=>!this.stopping&&this.canWork()&&this.canCleanup()});
       this.nextCleanup=this.store.now()+200*Math.max(1,Math.ceil(cleaned.bytes/maxBytes));
       this.reclaimWhenIdle();
       this.cleanupError='';
@@ -198,7 +206,7 @@ class ConversationPushService {
     this.timer=setInterval(()=>this.wake(),1000);this.timer.unref();this.wake();
   }
   async stop() {
-    this.stopping=true;clearInterval(this.timer);clearInterval(this.cleanupTimer);this.timer=null;this.cleanupTimer=null;this.invalidate();this.testController?.abort();
+    this.stopping=true;clearInterval(this.timer);clearInterval(this.cleanupTimer);clearTimeout(this.maintenanceWake);this.maintenanceWake=null;this.timer=null;this.cleanupTimer=null;this.invalidate();this.testController?.abort();
     await this.running;await this.testRun;await this.jsonl.stop();
   }
 }
