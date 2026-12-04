@@ -1,0 +1,383 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="theme-color" content="#f8faf7">
+  <meta name="referrer" content="no-referrer">
+  <meta name="description" content="YunHop 中文接入手册：三步连通聊天软件，按需查看 CC Switch 配置、给 AI 的接入资料和七款常用软件教程。">
+  <title>YunHop 接入指南 · 文档中心</title>
+  <link rel="icon" href="assets/yunhop.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="assets/lucide.css">
+  <link rel="stylesheet" href="style.css">
+  <script defer src="guide.js"></script>
+</head>
+<body>
+  <a class="skip" href="#guide">跳到教程正文</a>
+  <header class="masthead">
+    <div class="mast-inner">
+      <button class="icon-button mobile-menu js-control" id="open-menu" type="button" aria-haspopup="dialog" aria-controls="menu-dialog" aria-label="打开教程目录" title="打开目录"><i class="ic i-menu" aria-hidden="true"></i></button>
+      <a class="brand" href="#guide" aria-label="YunHop 文档首页"><img src="assets/yunhop.svg" width="36" height="36" alt=""><span>YunHop</span></a>
+      <span class="brand-divider"></span><span class="wordmark-sub">文档中心</span>
+      <div class="top-actions">
+        <button id="open-search" type="button" class="search-launch js-control" aria-haspopup="dialog" aria-controls="search-dialog" aria-label="搜索教程" title="搜索教程"><i class="ic i-search" aria-hidden="true"></i><span>搜索教程</span></button>
+        <a class="console-link" href="https://yunhop.cc/dashboard" target="_blank" rel="noopener noreferrer"><span><span class="console-prefix">进入</span>控制台</span><i class="ic i-arrow-up-right" aria-hidden="true"></i></a>
+      </div>
+    </div>
+  </header>
+
+  <div class="workspace">
+    <aside class="sidebar">
+      <nav class="toc" aria-label="教程目录">
+        <div class="nav-group">
+          <p class="nav-label">入门指南</p>
+          <a href="#guide" aria-current="location"><i class="ic i-book-open"></i>快速开始</a>
+          <a href="#kit"><i class="ic i-list-checks"></i>接入准备</a>
+        </div>
+        <div class="nav-group steps-nav">
+          <p class="nav-label">接入步骤</p>
+          <a href="#key"><span class="nav-num">01</span>创建 API 密钥</a>
+          <a href="#client"><span class="nav-num">02</span>连接聊天软件</a>
+          <a href="#verify"><span class="nav-num">03</span>验证第一条回复</a>
+        </div>
+        <div class="nav-group">
+          <p class="nav-label">按需接入</p>
+          <a href="#cc-switch"><span class="nav-num">04</span>CC Switch 一键配置</a>
+          <a href="#ai-guide"><span class="nav-num">05</span>AI 读取对接</a>
+          <a href="#software-guides"><span class="nav-num">06</span>常用 AI 软件设置</a>
+        </div>
+        <div class="nav-group">
+          <p class="nav-label">进阶与帮助</p>
+          <a href="#api"><i class="ic i-square-terminal"></i>接口速查</a>
+          <a href="#media"><i class="ic i-images"></i>图片与视频</a>
+          <a href="#faq"><i class="ic i-circle-help"></i>常见问题</a>
+        </div>
+      </nav>
+      <div class="side-foot"><i class="ic i-globe"></i><a href="https://yunhop.cc/" target="_blank" rel="noopener noreferrer">yunhop.cc <i class="ic i-arrow-up-right"></i></a></div>
+    </aside>
+
+    <main class="content" id="main">
+      <div class="context-row">
+        <nav class="crumb" aria-label="当前位置"><i class="ic i-book-open"></i><a href="../">文档中心</a><i class="ic i-chevron-right"></i><span>快速开始</span></nav>
+        <span class="revision"><i class="ic i-calendar-days"></i>更新于 <time datetime="2026-12-04">2026.12.04</time></span>
+      </div>
+      <section id="guide" class="intro" data-nav data-entry="快速开始" data-keywords="首页 新手 入门 开始 快速指南">
+        <div class="intro-text">
+          <div class="eyebrow hero-kicker"><span class="rule"></span>QUICK START <span class="slash">/</span> 入门手册</div>
+          <h1><span lang="en">YunHop</span> 接入指南</h1>
+          <p>你在聊天软件里提问，YunHop 把消息转给 AI 模型。<br>从创建密钥到收到第一条回复，只需三步，不用写代码。</p>
+          <div class="intro-actions"><a class="primary" href="#key">开始接入<i class="ic i-arrow-right"></i></a><span><i class="ic i-route"></i>3 个步骤</span></div>
+        </div>
+        <figure class="diagram">
+          <img src="assets/relay.webp" width="1092" height="532" alt="请求从左侧的聊天软件发往中间的 YunHop 网关，再转给右侧的 AI 模型；回复沿原路返回。">
+          <figcaption><span>FIG. 01</span> 聊天软件 → YunHop → AI 模型</figcaption>
+        </figure>
+      </section>
+
+      <section id="kit" class="kit" data-nav data-entry="接入准备：地址、密钥与模型" data-keywords="base url api key model id 三个字段 准备清单">
+        <div class="section-top"><h2>接入前，先认识这三项</h2><span class="index-tag">SETUP KIT <b>/ 03</b></span></div>
+        <div class="kit-grid">
+          <article class="kit-item address">
+            <div class="kit-symbol"><i class="ic i-link-2"></i><span>BASE URL</span></div>
+            <h3>接口地址</h3><p>告诉软件把消息发到哪里。<br>下面是 OpenAI 兼容基础地址。</p>
+            <div class="kit-bottom url-line"><code id="base-address">https://yunhop.cc/v1</code><button class="copy js-control" type="button" data-copy="base-address" aria-label="复制基础地址" title="复制基础地址"><i class="ic i-copy"></i></button></div>
+          </article>
+          <article class="kit-item credential">
+            <div class="kit-symbol"><i class="ic i-key-round"></i><span>API KEY</span></div>
+            <h3>API 密钥</h3><p>让 YunHop 知道这次用量记给谁。<br>它不是你的登录密码。</p>
+            <div class="kit-bottom"><a class="inline-link" href="#key">去创建自己的密钥<i class="ic i-arrow-right"></i></a></div>
+          </article>
+          <article class="kit-item engine">
+            <div class="kit-symbol"><i class="ic i-box"></i><span>MODEL ID</span></div>
+            <h3>模型 ID</h3><p>告诉软件请哪个模型回答。<br>要填完整名称，不是分组名。</p>
+            <div class="kit-bottom"><a class="inline-link" href="https://yunhop.cc/model-plaza" target="_blank" rel="noopener noreferrer">查看模型广场<i class="ic i-arrow-up-right"></i></a></div>
+          </article>
+        </div>
+      </section>
+
+      <div class="chapter-divider"><span class="rule"></span><span>接入步骤</span><span class="chapter-en">WALKTHROUGH</span></div>
+      <section class="chapter" id="key" data-nav data-entry="01 创建 API 密钥" data-keywords="注册 账号 登录 邮箱 验证码 key 令牌 密码 分组 余额">
+        <div class="chapter-number" aria-hidden="true">01</div>
+        <div class="chapter-body">
+          <h2>创建你的第一把 API 密钥</h2>
+          <p class="lead">先在 YunHop 办一把给聊天软件用的“钥匙”。给不同软件分别建密钥，以后停用一把，不会影响其他软件。</p>
+          <ol class="instructions">
+            <li><strong>登录 YunHop。</strong>打开<a href="https://yunhop.cc/login" target="_blank" rel="noopener noreferrer">登录页</a>。没有账号就点“注册”，使用注册页支持的邮箱，按提示完成邮箱验证。登录框不能输入时，先阅读页面显示的服务条款，再决定是否同意。</li>
+            <li><strong>选分组，取个好认的名称。</strong>进入<a href="https://yunhop.cc/keys" target="_blank" rel="noopener noreferrer">API 密钥页</a>，点创建。名称可以写“我的聊天软件”。本教程演示普通文字聊天，请选你的账户可用、支持 OpenAI 兼容聊天的分组。</li>
+            <li><strong>创建后复制完整密钥。</strong>把它保存在密码管理器里。回控制台核对余额或该分组的有效套餐；有密钥不等于有可用额度。</li>
+          </ol>
+          <aside class="callout"><i class="ic i-shield-check"></i><p><strong>密钥只给软件，不给聊天窗口。</strong>只粘贴到可信客户端的“API 密钥”栏。不要发截图、放进公开网页或提交到代码仓库。本教程不需要你输入密钥。</p></aside>
+        </div>
+      </section>
+
+      <section class="chapter" id="client" data-nav data-entry="02 连接聊天软件" data-keywords="客户端 安装 配置 接口地址 服务商 带不带 v1 base url">
+        <div class="chapter-number" aria-hidden="true">02</div>
+        <div class="chapter-body">
+          <h2>把三项资料填进聊天软件</h2>
+          <p class="lead">第一次使用，跟着 Cherry Studio 的步骤即可。已经在用 Chatbox 的读者，可以直接看对应设置，不必安装两个软件。</p>
+          <div id="client-tabs" class="tabs js-control" role="tablist" aria-label="选择聊天软件">
+            <button type="button" role="tab" id="tab-cherry" aria-controls="cherry" aria-selected="true"><i class="ic i-monitor"></i>Cherry Studio</button>
+            <button type="button" role="tab" id="tab-chatbox" aria-controls="chatbox" aria-selected="false"><i class="ic i-message-square"></i>Chatbox</button>
+          </div>
+          <div class="client-panel" id="cherry" data-entry="Cherry Studio 设置" data-keywords="自定义服务商 端点 启用 获取模型列表 添加">
+            <h3>Cherry Studio 设置</h3>
+            <ol class="instructions">
+              <li><strong>添加服务商。</strong>从<a href="https://cherryai.com.cn/docs/zh-cn/cherry-studio/installation/" target="_blank" rel="noopener noreferrer">官方安装页</a>安装桌面版。打开“设置 → 模型服务 → 添加服务商”，名称填 <b>YunHop</b>，端点选 <b>OpenAI</b>（聊天），不是 OpenAI Responses。</li>
+              <li><strong>填写地址和密钥。</strong>根据下面的字段对照表填入，再点“添加”或“保存”。如果软件预览的路径里已经有两个 <code>/v1</code>，把地址改为不带 <code>/v1</code> 的站点根地址。</li>
+              <li><strong>添加模型并启用。</strong>在 YunHop 服务商页点“获取模型列表”，点一个聊天模型旁的“＋”，再打开服务商的启用开关。</li>
+            </ol>
+            <a class="source-link" href="https://cherryai.com.cn/docs/zh-cn/pre-basic/providers/zi-ding-yi-fu-wu-shang/" target="_blank" rel="noopener noreferrer"><i class="ic i-book-open"></i>对照 Cherry Studio 官方界面图<i class="ic i-arrow-up-right"></i></a>
+          </div>
+          <div class="client-panel" id="chatbox" data-entry="Chatbox 设置" data-keywords="自定义提供方 api host api path custom openai compatible">
+            <h3>Chatbox 设置</h3>
+            <ol class="instructions">
+              <li><strong>添加自己的提供方。</strong>从<a href="https://chatboxai.app/zh" target="_blank" rel="noopener noreferrer">Chatbox 官网</a>安装并打开客户端，进入“设置 → 模型提供方 → 添加”。选择自定义提供方，类型选 OpenAI API 兼容，名称填 <b>YunHop</b>。</li>
+              <li><strong>区分地址与路径。</strong>把 <code>https://yunhop.cc/v1</code> 填入 API Host（或 Base URL）。若有单独的 API Path 栏，填 <code>/chat/completions</code>。若版本已把 Path 固定为 <code>/v1/chat/completions</code>，则 Host 只填 <code>https://yunhop.cc</code>。两栏拼起来应恰好得到下表的完整地址。</li>
+              <li><strong>保存并选模型。</strong>在 API Key 栏粘贴自己的密钥，在模型列表中按下表填写模型 ID。保存后回到对话，选择刚添加的 YunHop 模型，不要选回 Chatbox 自带服务。</li>
+            </ol>
+            <a class="source-link" href="https://chatboxai.app/zh/guide/byok" target="_blank" rel="noopener noreferrer"><i class="ic i-book-open"></i>查看 Chatbox 自带密钥说明<i class="ic i-arrow-up-right"></i></a>
+          </div>
+          <dl class="field-sheet">
+            <div><dt>Base URL <small>基础地址</small></dt><dd><code id="field-base">https://yunhop.cc/v1</code><button class="copy js-control" type="button" data-copy="field-base" aria-label="复制 OpenAI 基础地址" title="复制基础地址"><i class="ic i-copy"></i></button></dd></div>
+            <div><dt>API Key <small>密钥</small></dt><dd>你在第一步创建的完整密钥</dd></div>
+            <div><dt>Model <small>模型 ID</small></dt><dd><span>手动添加时，填这把密钥可用的完整模型 ID，可在<a href="https://yunhop.cc/model-plaza" target="_blank" rel="noopener noreferrer">模型广场</a>查到。</span></dd></div>
+            <div><dt>完整请求地址 <small>仅用于核对</small></dt><dd><code>https://yunhop.cc/v1/chat/completions</code></dd></div>
+          </dl>
+          <p class="small-note">以上是标准 OpenAI 聊天配置。如果你的密钥页为当前分组提供了专用地址或协议，请用该页面的配置，不要自行删改其中的前缀。</p>
+        </div>
+      </section>
+
+      <section class="chapter" id="verify" data-nav data-entry="03 验证第一条回复" data-keywords="测试 消息 连接成功 用量 使用记录 账单">
+        <div class="chapter-number" aria-hidden="true">03</div>
+        <div class="chapter-body">
+          <h2>发一句话，确认真的连通了</h2>
+          <p class="lead">新建一个对话，在模型选择器里确认当前是 <b>YunHop</b> 和你添加的模型。第一次只发下面这一句，不附文件，也不开联网或工具。</p>
+          <div class="sample-message"><i class="ic i-message-square"></i><span id="test-message">请只回复两个字：收到。</span><button class="copy js-control" type="button" data-copy="test-message" aria-label="复制测试消息" title="复制测试消息"><i class="ic i-copy"></i></button></div>
+          <aside class="callout success"><i class="ic i-circle-check"></i><p><strong>怎样算成功？</strong>聊天窗口收到了模型的文字回复，并且 YunHop 的<a href="https://yunhop.cc/usage" target="_blank" rel="noopener noreferrer">使用记录</a>里能对应上刚才的时间和模型。只看到模型列表，不等于发消息成功。测试消息也可能产生少量费用。</p></aside>
+          <a class="inline-link section-link" href="#faq">没有收到回复？按报错来排查<i class="ic i-arrow-right"></i></a>
+        </div>
+      </section>
+
+      <div class="chapter-divider"><span class="rule"></span><span>按需接入</span><span class="chapter-en">CONNECTION GUIDES</span></div>
+      <section id="cc-switch" class="reference" data-nav data-entry="04 CC Switch 一键配置" data-keywords="ccswitch ccs 导入 供应商 启用 切换 一键配置">
+        <div class="section-top"><h2><span class="ref-num">04</span>CC Switch 一键配置</h2><span class="index-tag">PROVIDER SETUP</span></div>
+        <p>已经装了 Codex 或 Claude Code，却不知道地址和密钥该填在哪儿？CC Switch 可以替你管理这些设置。<strong>在 YunHop 发起导入，在 CC Switch 启用，最后回到原来的软件聊天。</strong></p>
+        <ol class="instructions">
+          <li><strong>先装好两个软件。</strong>除了你要用的编程工具，还要从<a href="https://github.com/farion1231/cc-switch/releases" target="_blank" rel="noopener noreferrer">CC Switch 官方发布页</a>下载对应系统的安装包，并打开一次。原来已有能用的配置，先留一份本机备份；不要删除原供应商。</li>
+          <li><strong>从自己的密钥行导入。</strong>登录 <a href="https://yunhop.cc/keys" target="_blank" rel="noopener noreferrer">YunHop → API 密钥</a>，找到要使用的那一行，点带上传图标的“导入到 CC Switch”（有些界面简写为 CCS）。浏览器询问是否打开应用时，确认是刚才从 YunHop 发起的操作，再允许打开。</li>
+          <li><strong>确认目标，而不只是点保存。</strong>本站会按密钥所属平台选择目标：例如 OpenAI 平台对应 Codex，Anthropic 平台对应 Claude Code，Gemini 平台对应 Gemini CLI；若出现选择框，再选你实际安装的客户端。核对名称、地址和模型后保存，并在该客户端的供应商列表启用 YunHop。若目标不对，取消这次导入。</li>
+          <li><strong>重开目标客户端。</strong>退出旧会话，在空的测试目录新建会话，发送<a href="#agent-check">软件设置一节的测试消息</a>。能看到回复，且<a href="https://yunhop.cc/usage" target="_blank" rel="noopener noreferrer">使用记录</a>里有对应调用，才说明这次走的是 YunHop。导入本身不会增加额度或模型权限。</li>
+        </ol>
+        <figure class="setup-shot">
+          <a href="assets/cc-switch.webp" target="_blank" rel="noopener" aria-label="放大 CC Switch 官方主界面局部"><img src="assets/cc-switch.webp" width="1500" height="453" loading="lazy" alt="CC Switch 官方示例：左侧选客户端，右上角添加供应商；供应商行中的“使用中”表示已启用。"></a>
+          <figcaption><b>FIG. 02</b> <a href="https://github.com/farion1231/cc-switch/blob/main/README_ZH.md" target="_blank" rel="noopener noreferrer">CC Switch 官方界面</a>（局部）。看左侧客户端和“使用中”标记即可，不用照抄图里的供应商。</figcaption>
+        </figure>
+        <details id="cc-manual" data-entry="CC Switch 手动配置：四种客户端" data-keywords="手动添加 根地址 gemini cli opencode responses messages base url">
+          <summary><i class="ic i-braces"></i>没有导入入口？手动添加供应商<i class="ic i-chevron-down"></i></summary>
+          <div class="detail-body">
+            <p>在 CC Switch 左侧先选客户端，再点“＋ / 添加供应商 → 自定义”。名称填 <b>YunHop</b>，Key 只填自己的密钥。优先采用密钥行“使用密钥”里给出的配置，特别是带有专用前缀的地址。没有专用说明时，可按下表核对常见写法。</p>
+            <dl class="field-sheet protocol-sheet">
+              <div><dt>Codex CLI</dt><dd>OpenAI Responses：基础地址 <code>https://yunhop.cc/v1</code>，不是完整的 <code>/responses</code>。<a href="#app-codex">查看 Codex 步骤</a>。</dd></div>
+              <div><dt>Claude Code</dt><dd>Anthropic Messages：标准网关根地址 <code>https://yunhop.cc</code>，客户端会补消息路径。<a href="#app-claude-code">查看 Claude Code 步骤</a>。</dd></div>
+              <div><dt>Gemini CLI</dt><dd>使用支持 Gemini 原生协议的密钥，标准根地址为 <code>https://yunhop.cc</code>。保留导入配置中的专用前缀，不填 OpenAI 聊天地址。</dd></div>
+              <div><dt>OpenCode</dt><dd>如果选的是 OpenAI-compatible 提供方，填 <code>https://yunhop.cc/v1</code>。在 CC Switch 中点“添加”后，在 OpenCode 的模型选择器里选 YunHop 的模型。</dd></div>
+            </dl>
+            <p>同一个模型名称不代表协议相同；密钥页给出的导入配置与通用示例不同时，保留本站为该密钥生成的值。</p>
+          </div>
+        </details>
+        <details id="cc-help" data-entry="CC Switch 导入没反应或仍走旧供应商" data-keywords="没有弹窗 无法唤起 仍用原地址 恢复 回滚">
+          <summary><i class="ic i-circle-help"></i>没有弹窗，或者仍在用旧供应商？<i class="ic i-chevron-down"></i></summary>
+          <div class="detail-body"><ul>
+            <li><b>网页没有唤起应用：</b>在装有 CC Switch 的同一台电脑上，用系统浏览器打开 YunHop 密钥页再试。仍打不开就用上面的手动方法，不要把可能带有密钥的导入链接发给别人。</li>
+            <li><b>已导入但用量没变化：</b>检查当前客户端标签下是不是 YunHop 正在使用，完全退出旧进程后再开新会话。只看连通性指示灯不足以确认。</li>
+            <li><b>要恢复原配置：</b>在同一个客户端页切回之前保留的供应商，再重开客户端。遇到 401 或 404，按<a href="#faq">错误码排查</a>，不要靠重复导入解决。</li>
+          </ul></div>
+        </details>
+      </section>
+
+      <section id="ai-guide" class="reference" data-nav data-entry="05 AI 读取对接" data-keywords="ai读取对接 AI 帮我配置 提示词 prompt 智能体 文档 附件 下载 llms openapi json">
+        <div class="section-top"><h2><span class="ref-num">05</span>AI 读取对接</h2><span class="index-tag">AI HANDOFF</span></div>
+        <p>不认识软件里的某个字段，可以让 AI 对照这份手册告诉你怎么填。把下面提示词中的方括号换成自己的情况；如果 AI 不能读网页，就把<strong>接入说明</strong>和<strong>客户端配置清单</strong>作为附件一起发。你只需要告诉它软件和用途，不需要告诉它密钥。</p>
+        <div class="handoff-layout">
+          <div class="prompt-sheet">
+            <div class="prompt-head"><strong><i class="ic i-message-square"></i>发给 AI 的提示词</strong><button class="copy prompt-copy js-control" type="button" data-copy="ai-prompt" title="复制提示词" aria-label="复制给 AI 的提示词"><i class="ic i-copy"></i>复制</button></div>
+            <div class="prompt-text" id="ai-prompt">我想在［操作系统］上把［软件名和版本］接入 YunHop，用来［例如：文字聊天、编程辅助或读图］。
+<span id="ai-materials">请先读我附上的 ai-reference.md 和 software-recipes.json。如果没收到附件，先提醒我上传。</span>
+请根据这个软件列出“入口 → 协议 → 地址 → 模型 ID”该怎么填，再给我一句测试消息和判断成功的方法。不知道版本或模型是否支持时，先问我，不要猜。
+密钥由我在软件的凭据框里填写。不要索要密钥、密码、登录链接或完整配置；不要替我改文件、调用接口或创建付费任务。</div>
+          </div>
+          <div class="ai-files">
+            <h3>给 AI 的资料</h3>
+            <a class="resource-file" href="ai-reference.md" id="ai-reference-file" download target="_blank" rel="noopener"><i class="ic i-book-open"></i><span><b>接入说明</b><small>Markdown · 地址、验证与排错</small></span><i class="ic i-download"></i></a>
+            <a class="resource-file" href="software-recipes.json" id="ai-recipes-file" download target="_blank" rel="noopener"><i class="ic i-braces"></i><span><b>客户端配置清单</b><small>JSON · 按软件对应字段</small></span><i class="ic i-download"></i></a>
+            <a class="resource-file" href="openapi.json" download target="_blank" rel="noopener"><i class="ic i-route"></i><span><b>接口定义（可选）</b><small>OpenAPI · 模型列表与文字聊天</small></span><i class="ic i-download"></i></a>
+            <a class="source-link" href="llms.txt" target="_blank" rel="noopener"><i class="ic i-link-2"></i>纯文本资料索引<i class="ic i-arrow-up-right"></i></a>
+            <p class="local-files-note" id="local-files-note" hidden>本机版：这两份附件就在 index.html 旁边，直接拖进 AI 对话即可。</p>
+          </div>
+        </div>
+        <aside class="callout"><i class="ic i-shield-check"></i><p><strong>拿到答复后，只核对三件事：</strong>它说的是你这个版本的界面吗？协议和地址与密钥页相符吗？它有没有让你把 Key 贴进对话？前两项不确定就先查证；遇到最后一种情况，不要发送。</p></aside>
+      </section>
+
+      <section id="software-guides" class="reference software" data-nav data-entry="06 常用 AI 软件设置教程" data-keywords="按软件选择 第三方客户端 安装 编程助手 配置目录">
+        <div class="section-top" id="coding-tools"><h2><span class="ref-num">06</span>常用 AI 软件设置教程</h2><span class="index-tag">CLIENT DIRECTORY</span></div>
+        <p>只看你正在用的那一款。下列地址是标准示例；如果 YunHop 的“使用密钥”给了你专用地址，请用它。日常聊天软件另见 <a href="#cherry">Cherry Studio</a> 和 <a href="#chatbox">Chatbox</a>。</p>
+        <p class="small-note" id="agent-check">第一次测试时，先开空目录或空会话，关闭自动执行。手动发下面这句话，再核对 YunHop 的<a href="https://yunhop.cc/usage" target="_blank" rel="noopener noreferrer">使用记录</a>；这次文字调用可能计费。</p>
+        <div class="sample-message agent-sample"><i class="ic i-message-square"></i><span id="agent-test">请只回答“已连接”，不用读取文件或执行任何操作。</span><button class="copy js-control" type="button" data-copy="agent-test" aria-label="复制编程助手测试消息" title="复制测试消息"><i class="ic i-copy"></i></button></div>
+
+        <details id="app-codex" data-entry="Codex CLI：配置 Responses" data-keywords="codex cli openai config.toml wire_api env_key 终端">
+          <summary><strong>Codex CLI</strong><small>终端 · Responses</small><i class="ic i-chevron-down"></i></summary>
+          <div class="detail-body">
+            <ol class="instructions">
+              <li>按<a href="https://developers.openai.com/codex/cli" target="_blank" rel="noopener noreferrer">官方 CLI 安装说明</a>安装，在终端输入 <code>codex --version</code> 确认能启动。这里配置的是本机 CLI，不是 ChatGPT 网页版。</li>
+              <li>在<a href="https://yunhop.cc/keys" target="_blank" rel="noopener noreferrer">密钥页</a>找到支持 Responses 的密钥，选“使用密钥 → Codex CLI”，按当前系统的说明配置；已用 <a href="#cc-switch">CC Switch</a> 导入并启用的，不要再覆盖配置文件。</li>
+              <li>核对配置中的 <code>base_url</code> 和 <code>model</code>：标准手动地址为 <code>https://yunhop.cc/v1</code>，模型填完整 ID，<code>wire_api</code> 为 <code>responses</code>。如果使用 <code>env_key</code>，该字段填环境变量的名称，真实 Key 留在本机。</li>
+              <li>新开能读取该凭据的终端，在空目录启动 <code>codex</code> 并测试。聊天软件能用、Codex 却报 404 时，先查分组是否支持 Responses，不要把地址改成聊天接口。</li>
+            </ol>
+            <a class="source-link" href="https://developers.openai.com/codex/config-reference" target="_blank" rel="noopener noreferrer">Codex 官方配置字段<i class="ic i-arrow-up-right"></i></a>
+          </div>
+        </details>
+        <details id="app-claude-code" data-entry="Claude Code：配置 Anthropic Messages" data-keywords="claude code anthropic base url auth token messages status">
+          <summary><strong>Claude Code</strong><small>终端 · Messages</small><i class="ic i-chevron-down"></i></summary>
+          <div class="detail-body">
+            <ol class="instructions">
+              <li>安装<a href="https://code.claude.com/docs/en/overview" target="_blank" rel="noopener noreferrer">Claude Code</a>，用 <code>claude --version</code> 检查。然后从本站密钥行打开“使用密钥”，选择 Claude Code；也可以在 CC Switch 的 Claude Code 标签下导入。</li>
+              <li>标准的 <code>ANTHROPIC_BASE_URL</code> 是 <code>https://yunhop.cc</code>。不要追加 <code>/v1/messages</code>。按该密钥示例的鉴权变量填写自己的 API Key；不要同时留两套互相冲突的凭据。</li>
+              <li>启用后重开终端，启动 <code>claude</code>，用 <code>/status</code> 检查会话信息，确认所选模型后再发测试消息。如果仍走旧账号，先检查旧进程和环境变量，而不是删除原账号配置。</li>
+            </ol>
+            <a class="source-link" href="https://code.claude.com/docs/en/llm-gateway" target="_blank" rel="noopener noreferrer">Claude Code 网关说明<i class="ic i-arrow-up-right"></i></a>
+          </div>
+        </details>
+        <details id="app-hermes" data-entry="Hermes Agent：添加自定义端点" data-keywords="hermes model custom endpoint chat completions 命令行 向导">
+          <summary><strong>Hermes Agent</strong><small>终端 · 自定义端点</small><i class="ic i-chevron-down"></i></summary>
+          <div class="detail-body">
+            <ol class="instructions">
+              <li>按<a href="https://hermes-agent.nousresearch.com/docs/getting-started/quickstart" target="_blank" rel="noopener noreferrer">官方快速开始</a>安装。退出正在运行的 Hermes 对话，在系统终端输入 <code>hermes model</code>，选择 <b>Custom endpoint</b>。</li>
+              <li>用普通聊天分组时，选择 <b>Chat Completions</b>，基础地址填 <code>https://yunhop.cc/v1</code>。在向导的凭据输入处粘贴 Key，模型填该密钥可用的完整 ID，然后保存。</li>
+              <li>重新启动 Hermes，新会话选刚保存的端点再测试。聊天里的 <code>/model</code> 是切换已有模型，不是新建服务商的向导。</li>
+            </ol>
+            <a class="source-link" href="https://hermes-agent.nousresearch.com/docs/integrations/providers" target="_blank" rel="noopener noreferrer">Hermes 提供方配置<i class="ic i-arrow-up-right"></i></a>
+          </div>
+        </details>
+        <details id="app-cursor" data-entry="Cursor：自定义 OpenAI 地址" data-keywords="cursor models api keys override openai base url 编辑器 tab 补全">
+          <summary><strong>Cursor</strong><small>编辑器 · 自带密钥</small><i class="ic i-chevron-down"></i></summary>
+          <div class="detail-body">
+            <ol class="instructions">
+              <li>打开 Cursor 自己的 <b>Settings → Models → API Keys</b>，先确认当前版本和组织策略允许使用 <b>Override OpenAI Base URL</b> 或等效设置。只有 Key 栏、没有改地址的入口时，就停在这里，不要把本站密钥填到默认官方服务。</li>
+              <li>启用地址覆盖，填 <code>https://yunhop.cc/v1</code>。再在对应密钥栏填写 YunHop Key，添加或启用完整模型 ID。建议单独建一把有用量限制的密钥，避免混用个人和团队凭据。</li>
+              <li>在普通聊天中手动选刚才的模型并发一句话。自带 Key 的聊天和 Tab 补全不是同一路服务；需要用回内置模型时，先关闭地址覆盖。</li>
+            </ol>
+            <a class="source-link" href="https://cursor.com/help/models-and-usage/api-keys" target="_blank" rel="noopener noreferrer">官方自带密钥说明<i class="ic i-arrow-up-right"></i></a> ·
+            <a class="source-link" href="https://forum.cursor.com/t/how-to-adjust-settings-for-custom-added-models/173253/21" target="_blank" rel="noopener noreferrer">官方社区的地址设置示例<i class="ic i-arrow-up-right"></i></a>
+          </div>
+        </details>
+        <details id="app-workbuddy" data-entry="WorkBuddy：自动补全与完整 URL" data-keywords="workbuddy 腾讯 办公助手 custom 自定义协议 完整地址">
+          <summary><strong>WorkBuddy</strong><small>桌面助手 · Chat</small><i class="ic i-chevron-down"></i></summary>
+          <div class="detail-body">
+            <ol class="instructions">
+              <li>在 <a href="https://www.workbuddy.cn/" target="_blank" rel="noopener noreferrer">WorkBuddy 桌面端</a>打开“设置 → 模型 → 添加模型”，供应商选“自定义 / Custom”，不是某个厂商的订阅套餐。</li>
+              <li><b>默认保持“自定义协议”关闭：</b>地址填 <code>https://yunhop.cc/v1</code>，软件补上聊天路径。<b>只有开启了这个开关时</b>，才改填完整地址 <code>https://yunhop.cc/v1/chat/completions</code>。两种填法选一种。</li>
+              <li>填入自己的 Key 和完整模型 ID 后保存，新建会话选该模型。若报 404，先检查开关和地址是否配套；模型未确认支持的图片、工具等能力先不要开。</li>
+            </ol>
+            <a class="source-link" href="https://www.codebuddy.cn/docs/workbuddy/From-Beginner-to-Expert-Guide/Function-Description/Model" target="_blank" rel="noopener noreferrer">WorkBuddy 官方模型配置图解<i class="ic i-arrow-up-right"></i></a>
+          </div>
+        </details>
+        <details id="app-deepseek-harness" data-entry="DeepSeek Harness：自定义模型 API" data-keywords="deepseek harness dsh web 自定义模型 api provider id 本机网页">
+          <summary><strong>DeepSeek Harness</strong><small>本机网页 · 自定义 API</small><i class="ic i-chevron-down"></i></summary>
+          <div class="detail-body">
+            <ol class="instructions">
+              <li>按<a href="https://github.com/deepseek-ai/deepseek-harness/blob/master/README.zh.md" target="_blank" rel="noopener noreferrer">官方启动说明</a>准备 Node.js，在本机终端运行 <code>npx @deepseek-ai/dsh web</code>。首次可能下载软件包。打开终端显示的本机网址，使用期间保留该终端。</li>
+              <li>进入“设置 → 模型 → 添加模型提供商”，切到<b>自定义模型 API</b>，不是内置的 DeepSeek 卡片。Provider ID 可写 <code>yunhop</code>，显示名称写 <b>YunHop</b>，这两栏都不是模型 ID。</li>
+              <li>选择 <b>OpenAI Chat Completions</b>，基础地址填 <code>https://yunhop.cc/v1</code>，在凭据栏填 Key。添加至少一个实际可用的模型 ID，创建提供商，再在新会话里选择它。要改用 Responses，另建相应协议的提供商。</li>
+            </ol>
+            <figure class="setup-shot form-shot"><a href="assets/deepseek-harness.webp" target="_blank" rel="noopener" aria-label="放大 DeepSeek Harness 官方字段示例"><img src="assets/deepseek-harness.webp" width="1128" height="1048" loading="lazy" alt="DeepSeek Harness 自定义表单：上方填写提供方标识、协议和地址，下方另有 API 密钥和添加模型入口。"></a><figcaption><b>FIG. 03</b> <a href="https://github.com/deepseek-ai/deepseek-harness/blob/master/docs/user/guide/providers.zh.md" target="_blank" rel="noopener noreferrer">DeepSeek 官方表单</a>。图中是占位示例，按上方说明填 YunHop 的值。</figcaption></figure>
+          </div>
+        </details>
+        <details id="app-zcode" data-entry="ZCode：自定义供应商与模型格式" data-keywords="zcode 智谱 zai 模型设置 自定义供应商 messages responses">
+          <summary><strong>ZCode</strong><small>桌面编程 · 可选协议</small><i class="ic i-chevron-down"></i></summary>
+          <div class="detail-body">
+            <ol class="instructions">
+              <li>打开 <a href="https://zcode.z.ai/" target="_blank" rel="noopener noreferrer">ZCode</a> 的模型选择器，进入“模型设置 → 添加供应商 → 创建自定义供应商”，命名为 <b>YunHop</b>。</li>
+              <li>选 API 格式再填地址。普通聊天选 <b>Chat Completions</b>，标准 Base URL 是 <code>https://yunhop.cc/v1</code>。若改选 Responses 或 Anthropic Messages，先确认该密钥支持。以 Messages 为例，最终请求应到 <code>/v1/messages</code>：软件只补 <code>/messages</code> 时保留 <code>/v1</code>，已补 <code>/v1/messages</code> 时只填根地址。</li>
+              <li>填 Key，点“添加模型”，粘贴完整 ID 并启用。回到对话选择这个供应商下的模型；“测试模型”也会发送真实请求，不必和聊天测试反复做。</li>
+            </ol>
+            <a class="source-link" href="https://zcode.z.ai/cn/docs/configuration" target="_blank" rel="noopener noreferrer">ZCode 官方连接模型说明<i class="ic i-arrow-up-right"></i></a>
+          </div>
+        </details>
+      </section>
+
+      <div class="chapter-divider"><span class="rule"></span><span>进阶与帮助</span><span class="chapter-en">REFERENCE</span></div>
+      <section id="api" class="reference" data-nav data-entry="接口速查" data-keywords="开发者 curl api models chat completions responses messages 协议 请求路径">
+        <div class="section-top"><h2>接口速查</h2><span class="index-tag">API REFERENCE</span></div>
+        <p>已经能聊天了？下面是写代码或接入编程工具时才需要的内容。路径按协议区分，不代表每个分组都开放了所有接口。</p>
+        <div class="api-list">
+          <div><span class="method get">GET</span><code>/v1/models</code><span>查询当前密钥可见的模型</span></div>
+          <div><span class="method">POST</span><code>/v1/chat/completions</code><span>OpenAI 兼容文字聊天</span></div>
+          <div><span class="method">POST</span><code>/v1/responses</code><span>使用 Responses 协议的工具</span></div>
+          <div><span class="method">POST</span><code>/v1/messages</code><span>使用 Anthropic Messages 协议的工具</span></div>
+        </div>
+        <details id="terminal-example" data-entry="终端测试：Bash / Windows PowerShell" data-keywords="curl bash mac linux powershell windows json bearer 开发者 请求示例">
+          <summary><i class="ic i-square-terminal"></i>用终端发送一个最小请求<i class="ic i-chevron-down"></i></summary>
+          <div class="detail-body">
+            <p>只选你的系统对应的一段。在本机终端操作，密钥输入时不显示。把 <code>YOUR_MODEL_ID</code> 换成分组支持聊天的完整模型 ID。运行会发送一次可能计费的文字请求。</p>
+            <div class="code-heading"><span>Bash · macOS / Linux</span><button class="copy js-control" type="button" data-copy="bash-sample" aria-label="复制 Bash 示例" title="复制 Bash 示例"><i class="ic i-copy"></i></button></div>
+            <pre><code id="bash-sample">(
+  read -rsp 'YunHop API Key: ' YUNHOP_API_KEY
+  printf '\n'
+  curl -sS 'https://yunhop.cc/v1/chat/completions' \
+    -H "Authorization: Bearer $YUNHOP_API_KEY" \
+    -H 'Content-Type: application/json' \
+    -d '{"model":"YOUR_MODEL_ID","messages":[{"role":"user","content":"Reply OK."}]}'
+)</code></pre>
+            <div class="code-heading"><span>Windows PowerShell</span><button class="copy js-control" type="button" data-copy="ps-sample" aria-label="复制 PowerShell 示例" title="复制 PowerShell 示例"><i class="ic i-copy"></i></button></div>
+            <pre><code id="ps-sample">&amp; {
+  $secret = Read-Host 'YunHop API Key' -AsSecureString
+  $key = [System.Net.NetworkCredential]::new('', $secret).Password
+  $headers = @{ Authorization = "Bearer $key" }
+  $body = @{
+    model = 'YOUR_MODEL_ID'
+    messages = @(@{ role = 'user'; content = 'Reply OK.' })
+  } | ConvertTo-Json -Depth 4
+  $url = 'https://yunhop.cc/v1/chat/completions'
+  $r = Invoke-RestMethod -Method Post -Uri $url -Headers $headers -ContentType 'application/json' -Body $body
+  $r.choices[0].message.content
+}</code></pre>
+            <p>Bash 会显示整段 JSON，回复在 <code>choices[0].message.content</code> 里；PowerShell 示例会直接显示回复文字。</p>
+          </div>
+        </details>
+      </section>
+
+      <section id="media" class="reference" data-nav data-entry="图片与视频" data-keywords="视觉 看图 识图 绘画 生图 改图 编辑 上传 视频 任务">
+        <div class="section-top"><h2>图片与视频</h2><span class="index-tag">MULTIMODAL</span></div>
+        <p>能聊天，不等于能画图或生成视频。先核对分组是否开放对应能力、怎么收费，再开始尝试。</p>
+        <dl class="media-list">
+          <div><dt><i class="ic i-scan-line"></i>让 AI 看图</dt><dd>在聊天软件里选支持图片理解的模型，上传一张不含隐私的小图，问“图上写了什么？”。回答能对上图片里的具体内容，才算读图成功。</dd></div>
+          <div><dt><i class="ic i-image"></i>生成或修改图片</dt><dd>打开控制台提供的绘图入口（若有“生图视频无限画布”，可从那里进入）。生图用文字描述，例如“一张薄荷绿色的极简日历”；改图还要上传原图。先选一张，确认价格后再提交。</dd></div>
+          <div><dt><i class="ic i-clapperboard"></i>生成一段视频</dt><dd>选支持视频的模型，核对时长、尺寸和预计费用，只提交一次。记下任务编号或保留任务记录，然后查看进度并下载结果。页面超时先查原任务，不要连续新建。</dd></div>
+        </dl>
+      </section>
+
+      <section id="faq" class="reference" data-nav data-entry="常见问题" data-keywords="报错 排错 错误码 帮助">
+        <div class="section-top"><h2>遇到问题，先看报错</h2><span class="index-tag">TROUBLESHOOTING</span></div>
+        <details id="err-401" data-entry="401：密钥无效" data-keywords="unauthorized invalid key 鉴权 token 未授权"><summary><b class="error-code">401</b>提示“密钥无效”怎么办？<i class="ic i-chevron-down"></i></summary><div class="detail-body"><p>从 YunHop 的密钥页重新复制一次完整 Key，确认它没有到期或停用，前后没有空格。聊天软件的密钥栏只填 Key 本身，不加 <code>Bearer</code>，也不要用登录密码或网页链接里的令牌。</p></div></details>
+        <details id="err-403" data-entry="403 或 model not found：模型不可用" data-keywords="forbidden 权限 模型不存在 无访问权限"><summary><b class="error-code">403</b>模型明明在广场里，为什么不能用？<i class="ic i-chevron-down"></i></summary><div class="detail-body"><p>广场能看到不等于这把密钥能用。回到密钥页核对所属分组、有效状态与额度限制，重新复制该分组下的完整模型 ID。若出现 <code>model not found</code>，还要检查客户端选择的协议。</p></div></details>
+        <details id="err-404" data-entry="404：检查地址与路径" data-keywords="not found v1/v1 网址 host endpoint"><summary><b class="error-code">404</b>地址看着没错，却提示找不到接口？<i class="ic i-chevron-down"></i></summary><div class="detail-body"><p>先看软件最终请求的<strong>完整地址</strong>。普通文字聊天应以 <code>/v1/chat/completions</code> 结尾。遇到 <code>/v1/v1</code> 就去掉重复部分；如果是编程工具或分组专用地址，则回到密钥页对照它自己的配置。</p></div></details>
+        <details id="err-429" data-entry="429 或额度不足：限流与余额" data-keywords="超限 rate limit insufficient quota balance 402 余额 并发 配额"><summary><b class="error-code">429</b>该等一会儿，还是该检查额度？<i class="ic i-chevron-down"></i></summary><div class="detail-body"><p>看报错正文，不要只看数字。若写“请求过快 / 并发过高”，先停下，等一会儿再发一次；若写“余额 / 配额不足”，检查余额、分组套餐与密钥限额。后者反复重试不会恢复。</p></div></details>
+        <details id="err-more" data-entry="400、超时或服务暂不可用" data-keywords="400 502 503 504 timeout 不支持 参数 服务器 5xx"><summary><i class="ic i-activity"></i>参数不支持、转圈或超时怎么办？<i class="ic i-chevron-down"></i></summary><div class="detail-body"><p>出现 <code>400</code> 时，先去掉附件、工具和自定义参数，只测纯文字。遇到超时或 <code>5xx</code>，先查使用记录或原任务状态，不要连续点发送。求助时提供软件版本、发生时间、模型 ID、错误码和请求编号，截图遮住密钥和个人信息。</p></div></details>
+        <details id="leak" data-entry="密钥泄露后如何处理" data-keywords="截图 泄露 安全 撤销 轮换 密码"><summary><i class="ic i-shield-check"></i>不小心把密钥发出去了怎么办？<i class="ic i-chevron-down"></i></summary><div class="detail-body"><p>马上在 YunHop 停用或删除旧密钥，再创建一把新的，替换软件里的旧值。检查近期使用记录，留意陌生调用。只撤回聊天消息不能让旧密钥失效。</p></div></details>
+      </section>
+      <footer class="page-foot"><div><strong>YunHop</strong><span>接入手册</span></div><a class="inline-link" href="#guide">回到开头<i class="ic i-arrow-up"></i></a></footer>
+    </main>
+  </div>
+
+  <dialog id="menu-dialog" class="menu-dialog" aria-label="教程目录">
+    <div class="dialog-head"><strong>教程目录</strong><button type="button" class="icon-button" data-close aria-label="关闭目录" title="关闭目录"><i class="ic i-x"></i></button></div>
+    <div class="mobile-nav"></div>
+  </dialog>
+  <dialog id="search-dialog" class="search-dialog" aria-labelledby="search-title">
+    <div class="dialog-head"><strong id="search-title">搜索教程</strong><button type="button" class="icon-button" data-close aria-label="关闭搜索" title="关闭搜索"><i class="ic i-x"></i></button></div>
+    <label class="search-field"><i class="ic i-search"></i><input type="search" id="query" placeholder="输入关键词，例如：密钥、Chatbox、401" aria-label="教程关键词" autocomplete="off" spellcheck="false" maxlength="120"></label>
+    <p id="search-status" class="search-status" aria-live="polite"></p><ul id="search-results" class="search-results"></ul>
+  </dialog>
+  <div id="notice" class="notice" role="status"></div>
+</body>
+</html>

@@ -216,6 +216,23 @@ function createApp({ config, database, auth, inspector, metrics, profiles, laten
     res.set('cache-control', 'no-store').json(session);
   }));
 
+  // Public documents never exchange administrator credentials or fall back to the admin shell.
+  app.use('/documents', (req, res, next) => {
+    res.set('Cache-Control', 'no-store');
+    if (req.query.token !== undefined || req.query.access_token !== undefined) {
+      return res.redirect(303, `/documents${req.path}`);
+    }
+    next();
+  }, express.static(path.join(__dirname, '..', 'public', 'documents'), {
+    index: 'index.html',
+    dotfiles: 'deny',
+    etag: true,
+    maxAge: 0,
+    setHeaders(res, filePath) {
+      res.setHeader('Cache-Control', path.basename(filePath) === 'index.html' ? 'no-store' : 'no-cache');
+    }
+  }), (_req, res) => res.status(404).type('text').send('文档不存在'));
+
   app.use(asyncRoute(async (req, res, next) => {
     if (req.method !== 'GET' || req.path.startsWith('/api/') || req.path === '/healthz' || req.path === '/readyz') {
       return next();

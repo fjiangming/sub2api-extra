@@ -1,5 +1,21 @@
 # 个性化功能维护台账
 
+## 2026-12-04：集成 YunHop 新手手册与公开文档目录
+
+用户要求将桌面 `yunhop-guide.zip` 集成到运营中心，建立专用文档目录并提交 GitHub，由用户后续更新服务器。本轮仅修改本地运营中心及本台账，不连接生产、不部署，不修改主站、计费、余额、数据卷或现有内部文档。
+
+- `operations-center/public/documents/yunhop-guide/`（新增）：导入完整静态手册、搜索 / 复制脚本、样式、图片、许可证和四份 AI 参考资料；导入时不执行包内脚本，不发模型请求。保留原相对路径，将顶部面包屑指向上级文档中心；截图复核后给控制台链接加不换行 / 不收缩约束，390px 及以下省略“进入”两字，避免 320px 手机页头按钮换行。
+- `operations-center/public/documents/index.html`、`documents.css`、`documents.js`、`README.md`（新增）：建立公开文档目录和手册入口，各文档使用独立稳定子目录；说明与工程内部 `operations-center/docs/` 的区别及禁止发布真实凭据 / 内部审计。图标复用现有 Lucide，无新依赖。
+- `operations-center/src/app.js`：新增独立 `/documents/` 静态路由，支持目录首页及无尾斜杠跳转，未知文件返回 404 而非管理员首页。挂载于管理员 SSO 之前，误带 `token` / `access_token` 时只清除查询参数，不验证 / 创建管理员会话；继承原严格 CSP 与安全头，HTML 不缓存、资源每次重新校验，不改变管理员 API 的鉴权 / CSRF。
+- `operations-center/public/index.html`、`operations-center/README.md`：右上角增加无会话参数、独立标签页的文档链接，说明公共入口和后续更新方式；不改现有业务导航与主站首页。
+- `operations-center/.dockerignore`：仅为 `public/documents/` 添加例外，防止 Markdown AI 附件被原有 `*.md` 排除；沿用既有 Dockerfile 的 `COPY public`，无新增环境变量或迁移。
+- `operations-center/tests/public-documents.test.js`（新增）：覆盖公开目录 / 手册首页、尾斜杠、全部资源字节和缓存 / CSP、Markdown / JSON 附件、缺失 / 隐藏 / 内部文件 404、只读与管理员 API 隔离，以及凭据参数清理不执行 SSO。
+- `operations-center/scripts/documents-preview.cjs`、`documents-browser-check.cjs`（新增）、`package.json`：增加不读 `.env`、不连接生产、不启动后台任务的 loopback 隔离预览，以及桌面 / 手机 / 窄屏 / 深色偏好的目录、教程、搜索、复制、键盘 Tab、移动目录、插图和本地链接回归；新 JS / 测试 / 脚本纳入原语法检查，无新依赖。
+
+验证：公开文档 / 服务器 / 导航 / 多域名专项 **21 项通过**；最终源码运营中心串行全量 **1,091 项全部通过，零失败 / 零跳过**（约 1,191 秒），`npm run check`（含前后置检查）和暂存差异空白检查通过。桌面 1440px、390px / 320px 手机及浏览器深色偏好四套真实 Playwright 流程通过，核对搜索、剪贴板、键盘 Tab、移动目录、全部相对链接、图片解码、面包屑返回、严格 CSP 和无页面横向溢出 / 页头控件重叠；已查看桌面、320px 教程 / 软件章节 / 目录截图。仅有 loopback 静态请求，无外部或模型请求；独立本地预览不加载生产配置。原包 17 份文件中 15 份逐字节 SHA-256 一致，仅上述 HTML 面包屑 / 窄屏文字与 CSS 布局作接入调整。
+
+本机 Docker 服务未启动，因此未执行镜像构建，不将静态配置断言等同于已构建镜像。GitHub 提交范围仅本轮 30 份文件，沿用现有 CI / GHCR 流程；镜像构建结果须按完整提交 SHA 单独核对，由用户后续自行更新运营中心。既有 Provider Monitor 测试修改、生产补价台账及八份未跟踪审计文档不纳入本次提交，原样保留；不连接服务器、不部署或修改线上配置。
+
 ## 2026-12-03：避免持续上传使历史计价长期等待
 
 用户要求在保持主站优先的前提下优化历史重算，验证后提交 GitHub。此前生产只读采样显示：北京时间 14:09 创建的任务到 16:40 仍未执行首批，两路 JSONL 上传持续推进；调度以任意活跃上传为由暂停全部计价，形成长期等待。本轮只修改运营中心，不连接生产、不部署，不修改主站、余额、线上价格、上传配额或既有任务。

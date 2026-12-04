@@ -5,3 +5,4 @@ npm-debug.log
 tests
 docs
 *.md
+!public/documents/**

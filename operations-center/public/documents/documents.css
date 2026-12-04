@@ -1,0 +1,46 @@
+:root {
+  color-scheme: light;
+  font-family: "Segoe UI", -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif;
+  color: #202c29;
+  background: #fff;
+  letter-spacing: 0;
+}
+* { box-sizing: border-box; }
+body { margin: 0; font-size: 16px; line-height: 1.6; }
+a { color: #17644c; text-decoration: none; }
+a:focus-visible { outline: 3px solid #197361; outline-offset: 4px; }
+svg { display: block; width: 20px; height: 20px; flex: 0 0 20px; }
+.site-header { border-bottom: 1px solid #dce3df; }
+.header-inner {
+  max-width: 1080px;
+  min-height: 72px;
+  padding: 16px 28px;
+  margin: auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 20px;
+}
+.brand { display: inline-flex; align-items: center; gap: 10px; color: #202c29; }
+.brand img { width: 32px; height: 32px; flex: 0 0 32px; }
+.brand strong { font-size: 22px; }
+.brand span { padding-left: 12px; margin-left: 2px; border-left: 1px solid #dce3df; color: #606c67; font-size: 14px; }
+.console-link { display: inline-flex; align-items: center; gap: 6px; flex-shrink: 0; font-size: 14px; }
+.console-link:hover { text-decoration: underline; }
+main { max-width: 1080px; margin: auto; padding: 40px 28px 64px; }
+h1 { margin: 0 0 32px; font-size: 28px; line-height: 1.3; }
+h2 { margin: 0 0 12px; color: #606c67; font-size: 14px; font-weight: 600; }
+.document-list { list-style: none; margin: 0; padding: 0; border-top: 1px solid #dce3df; }
+.document-list li { border-bottom: 1px solid #dce3df; }
+.document-link { display: flex; align-items: center; gap: 18px; min-height: 108px; padding: 20px 12px; }
+.document-link:hover { background: #f4f7f5; }
+.document-summary { display: grid; gap: 4px; min-width: 0; flex: 1; overflow-wrap: anywhere; }
+.document-summary strong { color: #202c29; font-size: 18px; }
+.document-summary > span { color: #606c67; font-size: 14px; }
+@media (max-width: 520px) {
+  .header-inner { padding: 16px; gap: 12px; }
+  .brand { gap: 8px; }
+  .brand span { display: none; }
+  main { padding: 28px 16px 48px; }
+  .document-link { gap: 12px; padding: 20px 4px; }
+}

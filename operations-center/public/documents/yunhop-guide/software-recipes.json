@@ -1,0 +1,122 @@
+{
+  "title": "YunHop 客户端配置清单",
+  "language": "zh-CN",
+  "updated": "2026-12-04",
+  "gateway": "https://yunhop.cc",
+  "keys_page": "https://yunhop.cc/keys",
+  "usage_page": "https://yunhop.cc/usage",
+  "read_first": "./ai-reference.md",
+  "instructions": [
+    "先确认软件、版本、用途和分组支持的协议；只解释用户要用的那一款。",
+    "以下为标准地址；当前密钥行“使用密钥”生成的专用地址优先，保留前缀。",
+    "凭据由用户在可信客户端私下填写，模型是这把密钥可用的完整 ID。不要索要密钥或含凭据的链接，不要代发请求。",
+    "最终由用户决定是否手动发一条可能计费的短消息。客户端有回复且 YunHop 使用记录可对应，才算通过。"
+  ],
+  "protocols": {
+    "chat": {"name": "OpenAI Chat Completions", "standard_request": "https://yunhop.cc/v1/chat/completions"},
+    "responses": {"name": "OpenAI Responses", "standard_request": "https://yunhop.cc/v1/responses"},
+    "messages": {"name": "Anthropic Messages", "standard_request": "https://yunhop.cc/v1/messages"},
+    "gemini": {"name": "Gemini 原生", "standard_request": "https://yunhop.cc/v1beta/models/{model}:generateContent"}
+  },
+  "clients": [
+    {
+      "name": "Codex CLI",
+      "guide": "./index.html#app-codex",
+      "protocols": ["responses"],
+      "entry": "YunHop → API 密钥 → 对应行的使用密钥 → Codex CLI；或在 CC Switch 导入并启用 Codex 供应商。",
+      "fields": {"base_url": "https://yunhop.cc/v1", "wire_api": "responses", "model": "当前密钥可用的完整 ID", "env_key": "选择环境变量鉴权时，这里填变量名而不是 Key"},
+      "verify": "重开终端，在空目录启动 codex 并使用新配置。已导入就不要再覆盖文件。",
+      "official": "https://developers.openai.com/codex/config-reference"
+    },
+    {
+      "name": "Claude Code",
+      "guide": "./index.html#app-claude-code",
+      "protocols": ["messages"],
+      "entry": "密钥行的使用密钥 → Claude Code；或打开 CC Switch 的 Claude Code 标签。",
+      "fields": {"ANTHROPIC_BASE_URL": "https://yunhop.cc", "credential": "使用该密钥配置说明指定的鉴权变量；不要保留两种冲突凭据"},
+      "verify": "重启终端，启动 claude，使用 /status 核对会话信息后再手动测试。不在根地址后追加 /v1/messages。",
+      "official": "https://code.claude.com/docs/en/llm-gateway"
+    },
+    {
+      "name": "Hermes Agent",
+      "guide": "./index.html#app-hermes",
+      "protocols": ["chat"],
+      "entry": "退出 Hermes 的聊天界面，在系统终端运行 hermes model，选择 Custom endpoint。",
+      "fields": {"API mode": "Chat Completions", "Base URL": "https://yunhop.cc/v1", "API key": "向导里的凭据框", "Model": "完整模型 ID"},
+      "verify": "重新启动 Hermes，选已保存的端点。聊天中的 /model 是切换已有模型，不是创建端点。",
+      "official": "https://hermes-agent.nousresearch.com/docs/integrations/providers"
+    },
+    {
+      "name": "Cursor",
+      "guide": "./index.html#app-cursor",
+      "protocols": ["chat"],
+      "entry": "Cursor Settings → Models → API Keys；先找是否允许 Override OpenAI Base URL。",
+      "fields": {"Override OpenAI Base URL": "https://yunhop.cc/v1", "OpenAI API Key": "仅在确认地址可覆盖后填写 YunHop 专用密钥", "Model": "当前版本可选的兼容模型完整 ID"},
+      "verify": "仅在普通聊天中选自定义模型进行测试。无地址覆盖入口时停止。Tab 补全不能作为此项的验证。",
+      "official": "https://cursor.com/help/models-and-usage/api-keys"
+    },
+    {
+      "name": "WorkBuddy",
+      "guide": "./index.html#app-workbuddy",
+      "protocols": ["chat"],
+      "entry": "设置 → 模型 → 添加模型 → 自定义 / Custom。",
+      "fields": {"自定义协议关闭时的地址": "https://yunhop.cc/v1", "自定义协议开启时的完整地址": "https://yunhop.cc/v1/chat/completions", "模型 ID": "实际可用的完整 ID"},
+      "verify": "开关与地址二选一配套填写。保存后，新会话选择这条模型配置，不要重复追加聊天路径。",
+      "official": "https://www.codebuddy.cn/docs/workbuddy/From-Beginner-to-Expert-Guide/Function-Description/Model"
+    },
+    {
+      "name": "DeepSeek Harness",
+      "guide": "./index.html#app-deepseek-harness",
+      "protocols": ["chat", "responses"],
+      "entry": "在系统终端运行 npx @deepseek-ai/dsh web，打开它给出的本机网址。设置 → 模型 → 添加模型提供商 → 自定义模型 API。",
+      "fields": {"Provider ID": "yunhop", "显示名称": "YunHop", "协议": "普通聊天选 OpenAI Chat Completions", "Base URL": "https://yunhop.cc/v1", "模型": "至少添加一个有权限的完整模型 ID"},
+      "verify": "创建后在会话选择新增的提供商和模型。换协议时另建提供商；Provider ID 不是模型名。",
+      "official": "https://github.com/deepseek-ai/deepseek-harness/blob/master/docs/user/guide/providers.zh.md"
+    },
+    {
+      "name": "ZCode",
+      "guide": "./index.html#app-zcode",
+      "protocols": ["chat", "responses", "messages"],
+      "entry": "模型选择器 → 模型设置 → 添加供应商 → 创建自定义供应商。",
+      "fields": {"名称": "YunHop", "普通聊天 API 格式": "OpenAI Chat Completions", "普通聊天 Base URL": "https://yunhop.cc/v1", "添加模型": "粘贴完整模型 ID 后启用"},
+      "verify": "如改用 Messages，看客户端的后缀，确保最终请求只含一个 /v1/messages。测试模型会实际发送请求。",
+      "official": "https://zcode.z.ai/cn/docs/configuration"
+    },
+    {
+      "name": "Cherry Studio",
+      "guide": "./index.html#cherry",
+      "protocols": ["chat"],
+      "entry": "设置 → 模型服务 → 添加服务商。",
+      "fields": {"名称": "YunHop", "类型": "OpenAI（聊天）", "API 地址": "https://yunhop.cc/v1"},
+      "verify": "预览的最终路径应只有一个 /v1/chat/completions。获取模型列表，添加模型，启用服务商，再到对话中选它。",
+      "official": "https://cherryai.com.cn/docs/zh-cn/pre-basic/providers/zi-ding-yi-fu-wu-shang/"
+    },
+    {
+      "name": "Chatbox",
+      "guide": "./index.html#chatbox",
+      "protocols": ["chat"],
+      "entry": "设置 → 模型提供方 → 添加 → 自定义 OpenAI API 兼容。",
+      "fields": {"API Host": "https://yunhop.cc/v1", "可填写的 API Path": "/chat/completions", "当路径固定为 /v1/chat/completions 时的 Host": "https://yunhop.cc"},
+      "verify": "两栏合成完整聊天地址后保存，并在对话里选择自己添加的模型。",
+      "official": "https://chatboxai.app/zh/guide/byok"
+    },
+    {
+      "name": "Gemini CLI（通过 CC Switch）",
+      "guide": "./index.html#cc-manual",
+      "protocols": ["gemini"],
+      "entry": "在 YunHop 的 Gemini 密钥行导入到 CC Switch，或手动选择 Gemini CLI 客户端。",
+      "fields": {"标准根地址": "https://yunhop.cc", "凭据": "支持 Gemini 原生协议的 YunHop 密钥"},
+      "verify": "优先保留密钥页生成的专用地址，启用后重开 Gemini CLI，不要填 Chat Completions 地址。",
+      "official": "https://github.com/farion1231/cc-switch/blob/main/README_ZH.md"
+    },
+    {
+      "name": "OpenCode（通过 CC Switch）",
+      "guide": "./index.html#cc-manual",
+      "protocols": ["chat"],
+      "entry": "在 CC Switch 的 OpenCode 客户端中手动添加 OpenAI-compatible 提供方。",
+      "fields": {"标准基础地址": "https://yunhop.cc/v1", "模型": "这个提供方下实际可用的完整 ID"},
+      "verify": "在 OpenCode 的模型选择器里选择刚添加的 YunHop 模型。",
+      "official": "https://github.com/farion1231/cc-switch/blob/main/README_ZH.md"
+    }
+  ]
+}
