@@ -112,9 +112,10 @@ test('document credential parameters are removed without invoking administrator 
   assert.equal(ssoCalls, 1, 'Administrator entry keeps its existing SSO behavior');
 });
 
-test('operations entry links to public docs without credentials and the Docker context retains AI Markdown', () => {
+test('operations UI has no document entry while the Docker context retains public AI Markdown', () => {
   const html = fs.readFileSync(path.join(root, 'public', 'index.html'), 'utf8');
-  assert.match(html, /<a class="icon-button" href="\/documents\/" target="_blank" rel="noopener noreferrer"[^>]*aria-label="文档中心"><i data-lucide="book-open"><\/i><\/a>/);
+  assert.doesNotMatch(html, /(?:href|data-view)=["'][^"']*documents/i);
+  assert.doesNotMatch(html, /(?:title|aria-label)="文档中心"/);
   const ignore = fs.readFileSync(path.join(root, '.dockerignore'), 'utf8').split(/\r?\n/);
   assert.ok(ignore.indexOf('!public/documents/**') > ignore.indexOf('*.md'));
   const dockerfile = fs.readFileSync(path.join(root, 'Dockerfile'), 'utf8');

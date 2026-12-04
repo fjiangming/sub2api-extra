@@ -7,7 +7,7 @@
 - 文档中心：`/documents/`。
 - YunHop 新手手册：`/documents/yunhop-guide/`，也支持 `index.html`。
 - AI 资料：手册同目录下的 `ai-reference.md`、`software-recipes.json`、`openapi.json` 和 `llms.txt`。
-- 运营中心右上角的书本图标在新标签页打开文档中心，不附加管理员会话或 Token。
+- 运营中心界面不提供文档入口。后续由用户在 Sub2API 主站单独配置模块，指向运营中心公开域名下的上述路径；不要附加管理员会话或 Token。
 
 ## 新增与更新
 
