@@ -73,7 +73,7 @@ async function main() {
         await tabs.nth(1).press('Home');
         assert.equal(await tabs.first().getAttribute('aria-selected'), 'true');
         await page.locator('[data-copy="base-address"]').click();
-        assert.equal(await page.evaluate(() => navigator.clipboard.readText()), 'https://yunhop.cc/v1');
+        assert.equal(await page.evaluate(() => navigator.clipboard.readText()), 'https://yunhop.cc');
         assert.match(await page.locator('#notice').innerText(), /已复制/);
 
         await page.locator('#open-search').click();
