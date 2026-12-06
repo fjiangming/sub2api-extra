@@ -29,10 +29,16 @@ async function createPreview(port = 19961) {
   runtime.providerStore.save(prepared.input, prepared.groups);
   const artwork = fs.readFileSync(path.join(__dirname, 'provider-preview-artwork.html'), 'utf8');
   for (const group of runtime.providerStore.groups()) {
-    for (let i = 0; i < 28; i++) {
+    const count = ['creative', 'pelican'].includes(group.channel) ? 20 : 28;
+    for (let i = 0; i < count; i++) {
       const run = runtime.providerStore.create(group, 'demo');
       const value = demoResponse(group.channel);
-      if (group.channel === 'pelican') { value.result.html = artwork; if (i % 7 === 0) value.assessment.quality = 'degraded'; }
+      if (['creative', 'pelican'].includes(group.channel)) {
+        value.result.html = artwork;
+        if (group.channel === 'pelican' && i % 7 === 0) value.assessment.quality = 'degraded';
+        await runtime.providerStore.saveArtwork(run.id, value.result.html);
+        value.result.html = null;
+      }
       if (group.channel === 'candy' && i % 6 === 0) { value.candy.status = 'incorrect'; value.candy.answer = '8'; }
       if (group.channel === 'testllm') { value.iq.level = group.platform === 'anthropic' ? 'high' : 'excellent'; value.iq.duration = 8 + i / 10; }
       const timestamp = Date.now() - (27 - i) * 3600000;

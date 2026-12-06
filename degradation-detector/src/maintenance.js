@@ -34,6 +34,10 @@ class MaintenanceService {
     });
   }
 
+  requestRun() {
+    this.nextRunAt = 0;
+  }
+
   run(timestamp = Date.now()) {
     if (this.active) return this.active;
     if (this.closed) return Promise.resolve(null);
@@ -134,7 +138,7 @@ class MaintenanceService {
     const orphans = await this.sweepOrphans(timestamp);
     const modelResult = await this.modelStore?.maintain(policy, timestamp);
     const providerResult = await this.providerStore?.maintain(policy, timestamp);
-    filesRemoved += orphans.removed;
+    filesRemoved += orphans.removed + (providerResult?.artwork_files_removed || 0);
     pending ||= orphans.pending;
     pending ||= Boolean(modelResult?.pending);
     pending ||= Boolean(providerResult?.pending);
@@ -159,6 +163,7 @@ class MaintenanceService {
     this.timer = null;
     await this.active?.catch(() => {});
     await this.closeDirectory();
+    await this.providerStore?.close?.();
   }
 }
 

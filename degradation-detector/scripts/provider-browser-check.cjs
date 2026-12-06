@@ -15,7 +15,7 @@ async function main() {
   let preview = await createPreview(0);
   const menuServer = http.createServer((_req, res) => {
     res.setHeader('Content-Type', 'text/html; charset=utf-8');
-    res.end(`<!doctype html><html><body style="margin:0"><iframe id="detector" src="${preview.baseUrl}/results?demo=readonly" style="width:100%;height:900px;border:0" title="检测结果"></iframe></body></html>`);
+    res.end(`<!doctype html><html><body style="margin:0"><iframe id="detector" src="${preview.baseUrl}/results?demo=readonly&amp;test=pelican&amp;platform=anthropic" style="width:100%;height:900px;border:0" title="检测结果"></iframe></body></html>`);
   });
   await new Promise(resolve => menuServer.listen(0, '127.0.0.1', resolve));
   const menuUrl = `http://127.0.0.1:${menuServer.address().port}`;
@@ -28,19 +28,32 @@ async function main() {
   };
   const fit = async page => assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'page must fit viewport');
   const platformZones = async (page, expected) => {
-    const actual = await page.locator('#p-results-content > .fp-platform-zone').evaluateAll(zones => zones.map(zone => [
-      zone.dataset.platform, zone.querySelector('h2').textContent.trim(),
-      [...zone.querySelectorAll('.p-card-foot [data-group], .p-table [data-group]')].map(button => button.dataset.group),
-      zone.querySelector('.fp-platform-zone-head > span').textContent
-    ]));
-    assert.deepEqual(actual, expected.map(([id, title, ids]) => [id, title, ids, `${ids.length} 个检测分组`]));
+    const selected = new URL(page.url()).searchParams.get('platform');
+    if (!expected.length) {
+      assert.equal(await page.locator('.p-card,.p-work-row,.p-table tbody tr').count(), 0);
+      return;
+    }
+    const zone = expected.find(([id]) => id === selected);
+    assert(zone, `the selected model platform ${selected} must be represented`);
+    const [, title, ids] = zone;
+    const current = await page.locator('.p-card,.p-work-row,.p-table tbody tr').evaluateAll(items => items.map(item => {
+      const heading = item.querySelector('h3,strong')?.textContent.trim() || item.querySelector('td strong')?.textContent.trim();
+      return heading;
+    }));
+    const labels = { openai: 'ChatGPT', anthropic: 'Claude', gemini: 'Gemini' };
+    assert.equal(title, labels[selected] || selected);
+    assert.equal(current.length, ids.length, `${selected} should show only its own groups`);
   };
   const testColumns = async (page, platform, expected) => {
+    const tab = page.locator(`[data-ai-platform="${platform}"]`);
+    if (await tab.count() && await tab.getAttribute('aria-selected') !== 'true') await tab.click();
     await page.waitForFunction(({ platform, expected }) => {
-      const table = document.querySelector(`.fp-platform-zone[data-platform="${platform}"] .p-table`);
+      const table = document.querySelector('.p-table');
+      const active = new URL(location.href).searchParams.get('platform');
+      if (active !== platform) return false;
       return table && JSON.stringify([...table.querySelectorAll('thead [data-test-option]')].map(cell => cell.dataset.testOption)) === JSON.stringify(expected);
     }, { platform, expected });
-    const table = page.locator(`.fp-platform-zone[data-platform="${platform}"] .p-table`);
+    const table = page.locator('.p-table');
     assert.equal(await table.locator('thead th').count(), expected.length + 3);
     assert(await table.locator('tbody tr').evaluateAll((rows, count) => rows.every(row => row.cells.length === count), expected.length + 3), 'each row must align with the visible headers');
     return table;
@@ -61,7 +74,8 @@ async function main() {
     const mobile = viewport.width <= 650, sideGap = mobile ? 8 : 16, verticalGap = mobile ? 8 : 20;
     assert(box.width <= 1080 && box.height <= viewport.height - verticalGap * 2 + 1, 'history must use the original width and viewport height limits');
     assert(box.x >= sideGap - 1 && viewport.width - box.x - box.width >= sideGap - 1, 'history must leave space on both sides');
-    assert(box.y >= verticalGap - 1 && viewport.height - box.y - box.height >= verticalGap - 1, 'history must retain the original viewport margins');
+    assert(box.y >= verticalGap - 1 && viewport.height - box.y - box.height >= verticalGap - 1,
+      `history must retain the original viewport margins: ${JSON.stringify({ box, viewport })}`);
     const body = await page.locator('.p-history-body').boundingBox();
     assert(body.height <= Math.min(mobile ? Infinity : 680, viewport.height - (mobile ? 120 : 136)) + 1, 'history body must retain its original height');
     const stage = await page.locator('.p-artwork').boundingBox();
@@ -91,45 +105,82 @@ async function main() {
   };
   let browser;
   try {
-    browser = await playwright.chromium.launch({ headless: true, executablePath: process.env.CHROME_PATH || 'C:/Program Files/Google/Chrome/Application/chrome.exe' });
+    browser = await playwright.chromium.launch({ headless: true, ignoreDefaultArgs: ['--hide-scrollbars'], executablePath: process.env.CHROME_PATH || 'C:/Program Files/Google/Chrome/Application/chrome.exe' });
     for (const layout of [{ name: 'desktop', width: 1440, dark: false }, { name: 'mobile', width: 390, dark: false }, { name: 'narrow', width: 320, dark: false }, { name: 'dark', width: 1440, dark: true }]) {
       if (layout.name !== 'desktop') { await preview.close(); preview = await createPreview(0); }
-      const options = { viewport: { width: layout.width, height: 900 }, colorScheme: layout.dark ? 'dark' : 'light', locale: 'zh-CN' };
+      const options = { viewport: { width: layout.width, height: 900 }, colorScheme: layout.dark ? 'dark' : 'light', locale: 'zh-CN', hasTouch: layout.width < 650 };
       const reader = await browser.newContext(options); const page = await reader.newPage(); watch(page);
-      await page.goto(`${preview.baseUrl}/results?demo=readonly`); await page.locator('.p-card').first().waitFor();
-      assert.equal(await page.locator('.p-card').count(), 3); assert.equal(await page.locator('.p-card').first().locator('.p-bar').count(), 24);
+      await page.goto(`${preview.baseUrl}/results?demo=readonly&test=candy`); await page.locator('.p-card').first().waitFor();
+      assert.equal(await page.locator('.p-card').count(), 1); assert.equal(await page.locator('.p-card').first().locator('.p-bar').count(), 24);
+      assert.equal(await page.locator('#p-ai-platforms[hidden]').count(), 0);
       const cardZones = [['openai', 'ChatGPT', ['8']], ['anthropic', 'Claude', ['2']], ['gemini', 'Gemini', ['40']]];
       await platformZones(page, cardZones);
       assert.equal(await page.locator('.p-bar.passed').first().evaluate(element => getComputedStyle(element).backgroundColor), 'rgb(53, 184, 135)');
       await fit(page); await shot(page, `${layout.name}-candy`);
+      await page.locator('[data-channel="creative"]').click();
+      await page.locator('.p-work-row button[data-group="8"]').last().waitFor();
+      assert.equal(await page.locator('.p-work-row').count(), 1);
+      assert.equal(await page.locator('.p-work-card').count(), 20);
+      assert.match(await page.locator('.p-work-row h3').innerText(), /GPT/);
+      assert.match(await page.locator('.p-work-meta').first().innerText(), /思考强度/);
+      const works = page.locator('.p-work-track').first();
+      assert(await works.evaluate(element => element.scrollWidth > element.clientWidth), 'artworks must use a horizontal scrolling track');
+      const box = await works.boundingBox();
+      if (options.hasTouch) {
+        const client = await reader.newCDPSession(page);
+        const x = Math.round(box.x + box.width - 30), y = Math.round(box.y + 50);
+        await client.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }] });
+        for (let distance = 30; distance <= 180; distance += 30) {
+          await client.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: x - distance, y }] });
+        }
+        await client.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+        await client.detach();
+      } else {
+        await page.mouse.move(box.x + 35, box.y + box.height - 5);
+        await page.mouse.down();
+        await page.mouse.move(box.x + 110, box.y + box.height - 5, { steps: 4 });
+        await page.mouse.up();
+      }
+      await page.waitForFunction(() => document.querySelector('.p-work-track').scrollLeft > 0);
+      await works.evaluate(element => element.scrollTo({ left: 0, behavior: 'instant' }));
+      await page.locator('.p-work-row button[data-group="8"]').last().click();
+      await page.frameLocator('.p-artwork').locator('svg').waitFor();
+      assert.match(await page.locator('.p-artwork').getAttribute('title'), /自由创作/);
+      await page.locator('[data-history-close]').click();
+      await page.locator('[data-channel="candy"]').click(); await page.locator('.p-card').first().waitFor();
       const multipleGroups = async route => {
         const response = await route.fetch(), data = await response.json();
         data.groups.splice(2, 0, { ...data.groups[0], id: 'preview-second-gpt', name: 'GPT｜备用分组' });
         await route.fulfill({ response, json: data });
       };
       await page.route('**/api/provider-results?channel=candy', multipleGroups);
-      await page.locator('#refresh-button').click(); await page.waitForFunction(() => document.querySelectorAll('.p-card').length === 4);
+      await page.locator('#refresh-button').click(); await page.waitForFunction(() => document.querySelectorAll('.p-card').length === 2);
       await platformZones(page, [['openai', 'ChatGPT', ['8', 'preview-second-gpt']], ...cardZones.slice(1)]);
       await fit(page); await shot(page, `${layout.name}-candy-multiple`);
       await page.unroute('**/api/provider-results?channel=candy', multipleGroups);
-      await page.locator('#refresh-button').click(); await page.waitForFunction(() => document.querySelectorAll('.p-card').length === 3);
+      await page.locator('#refresh-button').click(); await page.waitForFunction(() => document.querySelectorAll('.p-card').length === 1);
       await page.locator('#p-search').fill('官Key'); assert.equal(await page.locator('.p-card').count(), 1); await platformZones(page, cardZones.slice(0, 1)); await page.locator('#p-search').fill('');
-      await page.locator('#p-platform').selectOption('anthropic'); await platformZones(page, cardZones.slice(1, 2)); await page.locator('#p-platform').selectOption('');
+      await page.locator('[data-ai-platform="anthropic"]').click(); await platformZones(page, cardZones.slice(1, 2));
+      await page.locator('[data-ai-platform="openai"]').click();
       await page.locator('#p-status').selectOption('failed'); assert.equal(await page.locator('.p-card').count(), 0); await platformZones(page, []); await page.locator('#p-status').selectOption('');
-      await page.locator('[data-channel="pelican"]').click(); await page.locator('.p-card button[data-group="8"]').last().waitFor();
+      await page.locator('[data-channel="pelican"]').click(); await page.locator('.p-work-row button[data-group="8"]').last().waitFor();
       await platformZones(page, cardZones); await shot(page, `${layout.name}-pelican`);
-      await page.locator('.p-card button[data-group="8"]').last().click();
+      await page.locator('.p-work-row button[data-group="8"]').last().click();
       await page.frameLocator('.p-artwork').locator('svg').waitFor();
       assert.equal(await page.locator('.p-artwork').getAttribute('sandbox'), 'allow-scripts');
       await fittedPreview(page); await shot(page, `${layout.name}-pelican-preview-full`);
       await page.locator('.p-history-detail').focus(); await page.keyboard.press('End');
       await page.waitForFunction(() => document.querySelector('.p-history-detail').scrollTop > 0);
       await page.keyboard.press('Home'); await page.waitForFunction(() => document.querySelector('.p-history-detail').scrollTop === 0);
-      const fitStore = preview.runtime.providerStore, fitRun = fitStore.history('8', 'pelican')[0];
-      const fitOriginal = JSON.parse(fitStore.run(fitRun.id).response_json);
+      const fitStore = preview.runtime.providerStore, fitRun = fitStore.run(fitStore.history('8', 'pelican')[0].id);
+      const fitOriginal = JSON.parse(fitRun.response_json);
+      const fitArtwork = await fitStore.readArtwork(fitRun);
+      const fitPath = fitRun.artifact_path;
+      await page.locator(`.p-history-list [data-run-id="${fitRun.id}"]`).click();
       const tallArtwork = '<!doctype html><html><head><style>body{margin:0;display:flex;align-items:center;justify-content:center;height:100vh;background:#edf5f1}main{position:relative;flex:none;width:1200px;height:1600px;background:#fff;border:2px solid #319578;box-sizing:border-box}span{position:absolute;padding:20px;font:24px system-ui}#top{top:0;left:0}#bottom{right:0;bottom:0}</style></head><body><main id="fit-scene"><span id="top">TOP LEFT</span><span id="bottom">BOTTOM RIGHT</span></main><script>window.previewTicks=0;setInterval(()=>window.previewTicks++,50);</script></body></html>';
       try {
-        fitStore.response(fitRun.id, { ...fitOriginal, result: { ...fitOriginal.result, html: tallArtwork } });
+        fitStore.db.prepare('UPDATE degradation_provider_runs SET artifact_path=NULL,response_json=? WHERE id=?')
+          .run(JSON.stringify({ ...fitOriginal, result: { ...fitOriginal.result, html: tallArtwork } }), fitRun.id);
         await page.locator('[data-history-refresh]').click();
         await page.frameLocator('.p-artwork').locator('#fit-scene').waitFor();
         const frame = await fittedPreview(page, '#fit-scene');
@@ -145,7 +196,8 @@ async function main() {
         await page.setViewportSize(options.viewport); await fittedPreview(page, '#fit-scene');
         await shot(page, `${layout.name}-pelican-preview-tall`);
       } finally {
-        fitStore.response(fitRun.id, fitOriginal);
+        fitStore.db.prepare('UPDATE degradation_provider_runs SET artifact_path=?,response_json=? WHERE id=?')
+          .run(fitPath, JSON.stringify(fitOriginal), fitRun.id);
       }
       await page.locator('[data-history-refresh]').click(); await page.frameLocator('.p-artwork').locator('svg').waitFor(); await fittedPreview(page);
       await page.locator('.p-history-detail summary').filter({ hasText: '作品源码' }).click(); assert.match(await page.locator('.p-history-detail').innerText(), /<!doctype html>/);
@@ -154,14 +206,16 @@ async function main() {
       assert.match(await page.locator('.p-history-detail').innerText(), /本地生成 · HTML 源码分类/);
       await fit(page); await shot(page, `${layout.name}-pelican-detail`); await page.locator('[data-history-close]').click();
       const artifactStore = preview.runtime.providerStore;
-      const savedArtifact = JSON.parse(artifactStore.run(artifactStore.history('8', 'pelican')[0].id).response_json);
+      const savedRun = artifactStore.run(artifactStore.history('8', 'pelican')[0].id);
+      const savedArtifact = JSON.parse(savedRun.response_json);
+      const savedArtwork = await artifactStore.readArtwork(savedRun);
       const legacyArtifact = artifactStore.create(artifactStore.group('8', 'pelican'), 'demo');
       const legacySnapshot = JSON.parse(legacyArtifact.snapshot_json); delete legacySnapshot.execution_method; delete legacySnapshot.prompt;
       artifactStore.db.prepare('UPDATE degradation_provider_runs SET snapshot_json=? WHERE id=?').run(JSON.stringify(legacySnapshot), legacyArtifact.id);
-      const legacyResult = { ...savedArtifact, prompt: '旧任务原始提示词' }; delete legacyResult.method;
+      const legacyResult = { ...savedArtifact, prompt: '旧任务原始提示词', result: { ...savedArtifact.result, html: savedArtwork } }; delete legacyResult.method;
       artifactStore.response(legacyArtifact.id, legacyResult); artifactStore.finish(legacyArtifact.id, 'completed');
       const failedArtifact = artifactStore.create(artifactStore.group('8', 'pelican'), 'demo');
-      artifactStore.response(failedArtifact.id, { ...savedArtifact, status: 'failed', assessment: null,
+      artifactStore.response(failedArtifact.id, { ...savedArtifact, status: 'failed', assessment: null, result: { ...savedArtifact.result, html: savedArtwork },
         generation_attempts: [
           { number: 1, kind: 'initial', state: 'failed', started_at: Date.now() - 40000, finished_at: Date.now() - 35000,
             code: 'PROVIDER_GENERATION_FAILED', upstream_code: 'upstream_stream_read_error', outcome_unknown: true, next_action: 'recovery', delay_ms: 30000 },
@@ -169,14 +223,15 @@ async function main() {
         ],
         diagnostic: { stage: 'poll', provider_code: 'FIXTURE_READ', provider_message: '虚构分类失败 [REDACTED] [URL]' } });
       artifactStore.finish(failedArtifact.id, 'error', 'HTML 分类失败，保留已生成作品');
-      await page.locator('.p-card button[data-group="8"]').last().click(); await page.frameLocator('.p-artwork').locator('svg').waitFor();
+      await page.locator('.p-work-row button[data-group="8"]').first().click();
+      await page.locator(`.p-history-list [data-run-id="${failedArtifact.id}"]`).click(); await page.frameLocator('.p-artwork').locator('svg').waitFor();
       assert.match(await page.locator('.p-history-detail').innerText(), /检测异常/);
       assert.equal(await page.locator('.p-history-detail summary').filter({ hasText: '检测诊断' }).count(), 0);
       assert.match(await page.locator('.p-generation-recovery').innerText(), /生成尝试 2 次 · 重连 0 次 · 自动补测 1 次/);
       assert.equal(await page.locator('.p-history-detail summary').filter({ hasText: '生成请求记录' }).count(), 0);
       assert.doesNotMatch(await page.locator('.p-history-detail').innerText(), /upstream_stream_read_error/);
       for (const title of ['作品源码', '检测提示词']) await page.locator('.p-history-detail summary').filter({ hasText: title }).click();
-      assert.equal(await page.locator('.p-history-detail summary').filter({ hasText: '作品源码' }).locator('..').locator('pre').innerText(), savedArtifact.result.html);
+      assert.equal(await page.locator('.p-history-detail summary').filter({ hasText: '作品源码' }).locator('..').locator('pre').innerText(), savedArtwork.replace(/\r\n/g, '\n'));
       assert.equal(await page.locator('.p-history-detail summary').filter({ hasText: '检测提示词' }).locator('..').locator('pre').innerText(), PELICAN_PROMPT);
       await fit(page); await shot(page, `${layout.name}-pelican-classification-failed`);
       await page.locator(`.p-history-list [data-run-id="${legacyArtifact.id}"]`).click(); await page.frameLocator('.p-artwork').locator('svg').waitFor();
@@ -184,12 +239,13 @@ async function main() {
       await page.locator('.p-history-detail summary').filter({ hasText: '检测提示词' }).click();
       assert.equal(await page.locator('.p-history-detail summary').filter({ hasText: '检测提示词' }).locator('..').locator('pre').innerText(), '旧任务原始提示词');
       await page.locator('[data-history-close]').click();
-      await page.locator('[data-provider="testllm"]').click(); await page.locator('.p-table tbody tr').first().waitFor();
-      assert.equal(await page.locator('.p-table tbody tr').count(), 2); assert.match(await page.locator('.p-table').first().innerText(), /极高智商/);
+      await page.locator('[data-provider="testllm"]').click(); await page.locator('[data-ai-platform="openai"]').waitFor(); await page.locator('[data-ai-platform="openai"]').click(); await page.locator('.p-table tbody tr').first().waitFor();
+      assert.equal(await page.locator('.p-table tbody tr').count(), 1); assert.match(await page.locator('.p-table').first().innerText(), /极高智商/);
       await platformZones(page, cardZones.slice(0, 2));
       await testColumns(page, 'openai', ['iq_test', 'cache_test', 'thinking_test']);
       await testColumns(page, 'anthropic', ['iq_test', 'cache_test', 'thinking_test']);
-      await page.locator('#p-platform').selectOption('anthropic'); await platformZones(page, cardZones.slice(1, 2)); await page.locator('#p-platform').selectOption('');
+      await page.locator('[data-ai-platform="anthropic"]').click(); await platformZones(page, cardZones.slice(1, 2));
+      await page.locator('[data-ai-platform="openai"]').click();
       await fit(page); await shot(page, `${layout.name}-testllm`);
       await page.locator('.p-table').first().getByRole('button', { name: '24小时检测记录' }).click(); await page.locator('.p-history-detail summary').first().waitFor();
       assert.equal(await page.locator('.p-history-tools').isVisible(), false); assert.equal(await page.locator('[data-history-select]').count(), 0);
@@ -200,6 +256,8 @@ async function main() {
         await page.evaluate(() => document.getElementById('refresh-button').click()); await page.waitForFunction(() => !document.querySelector('.p-history').open);
         assert.equal(await page.locator('.p-history-detail').innerText(), '');
         preview.runtime.store.db.prepare("UPDATE degradation_provider_groups SET enabled=1 WHERE group_id='8' AND channel='testllm'").run();
+        await page.locator('#refresh-button').click(); await page.locator('[data-ai-platform="openai"]').waitFor();
+        await page.locator('[data-ai-platform="openai"]').click();
       } else await page.locator('[data-history-close]').click();
       const mixedTestOptions = async route => {
         const response = await route.fetch(), data = await response.json();
@@ -211,13 +269,13 @@ async function main() {
         await route.fulfill({ response, json: data });
       };
       await page.route('**/api/provider-results?channel=testllm', mixedTestOptions);
-      await page.locator('#refresh-button').click(); await page.waitForFunction(() => document.querySelectorAll('.p-table tbody tr').length === 3);
+      await page.locator('#refresh-button').click(); await page.waitForFunction(() => document.querySelectorAll('.p-table tbody tr').length === 2);
       const mixed = await testColumns(page, 'openai', ['iq_test', 'cache_test', 'thinking_test']);
-      await testColumns(page, 'anthropic', ['iq_test', 'cache_test']);
       assert.equal(await mixed.locator('tbody tr').first().locator('[data-test-option="cache_test"]').innerText(), '未启用');
       assert.equal(await mixed.locator('tbody tr').last().locator('[data-test-option="thinking_test"]').innerText(), '未启用');
       assert.match(await mixed.locator('tbody tr').first().locator('[data-test-option="thinking_test"]').innerText(), /有签名/);
       assert.match(await mixed.locator('tbody tr').last().locator('[data-test-option="cache_test"]').innerText(), /87\.5%/);
+      await testColumns(page, 'anthropic', ['iq_test', 'cache_test']);
       await fit(page); await shot(page, `${layout.name}-testllm-mixed-options`);
       await page.locator('#p-search').fill('官Key');
       await testColumns(page, 'openai', ['iq_test', 'thinking_test']);
@@ -228,10 +286,10 @@ async function main() {
       await page.locator('#p-status').selectOption('failed');
       await testColumns(page, 'openai', ['iq_test', 'cache_test']);
       await platformZones(page, [['openai', 'ChatGPT', ['preview-testllm-override']]]);
-      await page.locator('#p-status').selectOption(''); await page.locator('#p-platform').selectOption('anthropic');
+      await page.locator('#p-status').selectOption(''); await page.locator('[data-ai-platform="anthropic"]').click();
       await testColumns(page, 'anthropic', ['iq_test', 'cache_test']);
-      await page.locator('#p-platform').selectOption(''); await page.unroute('**/api/provider-results?channel=testllm', mixedTestOptions);
-      await page.locator('#refresh-button').click(); await page.waitForFunction(() => document.querySelectorAll('.p-table tbody tr').length === 2);
+      await page.locator('[data-ai-platform="openai"]').click(); await page.unroute('**/api/provider-results?channel=testllm', mixedTestOptions);
+      await page.locator('#refresh-button').click(); await page.waitForFunction(() => document.querySelectorAll('.p-table tbody tr').length === 1);
       await testColumns(page, 'openai', ['iq_test', 'cache_test', 'thinking_test']);
       const denied = await page.evaluate(async () => Promise.all(['/admin/config', '/admin/provider-config.js', '/api/admin/provider-config'].map(url => fetch(url).then(response => response.status))));
       assert.deepEqual(denied, [403, 403, 403]); await reader.close();
@@ -247,15 +305,16 @@ async function main() {
       await admin.locator('.p-history-detail summary').filter({ hasText: '生成请求记录' }).click();
       assert.match(await admin.locator('.p-history-detail').innerText(), /upstream_stream_read_error/);
       for (const title of ['作品源码', '检测提示词']) await admin.locator('.p-history-detail summary').filter({ hasText: title }).click();
-      assert.equal(await admin.locator('.p-history-detail summary').filter({ hasText: '作品源码' }).locator('..').locator('pre').innerText(), savedArtifact.result.html);
+      assert.equal(await admin.locator('.p-history-detail summary').filter({ hasText: '作品源码' }).locator('..').locator('pre').innerText(), savedArtwork.replace(/\r\n/g, '\n'));
       assert.equal(await admin.locator('.p-history-detail summary').filter({ hasText: '检测提示词' }).locator('..').locator('pre').innerText(), PELICAN_PROMPT);
       await fit(admin); await shot(admin, `${layout.name}-admin-pelican-diagnostic`);
       await admin.locator('[data-history-close]').click(); await admin.locator('#pc-history-channel').selectOption('candy');
       assert.equal(await admin.locator('#legacy-config').evaluate(element => element.open), false);
       assert.equal(await admin.locator('[data-pc-provider]').count(), 2); assert.equal(await admin.locator('#pc-provider-form [name="api_url"]').count(), 1);
+      assert.equal(await admin.locator('#pc-provider-form [name="artwork_retention"]').inputValue(), '20');
       assert.equal(await admin.locator('[data-pc-platform]').count(), 4);
       const form = admin.locator('#pc-platform-form'); const modal = admin.locator('#pc-group-dialog'); const store = preview.runtime.providerStore;
-      const sharedCandy = form.locator('[data-pc-test-params="candy"]'), sharedPelican = form.locator('[data-pc-test-params="pelican"]');
+      const sharedCreative = form.locator('[data-pc-test-params="creative"]'), sharedCandy = form.locator('[data-pc-test-params="candy"]'), sharedPelican = form.locator('[data-pc-test-params="pelican"]');
       assert.equal(await form.locator('[name="protocol"]').count(), 0); assert.equal(await form.locator('[name="cache_test"]').count(), 0);
       const originalKeys = store.groups().map(value => value.key_cipher);
       let result = await save(admin);
@@ -274,14 +333,22 @@ async function main() {
       await fit(admin); await shot(admin, `${layout.name}-admin-manxue`);
       const testKey = store.group('8', 'testllm').key_cipher, claudeKey = store.group('2', 'candy').key_cipher;
       const historical = store.history('8', 'candy')[0]; const oldSnapshot = store.run(historical.id).snapshot_json;
+      await sharedCreative.locator('[name="model"]').fill(`shared-creative-${layout.name}`);
       await sharedCandy.locator('[name="model"]').fill(`shared-gpt-${layout.name}`);
       await sharedPelican.locator('[name="model"]').fill(`shared-pelican-${layout.name}`);
       assert.equal(await candyButton.isDisabled(), true); assert.equal(await pelicanButton.isDisabled(), true);
       await form.locator('[name="target_url"]').fill('https://gpt-relay.example.com/v1');
-      for (const section of [sharedCandy, sharedPelican]) assert.deepEqual(await section.locator('[name="reasoning_effort_preset"] option').evaluateAll(options => options.map(option => option.value)), ['low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'custom']);
+      for (const section of [sharedCreative, sharedCandy, sharedPelican]) assert.deepEqual(await section.locator('[name="reasoning_effort_preset"] option').evaluateAll(options => options.map(option => option.value)), ['low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'custom']);
+      await sharedCreative.locator('[name="reasoning_effort_preset"]').selectOption('max');
       await sharedCandy.locator('[name="reasoning_effort_preset"]').selectOption('ultra');
       await sharedPelican.locator('[name="reasoning_effort_preset"]').selectOption('high');
       await admin.locator('[data-pc-edit="8"]').click();
+      await modal.locator('[data-pc-group-channel="creative"]').click();
+      await modal.locator('[name="parameter_mode"][value="override"]').check();
+      await modal.locator('[name="model"]').fill(`group-creative-${layout.name}`);
+      await modal.locator('[name="reasoning_effort_preset"]').selectOption('custom');
+      await modal.locator('[name="reasoning_effort"]').fill('group-creative-effort');
+      await modal.locator('[data-pc-group-channel="candy"]').click();
       await modal.locator('[name="parameter_mode"][value="override"]').check();
       await modal.locator('[name="model"]').fill(`group-gpt-${layout.name}`);
       await modal.locator('[name="target_url"]').fill('https://group-relay.example.com/v1');
@@ -301,6 +368,7 @@ async function main() {
       await fit(admin); await shot(admin, `${layout.name}-admin-group`); await modal.getByRole('button', { name: '应用配置' }).click();
       result = await save(admin);
       assert.deepEqual(scope(result, 'manxue', 'openai').test_params, {
+        creative: { model: `shared-creative-${layout.name}`, reasoning_effort: 'max' },
         candy: { model: `shared-gpt-${layout.name}`, reasoning_effort: 'ultra' },
         pelican: { model: `shared-pelican-${layout.name}`, reasoning_effort: 'high' }
       });
@@ -312,10 +380,13 @@ async function main() {
       assert.equal(store.schedule(store.group('8', 'candy')).interval_minutes, 45);
       assert.equal(store.group('8', 'candy').key_fingerprint, store.group('8', 'pelican').key_fingerprint);
       assert.equal(store.group('8', 'testllm').key_cipher, testKey); assert.equal(store.group('2', 'candy').key_cipher, claudeKey);
+      assert.equal(store.effective(store.group('8', 'creative')).model, `group-creative-${layout.name}`);
+      assert.equal(store.effective(store.group('8', 'creative')).reasoning_effort, 'group-creative-effort');
       assert.doesNotMatch(JSON.stringify(result), /sk-browser|key_cipher|key_fingerprint|key_context/);
       assert.equal(await admin.evaluate(() => /sk-browser/.test(JSON.stringify(localStorage) + JSON.stringify(sessionStorage))), false);
       await admin.reload(); await admin.locator('#pc-platform-form').waitFor();
       await admin.locator('[data-pc-edit="8"]').click(); assert.equal(await modal.locator('[name="key"]').inputValue(), '');
+      await modal.locator('[data-pc-group-channel="candy"]').click();
       assert.equal(await modal.locator('[name="model"]').inputValue(), `group-gpt-${layout.name}`);
       await modal.locator('[name="model"]').fill(`candy-gpt-${layout.name}`);
       await modal.locator('[data-pc-group-channel="pelican"]').click();
@@ -359,9 +430,10 @@ async function main() {
         runs.push(...pelicanRuns);
       } finally { detector.pump = pump; detector.pump(); }
       await admin.locator('#pc-reload').click(); await admin.waitForFunction(() => !document.querySelector('[data-pc-channel="candy"]').disabled);
-      for (const value of runs) { const snapshot = JSON.parse(store.run(value.id).snapshot_json); assert.equal(snapshot.model, `${value.channel}-gpt-${layout.name}`); assert.equal(snapshot.reasoning_effort, value.channel === 'candy' ? 'group-custom-effort' : 'low'); assert.equal(snapshot.target_url, value.channel === 'candy' ? 'https://group-relay.example.com/v1' : 'https://pelican-relay.example.com/v1'); assert.equal(snapshot.api_url, 'https://changed-manxue.example.com/tests'); }
+      for (const value of runs) { const snapshot = JSON.parse(store.run(value.id).snapshot_json); assert.equal(snapshot.model, value.channel === 'creative' ? `group-creative-${layout.name}` : `${value.channel}-gpt-${layout.name}`); assert.equal(snapshot.reasoning_effort, value.channel === 'creative' ? 'group-creative-effort' : value.channel === 'candy' ? 'group-custom-effort' : 'low'); assert.equal(snapshot.target_url, value.channel === 'candy' ? 'https://group-relay.example.com/v1' : value.channel === 'creative' ? 'https://gpt-relay.example.com/v1' : 'https://pelican-relay.example.com/v1'); assert.equal(snapshot.api_url, 'https://changed-manxue.example.com/tests'); }
       assert.equal(store.run(historical.id).snapshot_json, oldSnapshot);
       await admin.locator('[data-pc-edit="8"]').click();
+      await modal.locator('[data-pc-group-channel="candy"]').click();
       await modal.locator('[name="parameter_mode"][value="inherit"]').check(); await modal.locator('[name="pelican"]').uncheck();
       await modal.getByText('分组独立检测计划', { exact: true }).click(); await groupPlan.locator('[name="independent_schedule"]').uncheck();
       await modal.getByRole('button', { name: '应用配置' }).click(); result = await save(admin);
@@ -372,7 +444,7 @@ async function main() {
       assert.equal(store.schedule(store.group('8', 'candy')).mode, 'daily');
       runs = await run(admin, 'manxue', 'openai'); assert.deepEqual(runs.map(value => value.channel), ['candy']);
       const otherBefore = store.counts('2', 'candy').total; runs = await run(admin, 'manxue', 'openai', null);
-      assert.deepEqual(runs.map(value => value.group_id), ['8']); assert.equal(store.counts('2', 'candy').total, otherBefore);
+      assert.deepEqual(runs.map(value => [value.group_id, value.channel]), [['8', 'creative'], ['8', 'candy']]); assert.equal(store.counts('2', 'candy').total, otherBefore);
       const beforeDelete = store.groups(), configBeforeDelete = store.configuration();
       const otherHistory = [['2', 'candy'], ['8', 'pelican'], ['8', 'testllm']].map(([id, channel]) => [id, channel, store.counts(id, channel).total]);
       for (let i = store.counts('8', 'candy').total; i < 105; i++) { const sample = store.create(store.group('8', 'candy')); store.finish(sample.id, 'error', '浏览器删除测试样本'); }
@@ -470,10 +542,11 @@ async function main() {
       const resultPage = await resultsContext.newPage(); watch(resultPage);
       await resultPage.goto(`${preview.baseUrl}/results?demo=readonly&provider=testllm`);
       const reasoningOnly = await testColumns(resultPage, 'openai', ['iq_test']);
+      const reasoningOnlyText = await reasoningOnly.innerText();
       await testColumns(resultPage, 'anthropic', ['iq_test', 'cache_test', 'thinking_test']);
-      assert.match(await reasoningOnly.innerText(), /极高智商/);
-      assert.match(await reasoningOnly.innerText(), /耗时/);
-      assert.doesNotMatch(await reasoningOnly.innerText(), /Token 缓存率|有签名|无签名/);
+      assert.match(reasoningOnlyText, /极高智商/);
+      assert.match(reasoningOnlyText, /耗时/);
+      assert.doesNotMatch(reasoningOnlyText, /Token 缓存率|有签名|无签名/);
       const oldReport = store.history('8', 'testllm')[0];
       assert(oldReport.cache && oldReport.think, 'disabled columns must hide existing historical data');
       await platformZones(resultPage, cardZones.slice(0, 2));
@@ -505,13 +578,32 @@ async function main() {
       await admin.locator('[data-pc-platform="openai"]').click(); assert.equal(await form.locator('[name="model"]').inputValue(), `testllm-gpt-${layout.name}`);
       assert.equal(await admin.evaluate(() => /sk-browser/.test(JSON.stringify(localStorage) + JSON.stringify(sessionStorage))), false);
       await admin.locator('#legacy-config > summary').click(); await admin.locator('.platform-panel:not([hidden])').waitFor(); assert.equal(await admin.locator('#save-button').isVisible(), true);
+      await admin.locator('[data-pc-provider="manxue"]').click(); await admin.locator('[data-pc-platform="openai"]').click();
+      await admin.locator('#pc-provider-form [name="artwork_retention"]').fill('1');
+      const retentionRevision = store.configuration().revision;
+      let confirmations = 0;
+      const declineRetention = async dialog => { confirmations++; assert.match(dialog.message(), /作品保留上限.*\d+ 件超额作品/); await dialog.dismiss(); };
+      admin.once('dialog', declineRetention);
+      await admin.locator('#pc-save').click();
+      assert.equal(confirmations, 1, 'reducing retention must ask for confirmation');
+      assert.equal(store.configuration().revision, retentionRevision, 'cancelling must not save the retention change');
+      assert.equal(store.configuration().providers.manxue.artwork_retention, 20);
+      await admin.locator('[data-pc-provider="testllm"]').click();
+      admin.once('dialog', async dialog => { confirmations++; assert.match(dialog.message(), /作品保留上限.*\d+ 件超额作品/); await dialog.accept(); });
+      result = await save(admin);
+      assert.equal(confirmations, 2, 'pending reductions must still be confirmed after switching providers');
+      assert.equal(result.providers.manxue.artwork_retention, 1);
+      for (const channel of ['creative', 'pelican']) for (const id of ['8', '2', '40']) {
+        assert(store.artworkHistory(id, channel, 2).length <= 1, `${channel} retention must apply to each group`);
+      }
       await adminContext.close(); assert.equal(preview.outboundCalls, 0); assert.equal(preview.providerCalls, 0);
       console.log(`Passed provider UI: ${layout.name}`);
     }
     const embeddedContext = await browser.newContext({ viewport: { width: 1440, height: 950 }, locale: 'zh-CN' });
     const embedded = await embeddedContext.newPage(); watch(embedded); await embedded.goto(menuUrl);
-    const detector = embedded.frameLocator('#detector'); await detector.locator('[data-channel="pelican"]').click();
-    await detector.locator('.p-card button[data-group="2"]').last().click(); await detector.frameLocator('.p-artwork').locator('svg').waitFor();
+    const detector = embedded.frameLocator('#detector');
+    await detector.locator('[data-channel="pelican"][aria-selected="true"]').waitFor();
+    await detector.locator('.p-work-row button[data-group="2"]').last().click(); await detector.frameLocator('.p-artwork').locator('svg').waitFor();
     assert.match(await detector.locator('.p-artwork').getAttribute('src'), /signature=/); await shot(embedded, 'desktop-embedded-pelican'); await embeddedContext.close();
     assert.deepEqual(errors, []); assert.deepEqual(external, []); assert.equal(preview.outboundCalls, 0); assert.equal(preview.providerCalls, 0);
     console.log(JSON.stringify({ ok: true, layouts: ['1440', '390', '320', 'dark'], errors, external, directory }, null, 2));

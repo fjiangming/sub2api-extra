@@ -1,5 +1,18 @@
 # 个性化功能维护台账
 
+## 2026-12-06 满血 AI 自由创作与作品墙
+
+用户确认 Demo 后实现正式功能。满血 AI 官方文档确认 `POST /api/v1/tests` 接受 `benchmark=creative`、上游地址、专用 Key、模型和可选思考等级、服务档位，通过 `GET /api/v1/tests/{id}` 获取作品和评估。官方创作接受 low、medium、high。其他模型的分类仅供参考。此次用模拟上游验证提交和查询契约。
+
+- `degradation-detector/admin/provider-config.js`、`src/provider-config.js`、`src/provider-detection.js`：在现有三级配置中加入默认关闭的自由创作，支持各题型独立模型和思考等级、分组继承和覆盖、专用 Key、单项检测、共用平台并发与原有计划。沿用鹈鹕流式生成与中断恢复。
+- `degradation-detector/public/provider-results.html`、`public/provider-results.js`、`public/provider-results.css`、`src/provider-results.js`、`src/provider-routes.js`：启用题型按自由创作、鹈鹕、糖果顺序切换。满血 AI 与 TestLLM 各自使用内部平台页签，单平台时隐藏。作品按分组横向浏览，保留签名预览、提示词与源码。保留糖果的原始卡片、柱图和状态颜色。
+- `degradation-detector/src/provider-store.js`、`src/maintenance.js`：自动补齐 SQLite 列和索引，分批迁移历史鹈鹕 HTML。作品默认每内部平台、分组、题型各保留 20 件。降低上限前在满血 AI 设置中显示受影响数量，确认保存后清理超额正文和文件，保留检测摘要。旧数据库页由原有闲时维护回收。
+- `degradation-detector/tests/provider-creative.test.js`（新增）、`tests/provider-detection.test.js`、`tests/provider-hierarchy.test.js`、`tests/provider-pelican.test.js`、`tests/provider-server.test.js`：验证旧配置和 SQLite 数据、独立参数、请求契约、流中断恢复、权限、签名预览及作品保留隔离。
+- `degradation-detector/scripts/provider-preview.cjs`、`scripts/provider-browser-check.cjs`：使用模拟结果预览正式前后台，覆盖题型和平台切换、鼠标滚动条与移动触摸操作、作品详情、糖果绿柱和图标、配置及保留限制。
+- `degradation-detector/README.md`：记录官方接口、作品保留规则、兼容与升级步骤，以及使用路径白名单时要放行的管理 API。
+
+验证通过 88 份 JavaScript 语法检查和全部 251 项测试。Chrome 在 1440px、390px、320px 和深色四套界面流程通过，记录零页面错误和零外部请求。升级沿用数据卷和原凭据密钥，建议首次启动前备份整个数据目录。已有配置、Key 和计划自动兼容。启用自由创作需要在目标 AI 平台启用题型、配置默认模型和思考等级，并为目标分组启用该题型和配置专用 Key。SQLite 自动迁移，无新增环境变量。服务器部署另行安排。
+
 ## 2026-12-05：移除新手手册接入准备地址的 /v1
 
 用户要求仅将截图所示“接入准备 → 接口地址”一处的 `/v1` 去掉，并提交 GitHub。

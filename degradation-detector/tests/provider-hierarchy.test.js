@@ -22,7 +22,7 @@ function setup(t, dependencies = {}) {
     generate: async options => { generations.push(options); return { html: '<!doctype html><html><body>hierarchy artwork</body></html>' }; }, ...dependencies });
   const initial = { revision: 0, ...defaultConfiguration(), groups: [] };
   for (const provider of Object.values(initial.providers)) provider.enabled = true;
-  for (const channel of channels) {
+  for (const channel of channels.filter(channel => channel !== 'creative')) {
     initial.channels[channel].enabled = true;
     initial.channels[channel].defaults.target_url = 'https://legacy.example.com/v1';
     for (const group of discovered) initial.groups.push({ id: group.id, channel, enabled: true, override: null, key: `sk-hierarchy-${channel}-${group.id}` });
@@ -88,7 +88,7 @@ test('provider and AI platform settings, group overrides and actual submitted pa
   value.groups.push({ id: '1', channel: 'pelican', enabled: true, override: { ...base, model: 'group-model', timeout_seconds: 123 } });
   save(value);
   const historical = [];
-  for (const group of discovered) for (const channel of channels) {
+  for (const group of discovered) for (const channel of channels.filter(channel => channel !== 'creative')) {
     const run = service.enqueue(group.id, channel); await service.execute(providers.run(run.id));
     const snapshot = JSON.parse(providers.run(run.id).snapshot_json);
     const provider = channel === 'testllm' ? 'testllm' : 'manxue';

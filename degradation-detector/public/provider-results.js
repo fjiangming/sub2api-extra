@@ -3,7 +3,7 @@
   const esc = value => String(value ?? '').replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]);
   const icon = name => `<i data-lucide="${name}"></i>`;
   const labels = { passed: '通过 / 正常', failed: '未通过 / 疑似降智', error: '检测异常', unknown: '无法判定', running: '检测中', queued: '排队中' };
-  const names = { candy: '糖果检测', pelican: '鹈鹕检测', testllm: 'TestLLM 推理检测' };
+  const names = { creative: '自由创作', candy: '糖果检测', pelican: '鹈鹕检测', testllm: 'TestLLM 推理检测' };
   const levels = { excellent: '极高智商', high: '高智商', normal: '智商一般', timeout: '思考超时', failed: '检测失败' };
   const stamp = value => value ? new Date(value).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai', hour12: false, month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' }) : '尚无记录';
   const seconds = value => typeof value === 'number' ? `${value.toFixed(1)} 秒` : '未取得';
@@ -224,7 +224,7 @@
       }
       if (run.preview_url) {
         const frame = document.createElement('iframe');
-        frame.className = 'p-artwork'; frame.title = '本次鹈鹕检测作品';
+        frame.className = 'p-artwork'; frame.title = `本次${names[current.channel]}作品`;
         const source = new URL(run.preview_url, location.href); source.searchParams.set('fit', '1');
         frame.sandbox = 'allow-scripts'; frame.referrerPolicy = 'no-referrer'; frame.setAttribute('scrolling', 'no'); frame.src = source.href;
         target.querySelector('#p-artwork-target').append(frame);
@@ -241,12 +241,27 @@
   const $ = id => document.getElementById(id);
   const params = new URLSearchParams(location.search);
   const platformNames = { openai: 'ChatGPT', anthropic: 'Claude', gemini: 'Gemini', grok: 'Grok' };
-  const state = { channel: params.get('provider') === 'testllm' ? 'testllm' : params.get('test') === 'pelican' ? 'pelican' : 'candy', data: null, query: '', platform: '', status: '', request: 0 };
+  const manxueModes = ['creative', 'pelican', 'candy'];
+  const requestedChannel = params.get('test') || params.get('mode');
+  const state = { channel: params.get('provider') === 'testllm' ? 'testllm' : ['creative', 'pelican', 'candy'].includes(requestedChannel) ? requestedChannel : 'candy',
+    data: null, query: '', aiPlatform: params.get('platform') || '', status: '', request: 0, channels: null, preferFirst: !requestedChannel };
+  function availableModes(platform = state.aiPlatform) {
+    return manxueModes.filter(mode => state.channels?.[mode]?.includes(platform));
+  }
+  function availablePlatforms() {
+    const modes = state.channel === 'testllm' ? ['testllm'] : manxueModes;
+    const available = [...new Set(modes.flatMap(mode => state.channels?.[mode] || []))];
+    return [...Object.keys(platformNames).filter(platform => available.includes(platform)), ...available.filter(platform => !Object.hasOwn(platformNames, platform))];
+  }
   function controls() {
     const llm = state.channel === 'testllm';
     for (const button of document.querySelectorAll('[data-provider]')) { const active = button.dataset.provider === (llm ? 'testllm' : 'manxue'); button.setAttribute('aria-selected', active); button.tabIndex = active ? 0 : -1; }
     for (const button of document.querySelectorAll('[data-channel]')) { const active = button.dataset.channel === state.channel; button.setAttribute('aria-selected', active); button.tabIndex = active ? 0 : -1; }
-    $('p-kinds').hidden = llm;
+    const modes = availableModes();
+    $('p-kinds').hidden = llm || Boolean(state.channels && !modes.length);
+    for (const button of document.querySelectorAll('[data-channel]')) {
+      button.hidden = Boolean(state.channels && !modes.includes(button.dataset.channel));
+    }
     $('p-results-panel').setAttribute('aria-labelledby', llm ? 'p-testllm-tab' : 'p-manxue-tab');
     if (llm) { $('p-category-panel').removeAttribute('role'); $('p-category-panel').removeAttribute('aria-labelledby'); }
     else { $('p-category-panel').setAttribute('role', 'tabpanel'); $('p-category-panel').setAttribute('aria-labelledby', `p-${state.channel}-tab`); }
@@ -254,24 +269,35 @@
     const url = new URL(location.href);
     url.searchParams.set('provider', llm ? 'testllm' : 'manxue');
     if (llm) url.searchParams.delete('test'); else url.searchParams.set('test', state.channel);
+    url.searchParams.delete('mode');
+    if (state.aiPlatform) url.searchParams.set('platform', state.aiPlatform); else url.searchParams.delete('platform');
     history.replaceState(null, '', `${url.pathname}${url.search}`);
+  }
+  function modelPlatformTabs() {
+    const available = availablePlatforms();
+    const root = $('p-ai-platforms');
+    root.hidden = available.length < 2;
+    root.innerHTML = available.length < 2 ? '' : available.map(platform => `<button type="button" role="tab" aria-selected="${state.aiPlatform === platform}" tabindex="${state.aiPlatform === platform ? 0 : -1}" aria-controls="p-category-panel" data-ai-platform="${esc(platform)}">${icon(platform === 'anthropic' ? 'sparkles' : platform === 'gemini' ? 'gem' : 'bot')}<span>${esc(platformNames[platform] || platform)}</span></button>`).join('');
   }
   async function refresh() {
     const request = ++state.request;
     const channel = state.channel;
-    const data = await api(`/api/provider-results?channel=${channel}`);
+    let data;
+    try { data = await api(`/api/provider-results?channel=${channel}`, { headers: { 'x-preview-ancestors': ancestors() } }); }
+    catch (error) { if (request !== state.request) return; throw error; }
     if (request !== state.request || channel !== state.channel) return;
+    state.channels = data.channel_platforms;
+    const platforms = availablePlatforms();
+    if (!platforms.includes(state.aiPlatform)) {
+      state.aiPlatform = (state.preferFirst ? platforms[0] : platforms.find(platform => state.channels[channel]?.includes(platform))) || platforms[0] || '';
+    }
+    const modes = availableModes();
+    const next = channel === 'testllm' ? channel : state.preferFirst || !modes.includes(channel) ? modes[0] || channel : channel;
+    state.preferFirst = false;
+    if (next !== channel) { state.channel = next; controls(); modelPlatformTabs(); icons(); return refresh(); }
     state.data = data;
     if (dialogState && !dialogState.admin && !data.groups.some(group => group.id === dialogState.group.id)) clearHistory();
     $('page-meta').textContent = `${data.demo ? '演示数据 · ' : ''}第三方检测 · ${stamp(data.server_time)} · Asia/Shanghai`;
-    const options = [...new Set(data.groups.map(group => group.platform))];
-    if (!options.includes(state.platform)) state.platform = '';
-    const optionSignature = options.join(',');
-    if ($('p-platform').dataset.options !== optionSignature) {
-      $('p-platform').innerHTML = '<option value="">全部平台</option>' + options.map(platform => `<option value="${esc(platform)}">${esc(platformNames[platform] || platform)}</option>`).join('');
-      $('p-platform').dataset.options = optionSignature;
-    }
-    $('p-platform').value = state.platform;
     controls(); render();
   }
   function card(group) {
@@ -294,10 +320,21 @@
       return `<tr><td><strong>${esc(group.name)}</strong><small>${esc(run?.model || group.model)} · × ${esc(group.rate_multiplier ?? '—')}</small></td>${columns.map(column => `<td data-test-option="${column.option}">${enabled(group, column.option) ? column.cell(run) : '<span class="p-muted">未启用</span>'}</td>`).join('')}<td>${badge(run)}<small>${run?.errors && Object.keys(run.errors).length ? '部分检测异常' : stamp(run?.finished_at)}</small></td><td><button type="button" class="button" data-group="${esc(group.id)}">24小时检测记录</button></td></tr>`;
     }).join('')}</tbody></table></div>`;
   }
+  function artworkCard(group, run) {
+    const title = run.assessment?.label || ({ normal: '正常', degraded: '疑似降智', suspicious: '参考', unknown: '无法判定' })[run.assessment?.quality] || '检测作品';
+    const preview = run.preview_url ? new URL(run.preview_url, location.href) : null;
+    if (preview) preview.searchParams.set('fit', '1');
+    return `<article class="p-work-card"><button type="button" class="p-work-preview" data-group="${esc(group.id)}" data-run="${run.id}" aria-label="查看作品：${esc(title)}">${preview ? `<iframe title="${esc(group.name)} · ${esc(run.model)}" loading="lazy" sandbox="allow-scripts" referrerpolicy="no-referrer" scrolling="no" src="${esc(preview.href)}"></iframe>` : '<span class="p-work-unavailable">作品已清理</span>'}<span class="p-work-open">${icon('maximize-2')}查看详情</span></button><div class="p-work-meta"><div class="p-work-heading"><strong>${esc(title)}</strong>${badge(run)}</div><p>${esc(run.model)}</p><div><span>思考强度 ${esc(run.reasoning_effort || '未取得')}</span><time>${stamp(run.created_at)}</time></div></div></article>`;
+  }
+  function artworkRow(group) {
+    const works = group.history.filter(run => run.artwork_available).sort((a, b) => b.created_at - a.created_at);
+    return `<section class="p-work-row"><header><h3>${esc(group.name)}</h3><span>${works.length} 件作品</span></header><div class="p-work-track" tabindex="0" aria-label="${esc(group.name)} ${names[state.channel]}作品">${works.length ? works.map(run => artworkCard(group, run)).join('') : '<p class="p-empty-row">此分组还没有保留的作品</p>'}</div></section>`;
+  }
   function render() {
     if (!state.data) return;
-    const all = state.data.groups;
-    const groups = all.filter(group => `${group.name} ${group.latest?.model || group.model}`.toLowerCase().includes(state.query) && (!state.platform || group.platform === state.platform) && (!state.status || group.latest?.conclusion === state.status));
+    modelPlatformTabs();
+    const all = state.data.groups.filter(group => group.platform === state.aiPlatform);
+    const groups = all.filter(group => `${group.name} ${group.latest?.model || group.model}`.toLowerCase().includes(state.query) && (!state.status || group.latest?.conclusion === state.status));
     const plans = [...new Map(groups.map(group => { const plan = group.schedule || state.data.schedule; return [JSON.stringify(plan), plan]; })).values()];
     const schedule = plans[0] || state.data.schedule;
     $('p-plan').textContent = plans.length > 1 ? '按平台 / 分组计划执行'
@@ -306,18 +343,44 @@
     $('p-stats').innerHTML = stats.map(([label, value]) => `<div class="p-stat"><strong>${value}</strong><span>${label}</span></div>`).join('');
     $('p-count').textContent = `${groups.length} 个分组`;
     $('p-results-content').innerHTML = !groups.length ? `<div class="p-empty">${all.length ? '没有符合筛选条件的分组' : '暂无已启用且有权访问的检测分组'}</div>`
-      : window.ModelResultRenderer.platformSections(groups.map(group => ({ ...group, platform_label: platformNames[group.platform] || group.platform })), card,
-        members => state.channel === 'testllm' ? table(members) : `<div class="p-cards">${members.map(card).join('')}</div>`);
+      : state.channel === 'testllm' ? table(groups.map(group => ({ ...group, platform_label: platformNames[group.platform] || group.platform })))
+        : ['creative', 'pelican'].includes(state.channel) ? `<div class="p-work-wall">${groups.map(artworkRow).join('')}</div>`
+          : window.ModelResultRenderer.platformSections(groups.map(group => ({ ...group, platform_label: platformNames[group.platform] || group.platform })),
+            card, members => `<div class="p-cards">${members.map(card).join('')}</div>`);
     icons();
+  }
+  function loadChannel() {
+    state.data = null;
+    clearHistory();
+    controls();
+    modelPlatformTabs();
+    icons();
+    $('p-results-content').textContent = '正在读取检测结果';
+    refresh().catch(error => {
+      $('p-results-content').textContent = error.message;
+      toast(error.message, 'error');
+    });
   }
   document.querySelector('#provider-results').addEventListener('click', event => {
     const button = event.target.closest('button');
     if (!button) return;
-    if (button.dataset.provider || button.dataset.channel) {
-      state.channel = button.dataset.channel || (button.dataset.provider === 'testllm' ? 'testllm' : 'candy');
-      state.request++; state.data = null; clearHistory(); controls();
-      $('p-results-content').textContent = '正在读取检测结果';
-      refresh().catch(error => { $('p-results-content').textContent = error.message; toast(error.message, 'error'); });
+    if (button.dataset.aiPlatform) {
+      state.aiPlatform = button.dataset.aiPlatform;
+      const modes = availableModes();
+      if (state.channel !== 'testllm' && !modes.includes(state.channel)) {
+        state.channel = modes[0]; loadChannel();
+      } else { controls(); render(); }
+      $('p-ai-platforms').querySelector('[aria-selected="true"]')?.focus();
+    } else if (button.dataset.provider || button.dataset.channel) {
+      if (button.dataset.channel) {
+        if (button.dataset.channel === state.channel) return;
+        state.channel = button.dataset.channel;
+      } else {
+        if ((button.dataset.provider === 'testllm') === (state.channel === 'testllm')) return;
+        state.channel = button.dataset.provider === 'testllm' ? 'testllm' : 'candy';
+        state.preferFirst = state.channel !== 'testllm';
+      }
+      loadChannel();
     } else if (button.dataset.group) {
       const group = state.data?.groups.find(group => group.id === button.dataset.group);
       if (group) openHistory(api, group, state.channel, { runId: Number(button.dataset.run) || null, window: state.channel === 'testllm' ? '24h' : '' });
@@ -325,12 +388,11 @@
   });
   document.addEventListener('keydown', event => {
     if (!event.target.matches('[role="tab"]') || !['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
-    const tabs = [...event.target.closest('[role="tablist"]').querySelectorAll('[role="tab"]')];
+    const tabs = [...event.target.closest('[role="tablist"]').querySelectorAll('[role="tab"]:not([hidden])')];
     const next = event.key === 'Home' ? 0 : event.key === 'End' ? tabs.length - 1 : (tabs.indexOf(event.target) + (event.key === 'ArrowRight' ? 1 : -1) + tabs.length) % tabs.length;
     event.preventDefault(); tabs[next].focus(); tabs[next].click();
   });
   $('p-search').addEventListener('input', event => { state.query = event.target.value.toLowerCase(); render(); });
-  $('p-platform').addEventListener('change', event => { state.platform = event.target.value; render(); });
   $('p-status').addEventListener('change', event => { state.status = event.target.value; render(); });
   controls();
   mount(refresh, () => { state.request++; state.data = null; clearHistory(); $('p-results-content').replaceChildren(); });

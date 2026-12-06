@@ -27,7 +27,7 @@ async function setup(t) {
   const send = (path, body, who = admin, csrf = true, method = 'POST') => fetch(http.baseUrl + path, { method, headers: headers(who, csrf), body: JSON.stringify(body) });
   const input = { revision: 0, ...defaultConfiguration(), groups: [] };
   for (const provider of Object.values(input.providers)) provider.enabled = true;
-  for (const channel of channels) {
+  for (const channel of channels.filter(channel => channel !== 'creative')) {
     input.channels[channel].enabled = true;
     input.channels[channel].defaults.target_url = 'https://relay.example.com/v1';
     for (const group of groups) input.groups.push({ id: group.id, channel, enabled: true, override: null, key: `sk-private-${channel}-${group.id}-123456` });
@@ -146,7 +146,7 @@ test('shared AI platform settings and changed destinations save through HTTP wit
   assert.equal(response.status, 200, await response.clone().text());
   const payload = await response.json();
   assert.equal(payload.platforms.length, 2);
-  for (const group of payload.groups) for (const channel of channels) {
+  for (const group of payload.groups) for (const channel of channels.filter(channel => channel !== 'creative')) {
     const value = group.configurations[channel];
     assert.equal(value.model, `${group.platform}-shared`); assert(value.key_configured); assert.equal(value.override, null);
     assert.equal(runtime.providerStore.group(group.id, channel).key_cipher, previous.find(old => old.group_id === group.id && old.channel === channel).key_cipher);
@@ -217,6 +217,48 @@ test('read-only results, details, 24h history and signed sandbox previews rechec
   assert.equal((await get('/api/provider/groups/1/pelican/runs')).status, 404);
 });
 
+test('creative results keep the newest retained artworks across later failed runs and retention reductions prune old files', async t => {
+  const { get, send, runtime, input, admin, user } = await setup(t);
+  assert.equal((await send('/api/admin/provider-config', input, admin, true, 'PUT')).status, 200);
+  let payload = await (await get('/api/admin/provider-config', admin)).json();
+  const next = hierarchyInput(payload);
+  const scope = next.provider_platforms.find(value => value.provider === 'manxue' && value.id === 'openai');
+  scope.tests.creative = true;
+  scope.test_params.creative = { model: 'creative-gpt', reasoning_effort: 'xhigh' };
+  const entry = next.groups.find(value => value.id === '1' && value.channel === 'creative');
+  entry.enabled = true; entry.group_enabled = true; entry.key = 'sk-private-creative-1-123456';
+  assert.equal((await send('/api/admin/provider-config', next, admin, true, 'PUT')).status, 200);
+
+  const store = runtime.providerStore, retained = [];
+  for (let index = 0; index < 4; index++) {
+    const run = store.create(store.group('1', 'creative'));
+    if (index < 3) {
+      await store.saveArtwork(run.id, `<html><body>creative ${index}</body></html>`);
+      store.response(run.id, { status: 'succeeded', assessment: { quality: 'normal', label: '正常', reason: 'fixture' }, result: { html: null } });
+      retained.push(run.id);
+      if (index === 0) var oldestPath = store.run(run.id).artifact_path;
+    }
+    store.finish(run.id, index === 3 ? 'error' : 'completed', 'fixture');
+  }
+  const publicList = await (await get('/api/provider-results?channel=creative')).json();
+  assert.deepEqual(publicList.groups[0].history.map(run => run.id), retained.slice().reverse());
+  assert.deepEqual(publicList.groups[0].history.map(run => run.reasoning_effort), ['xhigh', 'xhigh', 'xhigh']);
+  assert.equal(publicList.groups[0].latest.status, 'error', 'a later failed detection must not be hidden by the retained artwork history');
+  assert.equal(publicList.groups[0].latest.artwork_available, false);
+  assert.equal(publicList.available_channels.includes('creative'), true);
+  assert.equal((await get(`/api/provider-results/${retained[1]}`, user)).status, 200);
+
+  payload = await (await get('/api/admin/provider-config', admin)).json();
+  const reduced = hierarchyInput(payload);
+  reduced.providers.manxue.artwork_retention = 2;
+  const saved = await send('/api/admin/provider-config', reduced, admin, true, 'PUT');
+  assert.equal(saved.status, 200, await saved.clone().text());
+  assert.equal(store.run(retained[0]).artifact_path, null);
+  await assert.rejects(require('node:fs/promises').access(oldestPath));
+  assert.deepEqual(store.artworkHistory('1', 'creative', 20).map(run => run.id), retained.slice(-2).reverse());
+  assert.equal(store.counts('1', 'creative').total, 4, 'reducing artwork retention does not delete result history');
+});
+
 test('locally generated pelican artwork and prompt remain available after classification failure, with diagnostics restricted to administrators', async t => {
   const { get, send, runtime, input, admin, user, access } = await setup(t);
   await send('/api/admin/provider-config', input, admin, true, 'PUT');
@@ -280,10 +322,13 @@ test('locally generated pelican artwork and prompt remain available after classi
   assert.equal(listing.groups[0].latest.conclusion, 'error'); assert.equal(listing.groups[0].latest.method, PELICAN_METHOD);
   assert.doesNotMatch(JSON.stringify(listing), /fixture read failed|diagnostic|HTTP artwork/);
   assert.equal((await get(`/api/admin/provider-results/${run.id}`, user)).status, 403);
-  store.db.prepare("UPDATE degradation_provider_runs SET snapshot_json='{}',response_json=NULL,parts_json='{}' WHERE id=?").run(run.id);
+  await store.maintain({ enabled: true, history_days: 1, history_per_group: 60, artifact_per_group: 60 }, Date.now() + 86400001);
   const retired = await (await get(`/api/provider-results/${run.id}`)).json();
   assert.equal(retired.method, PELICAN_METHOD); assert.equal(retired.settings.execution_method, PELICAN_METHOD);
-  assert.equal(retired.response, null); assert.equal(retired.preview_url, null);
+  assert.equal(retired.response.result.html, source);
+  assert.equal(retired.response.prompt, PELICAN_PROMPT);
+  assert.ok(retired.preview_url, 'a retained work remains previewable with its prompt and source');
+  assert.equal(await (await get(retired.preview_url, user)).text(), source);
   access.visible = false;
   assert.equal((await get(`/api/provider-results/${run.id}`)).status, 404);
 });
@@ -412,13 +457,26 @@ test('question defaults save, reload and enqueue independently through HTTP whil
   assert.doesNotMatch(JSON.stringify(reloaded), /sk-private|key_cipher|key_fingerprint/);
   const legacy = hierarchyInput(reloaded);
   const oldScope = legacy.provider_platforms.find(scope => scope.provider === 'manxue' && scope.id === 'openai');
-  delete oldScope.test_params; oldScope.params.model = 'legacy-shared-model'; oldScope.params.reasoning_effort = 'low';
+  oldScope.test_params = {
+    candy: { model: 'legacy-shared-candy', reasoning_effort: 'medium' },
+    pelican: { model: 'legacy-shared-pelican', reasoning_effort: 'high' }
+  };
+  oldScope.params.model = 'legacy-shared-model'; oldScope.params.reasoning_effort = 'low';
   assert.equal((await send('/api/admin/provider-config', legacy, admin, true, 'PUT')).status, 200);
   const oldPayload = await (await get('/api/admin/provider-config', admin)).json();
   const defaults = oldPayload.hierarchy_platforms.find(scope => scope.provider === 'manxue' && scope.id === 'openai').test_params;
-  assert.deepEqual(defaults.candy, { model: 'legacy-shared-model', reasoning_effort: 'low' });
-  assert.deepEqual(defaults.pelican, defaults.candy);
-  assert.equal(oldPayload.provider_platforms.find(scope => scope.provider === 'manxue' && scope.id === 'openai').test_params, undefined, 'GET does not migrate stored legacy scopes');
+  assert.deepEqual(defaults.candy, { model: 'legacy-shared-candy', reasoning_effort: 'medium' });
+  assert.deepEqual(defaults.pelican, { model: 'legacy-shared-pelican', reasoning_effort: 'high' });
+  assert.deepEqual(defaults.creative, { model: 'legacy-shared-model', reasoning_effort: 'low' });
+  assert.equal(oldPayload.hierarchy_platforms.find(scope => scope.provider === 'manxue' && scope.id === 'openai').tests.creative, false);
+  assert.deepEqual(oldPayload.provider_platforms.find(scope => scope.provider === 'manxue' && scope.id === 'openai').test_params, oldScope.test_params, 'GET does not migrate stored legacy scopes');
+  delete oldScope.test_params;
+  legacy.revision = oldPayload.revision;
+  assert.equal((await send('/api/admin/provider-config', legacy, admin, true, 'PUT')).status, 200);
+  const sharedPayload = await (await get('/api/admin/provider-config', admin)).json();
+  const sharedDefaults = sharedPayload.hierarchy_platforms.find(scope => scope.provider === 'manxue' && scope.id === 'openai').test_params;
+  for (const channel of ['creative', 'pelican', 'candy']) assert.deepEqual(sharedDefaults[channel], { model: 'legacy-shared-model', reasoning_effort: 'low' });
+  assert.equal(sharedPayload.provider_platforms.find(scope => scope.provider === 'manxue' && scope.id === 'openai').test_params, undefined);
 });
 
 test('hierarchy group and batch actions queue all enabled tests only in the requested provider, platform and authorized group', async t => {
@@ -434,7 +492,7 @@ test('hierarchy group and batch actions queue all enabled tests only in the requ
   assert.equal((await send('/api/admin/provider-platforms/manxue/openai/groups/2/runs', {})).status, 404);
   const response = await send(path, {}); assert.equal(response.status, 202);
   const runs = (await response.json()).runs;
-  assert.deepEqual(runs.map(run => [run.group_id, run.channel]), [['1', 'candy'], ['1', 'pelican']]);
+  assert.deepEqual(runs.map(run => [run.group_id, run.channel]), [['1', 'pelican'], ['1', 'candy']]);
   assert.equal(runtime.providerStore.counts('2', 'candy').total, 0);
   assert.equal(runtime.providerStore.counts('1', 'testllm').total, 0);
   const again = await send('/api/admin/provider-platforms/manxue/openai/groups/1/runs', {});
@@ -445,7 +503,7 @@ test('hierarchy group and batch actions queue all enabled tests only in the requ
 
 test('legacy group-only configurations can adopt the hierarchy without filling unused AI platforms or losing explicit overrides', async t => {
   const { input, send, get, admin, runtime } = await setup(t);
-  for (const channel of channels) {
+  for (const channel of channels.filter(channel => channel !== 'creative')) {
     input.channels[channel].defaults.target_url = '';
     input.groups.find(group => group.id === '1' && group.channel === channel).override = {
       ...input.channels[channel].defaults, target_url: 'https://only-group.example.com/v1', model_source: 'default'

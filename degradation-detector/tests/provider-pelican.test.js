@@ -173,7 +173,7 @@ test('pelican persists recovery progress before waiting and classifies only the 
   await service.execute(providers.run(run.id));
   const saved = providers.run(run.id), response = JSON.parse(saved.response_json);
   assert.equal(saved.conclusion, 'passed'); assert.equal(requests, 2); assert.equal(waits, 1);
-  assert.equal(response.result.html, html); assert.equal(response.result.output_tokens, 12000);
+  assert.equal(response.result.html, null); assert.equal(await providers.readArtwork(saved), html); assert.equal(response.result.output_tokens, 12000);
   assert.deepEqual(response.generation_attempts.map(attempt => attempt.state), ['failed', 'completed']);
   assert.equal(calls.filter(call => call.method === 'POST').length, 1);
   assert.ok(!storeContainsKey(providers, key));
@@ -218,7 +218,7 @@ test('classification failures preserve the generated work and sanitize original 
     const run = enqueue(); await service.execute(providers.run(run.id));
     const saved = providers.run(run.id), result = JSON.parse(saved.response_json);
     assert.equal(saved.status, 'error'); assert.equal(saved.conclusion, 'error');
-    assert.equal(result.result.html, html); assert.equal(result.prompt, PELICAN_PROMPT);
+    assert.equal(result.result.html, null); assert.equal(await providers.readArtwork(saved), html); assert.equal(result.prompt, PELICAN_PROMPT);
     assert.equal(generations.length, 1); assert.equal(posts, 1); assert.equal(reads, 1);
     assert.doesNotMatch(saved.response_json, /sk-pelican|private\.example/);
     if (reply.status === 'failed') { assert.equal(result.diagnostic.stage, 'poll'); assert.match(result.diagnostic.provider_message, /read failure/); }
@@ -284,7 +284,8 @@ test('ambiguous classifier POST retains source and prompt and model cancellation
   service.request = async () => { posts++; throw new Error('ECONNRESET'); };
   const uncertain = enqueue(); await service.execute(providers.run(uncertain.id));
   assert.equal(posts, 1); assert.equal(generations.length, 1); assert.match(providers.run(uncertain.id).reason, /未自动重发/);
-  assert.equal(JSON.parse(providers.run(uncertain.id).response_json).result.html, html);
+  assert.equal(JSON.parse(providers.run(uncertain.id).response_json).result.html, null);
+  assert.equal(await providers.readArtwork(providers.run(uncertain.id)), html);
   await service.execute(providers.run(uncertain.id));
   assert.equal(posts, 1); assert.equal(generations.length, 1);
   let started;

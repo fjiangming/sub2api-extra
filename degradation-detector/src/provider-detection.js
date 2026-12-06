@@ -2,10 +2,11 @@
 
 const { setTimeout: delay } = require('node:timers/promises');
 const { AppError } = require('./errors');
-const { channels, names, configurationSchema, keyContext, providerFor, providerPlatform, testParams, validateEffective } = require('./provider-config');
+const { channels, names, configurationSchema, keyContext, providerFor, providerPlatform, testParams, normalizeConfiguration, validateEffective } = require('./provider-config');
 const { cleanManxue, cleanGenerationAttempts, cleanReport, runSummary } = require('./provider-results');
 const { requestReviewJson, resolveReviewAddress, ReviewError, sanitizeReviewDiagnostic } = require('./review-http');
 const { waitForTestLLM } = require('./provider-http');
+const { usesManxueHtmlApi } = require('./visual-config');
 const { generatePelican, PELICAN_METHOD, PELICAN_PROMPT } = require('./provider-pelican');
 const { manxueHtmlBody } = require('./visual-review');
 
@@ -32,7 +33,8 @@ function failure(error, stage, attempts = []) {
   if (code === 'REVIEW_URL_UNSAFE') return '检测服务或上游地址未通过公网校验';
   if (['REVIEW_TIMEOUT', 'PROVIDER_TIMEOUT'].includes(code) || error.name === 'AbortError' || error.name === 'TimeoutError') return '检测超时，保留已取得的结果；未重复提交';
   if (code === 'PROVIDER_REMOTE_FAILED') return '第三方检测失败，保留已取得的结果';
-  if (code === 'PROVIDER_NO_VERDICT') return 'HTML 源码分类未返回有效判定，保留已生成作品';
+  if (code === 'PROVIDER_CREATIVE_EFFORT_UNSUPPORTED') return '满血 AI 官方自由创作支持 low、medium、high，请调整思考等级';
+  if (code === 'PROVIDER_NO_VERDICT') return '第三方未返回有效检测判定，保留已生成作品';
   return '第三方响应异常或不符合接入协议，保留已取得的结果';
 }
 
@@ -47,8 +49,17 @@ class ProviderDetection {
     const parsed = configurationSchema.safeParse(body);
     if (!parsed.success) throw fail('VALIDATION_ERROR', parsed.error.issues.map(issue => `${issue.path.join('.')}: ${issue.message}`).join('；').slice(0, 1500));
     const previous = this.providerStore.configuration();
-    const input = { ...parsed.data, platforms: parsed.data.platforms ?? previous.platforms,
-      provider_platforms: parsed.data.provider_platforms ?? previous.provider_platforms };
+    const scopesInput = parsed.data.provider_platforms?.map(scope => {
+      if (scope.provider !== 'manxue') return scope;
+      const old = providerPlatform(previous, 'manxue', scope.id);
+      return { ...scope, tests: { ...old?.tests, ...scope.tests },
+        ...(scope.test_params ? { test_params: { ...old?.test_params, ...scope.test_params } } : {}) };
+    });
+    const input = normalizeConfiguration({ ...parsed.data,
+      providers: { ...previous.providers, ...parsed.data.providers, manxue: { ...previous.providers.manxue, ...parsed.data.providers.manxue } },
+      channels: { ...previous.channels, ...parsed.data.channels },
+      platforms: parsed.data.platforms ?? previous.platforms,
+      provider_platforms: scopesInput ?? previous.provider_platforms });
     if (input.revision !== previous.revision) throw fail('PROVIDER_CONFIG_CONFLICT', '配置已被其他管理员修改，请刷新后重试', 409);
     const changedPlatforms = new Set();
     const platformIds = new Set();
@@ -65,7 +76,7 @@ class ProviderDetection {
       if (scopes.has(identity)) throw fail('VALIDATION_ERROR', '同一检测平台下的 AI 平台配置不能重复');
       scopes.add(identity);
       if (scope.enabled && input.providers[scope.provider].enabled) {
-        for (const channel of channels.filter(channel => providerFor(channel) === scope.provider && (scope.tests?.[channel] ?? true))) {
+        for (const channel of channels.filter(channel => providerFor(channel) === scope.provider && (scope.tests?.[channel] ?? channel !== 'creative'))) {
           const invalid = validateEffective(channel, testParams(scope, channel));
           if (invalid) throw fail('VALIDATION_ERROR', `${scope.provider} / ${scope.id} / ${names[channel]}：${invalid}`);
         }
@@ -184,6 +195,10 @@ class ProviderDetection {
   }
   async executePelican({ run, snapshot, key, signal, response, check, json, read, setStage }) {
     const store = this.providerStore;
+    if (!response.result?.html && store.run(run.id).artifact_path) {
+      const html = await store.readArtwork(store.run(run.id));
+      if (html) { response.result ||= {}; response.result.html = html; }
+    }
     let generation = JSON.parse(store.run(run.id).parts_json).generation;
     setStage('generate');
     if (!generation) {
@@ -239,6 +254,8 @@ class ProviderDetection {
         if (data.benchmark !== 'html' || !['normal', 'degraded'].includes(data.assessment?.quality)) throw new Error('PROVIDER_NO_VERDICT');
         response.assessment = cleanManxue(data, [key]).assessment;
         response.status = 'succeeded'; response.phase = 'complete';
+        await store.saveArtwork(run.id, response.result.html);
+        response.result.html = null;
         store.db.transaction(() => {
           store.response(run.id, response);
           store.part(run.id, 'pelican', { ...part, state: 'done' });
@@ -266,10 +283,22 @@ class ProviderDetection {
     let stage = 'prepare';
     let key;
     const response = JSON.parse(run.response_json || '{}');
+    const officialCreative = run.channel === 'creative' && usesManxueHtmlApi({ protocol: 'manxue', api_url: snapshot.api_url });
     try {
       if (this.config.demoMode) {
-        store.response(run.id, demoResponse(run.channel));
+        const sample = demoResponse(run.channel);
+        if (sample.result?.html) {
+          await store.saveArtwork(run.id, sample.result.html);
+          sample.result.html = null;
+        }
+        store.response(run.id, sample);
         store.finish(run.id, 'completed', '演示数据，未调用真实第三方');
+        return;
+      }
+      const savedCreative = run.channel === 'creative' && JSON.parse(run.parts_json).creative?.state === 'done';
+      if (savedCreative) {
+        const hasVerdict = validCreativeVerdict(response);
+        store.finish(run.id, hasVerdict ? 'completed' : 'error', hasVerdict ? '' : failure(new Error('PROVIDER_NO_VERDICT'), 'poll'), hasVerdict ? '' : 'PROVIDER_NO_VERDICT');
         return;
       }
       await this.resolve(new URL(snapshot.api_url), signal);
@@ -306,6 +335,7 @@ class ProviderDetection {
         if (!part?.remote_id) {
           stage = 'submit';
           check();
+          if (officialCreative && !['low', 'medium', 'high'].includes(snapshot.reasoning_effort)) throw new Error('PROVIDER_CREATIVE_EFFORT_UNSUPPORTED');
           if (store.throttled(run.channel)) throw new Error('PROVIDER_THROTTLED');
           store.part(run.id, mode, { state: 'submitting' });
           const body = run.channel === 'testllm'
@@ -344,10 +374,23 @@ class ProviderDetection {
         } else {
           while (true) {
             if (!data) data = await read(() => json(`${snapshot.api_url}/${part.remote_id}`, { method: 'GET' }));
-            if (data.id != null && data.id !== part.remote_id || data.benchmark != null && data.benchmark !== mode) throw new Error('PROVIDER_TASK_MISMATCH');
+            if ((officialCreative || data.id != null) && data.id !== part.remote_id ||
+                (officialCreative || data.benchmark != null) && data.benchmark !== mode) throw new Error('PROVIDER_TASK_MISMATCH');
             if (data.status === 'succeeded') {
-              store.response(run.id, cleanManxue(data, [key]));
-              store.part(run.id, mode, { ...part, state: 'done' });
+              const cleaned = cleanManxue(data, [key]);
+              if (run.channel === 'creative') {
+                if (!cleaned.result?.html) throw new Error('PROVIDER_NO_VERDICT');
+                if (officialCreative && snapshot.model !== 'gpt-6-astra' && cleaned.assessment) {
+                  cleaned.assessment.label = '参考';
+                }
+                await store.saveArtwork(run.id, cleaned.result.html);
+                cleaned.result.html = null;
+              }
+              store.db.transaction(() => {
+                store.response(run.id, cleaned);
+                store.part(run.id, mode, { ...part, state: 'done' });
+              })();
+              if (run.channel === 'creative' && !validCreativeVerdict(cleaned)) throw new Error('PROVIDER_NO_VERDICT');
               break;
             }
             if (['failed', 'error', 'cancelled', 'canceled'].includes(data.status)) throw new Error('PROVIDER_REMOTE_FAILED');
@@ -368,16 +411,30 @@ class ProviderDetection {
       if (run.channel === 'pelican' && snapshot.execution_method === PELICAN_METHOD) {
         response.status = 'failed';
         response.diagnostic = sanitizeReviewDiagnostic({ ...cause.diagnostic, stage, http_status: cause.httpStatus }, [key]);
+        if (response.result?.html) {
+          try { await store.saveArtwork(run.id, response.result.html); response.result.html = null; } catch { /* Keep the inline source if durable storage is unavailable. */ }
+        }
         store.response(run.id, response);
       }
       store.finish(run.id, 'error', failure(cause, changed ? 'poll' : stage, response.generation_attempts), typeof cause.code === 'string' ? cause.code : /^PROVIDER_[A-Z_]+$/.test(cause.message) ? cause.message : 'PROVIDER_FAILED');
-    } finally { clearTimeout(timeout); }
+    } finally {
+      clearTimeout(timeout);
+      if (!this.closed && ['creative', 'pelican'].includes(run.channel)) {
+        try { await store.trimArtworkRetention(run.group_id, run.channel, run.platform); }
+        catch (error) { console.error(JSON.stringify({ event: 'provider_artwork_retention_failed', channel: run.channel, code: error.code || 'UNKNOWN' })); }
+      }
+    }
   }
+}
+
+function validCreativeVerdict(response) {
+  return ['normal', 'degraded', 'suspicious', 'unknown'].includes(response.assessment?.quality);
 }
 
 function demoResponse(channel) {
   if (channel === 'candy') return { status: 'succeeded', candy: { status: 'passed', answer: '9', duration_ms: 42000, input_tokens: 4300, output_tokens: 1000 }, prompt: null };
   if (channel === 'pelican') return { status: 'succeeded', method: PELICAN_METHOD, assessment: { quality: 'normal', label: '正常', reason: '演示作品，非真实检测' }, result: { html: '<!doctype html><html><body><h1>演示作品</h1><p>未调用第三方检测</p></body></html>' }, prompt: PELICAN_PROMPT };
+  if (channel === 'creative') return { status: 'succeeded', assessment: { quality: 'normal', label: '正常', reason: '演示作品，非真实检测' }, result: { html: '<!doctype html><html><body><h1>自由创作演示</h1><p>未调用第三方检测</p></body></html>' } };
   return { iq: { level: 'excellent', duration: 18.2, timeout: false }, cache: { supported: true, total: 4, hit_rate: 87.5, request_hit_rate: 75, duration: 6 }, think: { has_thinking: true, has_signature: true, duration: 3.2 } };
 }
 

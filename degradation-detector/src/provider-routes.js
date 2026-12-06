@@ -6,6 +6,7 @@ const { runSummary, cleanGenerationAttempts } = require('./provider-results');
 const { publicGroupCacheStats } = require('./group-metrics');
 const { fittedArtwork } = require('./artwork-preview');
 const { sanitizeReviewDiagnostic } = require('./review-http');
+const { setImmediate: yieldToRequests } = require('node:timers/promises');
 
 function installProviderRoutes(app, runtime, { requireAuth, requireAdmin, requireCsrf, runLimiter, configLimiter, historyLimiter, discoverGroups, setNoStore, previewHeaders, signedPreview, previewAncestors }) {
   const store = runtime.providerStore;
@@ -60,31 +61,55 @@ function installProviderRoutes(app, runtime, { requireAuth, requireAdmin, requir
     };
   };
   app.get('/api/admin/provider-config', requireAuth, requireAdmin, handler(async (req, res) => res.json(await adminPayload(req))));
+  app.get('/api/admin/provider-artwork-retention', requireAuth, requireAdmin, handler(async (req, res) => {
+    const limit = Number(req.query.limit);
+    if (typeof req.query.limit !== 'string' || !/^\d+$/.test(req.query.limit) || !Number.isSafeInteger(limit) || limit < 1) throw invalid('作品保留上限必须为正整数');
+    res.json({ excess: store.artworkExcess(limit) });
+  }));
   app.put('/api/admin/provider-config', requireAuth, requireAdmin, requireCsrf, configLimiter, handler(async (req, res) => {
     const prepared = runtime.providerDetection.prepareConfiguration(req.body, await discoverGroups(req, runtime));
+    const previousRetention = store.configuration().providers.manxue.artwork_retention || 20;
     if (!store.save(prepared.input, prepared.groups)) throw new AppError('PROVIDER_CONFIG_CONFLICT', '配置已更新，请刷新后重试', { status: 409 });
     runtime.providerDetection.configurationChanged();
+    if (prepared.input.providers.manxue.artwork_retention < previousRetention) {
+      for (const { group_id, channel, platform } of store.artworkPartitions()) {
+        try { await store.trimArtworkRetention(group_id, channel, platform); }
+        catch (error) { console.error(JSON.stringify({ event: 'provider_artwork_retention_failed', channel, code: error.code || 'UNKNOWN' })); }
+        await yieldToRequests();
+      }
+      runtime.maintenance?.requestRun?.();
+    }
     res.json(await adminPayload(req));
   }));
   app.get('/api/provider-results', requireAuth, handler(async (req, res) => {
     const channel = req.query.channel || 'candy';
     if (!channels.includes(channel)) throw invalid('未知检测类别');
     await runtime.auth.refreshUser(req.auth);
-    const available = store.visible(await discoverGroups(req, runtime), channel);
-    const metrics = available.length ? await runtime.groupMetrics.getRates([...new Set(store.groups().filter(group => store.enabled(group)).map(group => group.group_id))]) : null;
+    const discovered = await discoverGroups(req, runtime);
     const config = store.configuration();
+    const visible = Object.fromEntries(channels.map(kind => [kind, store.visible(discovered, kind, config)]));
+    const available = visible[channel];
+    const metrics = available.length ? await runtime.groupMetrics.getRates([...new Set(store.groups().filter(group => store.enabled(group, config)).map(group => group.group_id))]) : null;
     res.json({ channel, name: names[channel], server_time: Date.now(), timezone: runtime.config.scheduleTimezone, demo: runtime.config.demoMode,
+      available_channels: channels.filter(kind => visible[kind].length),
+      channel_platforms: Object.fromEntries(channels.map(kind => [kind, [...new Set(visible[kind].map(group => group.platform))]])),
       schedule: config.channels[channel].schedule,
       providers: Object.fromEntries(Object.entries(config.providers).map(([id, value]) => [id, { enabled: value.enabled }])),
       groups: available.map(group => {
         const saved = store.group(group.id, channel);
         const effective = store.effective(saved, config);
-        const history = store.history(group.id, channel, Number.MAX_SAFE_INTEGER, 60);
+        let history = ['creative', 'pelican'].includes(channel)
+          ? store.artworkHistory(group.id, channel, config.providers.manxue.artwork_retention || 20)
+          : store.history(group.id, channel, Number.MAX_SAFE_INTEGER, 60);
+        if (['creative', 'pelican'].includes(channel)) history = history.map(run => run.artwork_available
+          ? { ...run, preview_url: signedPreview(req, `provider-${run.id}`, `/api/provider-results/${run.id}/preview`) } : run);
         return { id: String(group.id), name: group.name, platform: group.platform, rate_multiplier: group.rate_multiplier ?? null,
           cache_stats: metrics ? publicGroupCacheStats(metrics, group.id) : null,
           model: effective.model, schedule: store.schedule(saved, config), next_run_at: saved.next_run_at,
           ...(channel === 'testllm' ? { test_options: { iq_test: true, cache_test: Boolean(effective.cache_test), thinking_test: Boolean(effective.thinking_test) } } : {}),
-          history, latest: history[0] || null, ...store.counts(group.id, channel) };
+          history, latest: ['creative', 'pelican'].includes(channel)
+            ? store.history(group.id, channel, Number.MAX_SAFE_INTEGER, 1)[0] || null : history[0] || null,
+          ...store.counts(group.id, channel) };
       })
     });
   }));
@@ -111,22 +136,25 @@ function installProviderRoutes(app, runtime, { requireAuth, requireAdmin, requir
     const snapshot = JSON.parse(run.snapshot_json);
     const storedResponse = run.response_json ? JSON.parse(run.response_json) : null;
     const { diagnostic, ...publicResponse } = storedResponse || {};
-    const response = storedResponse ? publicResponse : null;
+    const html = publicResponse.result?.html || await store.readArtwork(run);
+    const response = storedResponse || html ? publicResponse : null;
+    if (html) { response.result ||= {}; response.result.html = html; }
     if (Array.isArray(response?.generation_attempts)) {
       const attempts = cleanGenerationAttempts(response.generation_attempts);
       response.generation_attempts = admin ? attempts : attempts.map(({ code, upstream_code, upstream_status, ...progress }) => progress);
     }
-    const summary = runSummary(run);
+    const summary = runSummary({ ...run, reasoning_effort: run.reasoning_effort || snapshot.reasoning_effort, artwork_available: Boolean(html) });
     const path = `${admin ? '/api/admin' : '/api'}/provider-results/${run.id}/preview`;
     res.json({ ...summary, response,
-      settings: { model: run.model, protocol: snapshot.protocol || null, reasoning_effort: snapshot.reasoning_effort || null, service_tier: snapshot.service_tier || null, cache_test: snapshot.cache_test ?? null, thinking_test: snapshot.thinking_test ?? null,
+      settings: { model: run.model, protocol: snapshot.protocol || null, reasoning_effort: run.reasoning_effort || snapshot.reasoning_effort || null, service_tier: snapshot.service_tier || null, cache_test: snapshot.cache_test ?? null, thinking_test: snapshot.thinking_test ?? null,
         ...(run.channel === 'pelican' ? { execution_method: snapshot.execution_method || summary.method || 'remote_pelican' } : {}) },
       ...(admin && diagnostic ? { diagnostic: sanitizeReviewDiagnostic(diagnostic) } : {}),
-      preview_url: response?.result?.html ? signedPreview(req, `provider-${run.id}`, path) : null });
+      preview_url: html ? signedPreview(req, `provider-${run.id}`, path) : null });
   };
   const preview = async (req, res, admin = false) => {
     const run = await requireRun(req, admin);
-    const html = run.response_json && JSON.parse(run.response_json).result?.html;
+    const html = (run.response_json && JSON.parse(run.response_json).result?.html)
+      || await store.readArtwork(run);
     if (!html) throw missing();
     previewHeaders(res, previewAncestors(req, `provider-${run.id}`));
     res.type('html').send(req.query.fit === '1' ? fittedArtwork(html) : html);

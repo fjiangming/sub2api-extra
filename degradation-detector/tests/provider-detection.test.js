@@ -14,7 +14,7 @@ const groups = [{ id: '1', name: 'GPT first', platform: 'openai' }, { id: '2', n
 function input(revision = 0) {
   const value = { revision, ...defaultConfiguration(), groups: [] };
   for (const provider of Object.values(value.providers)) provider.enabled = true;
-  for (const channel of channels) {
+  for (const channel of channels.filter(channel => channel !== 'creative')) {
     value.channels[channel].enabled = true;
     value.channels[channel].defaults.target_url = 'https://relay.example.com/v1';
     for (const group of groups) value.groups.push({ id: group.id, channel, enabled: true, override: null, key: `sk-provider-${channel}-${group.id}-1234567890` });
@@ -77,7 +77,8 @@ test('candy keeps direct generation and pelican submits locally saved HTML witho
   assert.equal(posts[1].body.api_key, 'not-used-for-html-classification');
   assert.equal(posts[1].apiKey, undefined);
   const result = JSON.parse(providers.run(pelican.id).response_json);
-  assert.equal(result.result.html, posts[1].body.html, 'classification must not overwrite the generated source');
+  assert.equal(result.result.html, null, 'the completed HTML is stored outside SQLite');
+  assert.equal(await providers.readArtwork(providers.run(pelican.id)), posts[1].body.html, 'classification must not overwrite the generated source');
   assert.equal(result.result.output_tokens, 42);
   assert.match(result.prompt, /鹈鹕骑自行车/);
   assert.equal(store.db.serialize().includes(Buffer.from('sk-provider-candy-1-1234567890')), false);
@@ -218,7 +219,7 @@ test('config validation retains keys after address edits, rejects duplicates and
   next.groups.forEach(group => delete group.key);
   next.channels.candy.defaults.target_url = 'https://other.example.com/v1';
   const changed = service.prepareConfiguration(next, groups);
-  assert.equal(changed.groups[0].key_cipher, providers.group('1', 'candy').key_cipher);
+  assert.equal(changed.groups[0].key_cipher, providers.group(changed.groups[0].group_id, changed.groups[0].channel).key_cipher);
   assert.equal(providers.configuration().revision, 1);
   next.channels.candy.defaults.target_url = 'https://relay.example.com/v1';
   next.groups.find(group => group.id === '2' && group.channel === 'candy').key = 'sk-provider-candy-1-1234567890';
@@ -249,7 +250,7 @@ test('website and upstream edits retain legacy keys including omitted groups, us
   const next = input(1); next.groups = [];
   next.providers.manxue.api_url = 'https://new-manxue.example.com/tests';
   next.providers.testllm.api_url = 'https://new-testllm.example.com';
-  for (const channel of channels) next.channels[channel].defaults.target_url = 'https://new-relay.example.com/v1';
+  for (const channel of channels.filter(channel => channel !== 'creative')) next.channels[channel].defaults.target_url = 'https://new-relay.example.com/v1';
   next.channels.testllm.defaults.cache_test = false; next.channels.testllm.defaults.thinking_test = false;
   const prepared = service.prepareConfiguration(next, groups);
   assert(providers.save(prepared.input, prepared.groups));
@@ -263,7 +264,7 @@ test('website and upstream edits retain legacy keys including omitted groups, us
   await service.execute(providers.run(stale.id));
   assert.equal(providers.run(stale.id).error_code, 'PROVIDER_CONFIG_CHANGED');
   assert.equal(posts.length, 0);
-  for (const channel of channels) {
+  for (const channel of channels.filter(channel => channel !== 'creative')) {
     const run = service.enqueue('1', channel);
     await service.execute(providers.run(run.id));
     const saved = providers.run(run.id);
@@ -288,7 +289,7 @@ test('AI platform parameters govern all its groups and detectors while isolating
   } });
   const discovered = [...groups, { id: '3', name: 'GPT third', platform: 'openai' }];
   const legacy = input(1);
-  for (const channel of channels) {
+  for (const channel of channels.filter(channel => channel !== 'creative')) {
     legacy.groups.find(group => group.id === '1' && group.channel === channel).override = { ...legacy.channels[channel].defaults, model: `legacy-${channel}` };
     legacy.groups.push({ id: '3', channel, enabled: true, override: null, key: `sk-provider-${channel}-3-1234567890` });
   }
@@ -299,7 +300,7 @@ test('AI platform parameters govern all its groups and detectors while isolating
     service_tier: 'priority', cache_test: false, thinking_test: false
   } })) };
   prepared = service.prepareConfiguration(next, discovered); providers.save(prepared.input, prepared.groups);
-  for (const group of discovered) for (const channel of channels) {
+  for (const group of discovered) for (const channel of channels.filter(channel => channel !== 'creative')) {
     const saved = providers.group(group.id, channel);
     assert.equal(saved.override_json, null, 'omitted legacy overrides must be cleared when the platform is unified');
     assert.equal(saved.key_cipher, before.find(old => old.group_id === group.id && old.channel === channel).key_cipher);
@@ -322,7 +323,7 @@ test('legacy configurations and independent models survive unrelated saves until
   const { service, providers, store } = setup(t);
   const legacy = input(1); delete legacy.platforms;
   legacy.groups.forEach(group => delete group.key);
-  legacy.groups[0].override = { ...legacy.channels.candy.defaults, model: 'legacy-group-model' };
+  legacy.groups.find(group => group.channel === 'candy' && group.id === '1').override = { ...legacy.channels.candy.defaults, model: 'legacy-group-model' };
   let prepared = service.prepareConfiguration(legacy, groups); providers.save(prepared.input, prepared.groups);
   const stored = providers.configuration(); delete stored.revision; delete stored.platforms;
   providers.db.prepare('UPDATE degradation_provider_settings SET config_json=? WHERE id=1').run(JSON.stringify(stored));

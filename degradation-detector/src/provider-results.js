@@ -62,7 +62,8 @@ function cleanReport(data, mode) {
 
 function conclusion(channel, response) {
   if (channel === 'candy') return ({ passed: 'passed', incorrect: 'failed', error: 'error' })[response?.candy?.status] || 'unknown';
-  if (channel === 'pelican') return ({ normal: 'passed', degraded: 'failed', suspicious: 'failed', unknown: 'unknown' })[response?.assessment?.quality] || 'unknown';
+  if (channel === 'creative' && response?.assessment?.label === '参考') return 'unknown';
+  if (channel === 'pelican' || channel === 'creative') return ({ normal: 'passed', degraded: 'failed', suspicious: 'failed', unknown: 'unknown' })[response?.assessment?.quality] || 'unknown';
   return ({ excellent: 'passed', high: 'passed', normal: 'failed', failed: 'error', timeout: 'error' })[response?.iq?.level] || 'unknown';
 }
 
@@ -73,6 +74,8 @@ function runSummary(row) {
     id: row.id, group_id: row.group_id, channel: row.channel, model: row.model,
     status: row.status, conclusion: row.conclusion, reason: row.reason || null, trigger: row.trigger_type,
     created_at: row.created_at, started_at: row.started_at, finished_at: row.finished_at, duration_ms: row.duration_ms,
+    ...(row.channel === 'creative' || row.channel === 'pelican' ? { artwork_available: Boolean(row.artwork_available) } : {}),
+    ...(typeof row.reasoning_effort === 'string' ? { reasoning_effort: row.reasoning_effort } : {}),
     ...response
   };
 }

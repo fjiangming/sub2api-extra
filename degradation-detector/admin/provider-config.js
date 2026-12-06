@@ -1,7 +1,7 @@
 (() => {
   'use strict';
   const { esc, icon, names, badge, stamp, openHistory, icons } = window.ProviderUI;
-  const channels = ['candy', 'pelican', 'testllm'];
+  const channels = ['creative', 'pelican', 'candy', 'testllm'];
   const providerNames = { manxue: '满血 AI', testllm: 'TestLLM' };
   const platformNames = { openai: 'ChatGPT', anthropic: 'Claude', gemini: 'Gemini' };
   const efforts = ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'];
@@ -14,7 +14,7 @@
   function toast(message, type) {
     lastToast?.remove(); context.toast(message, type); lastToast = $('toast-region').lastElementChild;
   }
-  const kinds = (provider = state.provider) => provider === 'manxue' ? ['candy', 'pelican'] : ['testllm'];
+  const kinds = (provider = state.provider) => provider === 'manxue' ? ['creative', 'pelican', 'candy'] : ['testllm'];
   const currentAI = () => state.selected[state.provider];
   const scopes = () => state.data.provider_platforms.filter(item => item.provider === state.provider);
   const scope = () => scopes().find(item => item.id === currentAI());
@@ -34,13 +34,15 @@
   const check = (label, name, value, extra = '') => `<label class="pc-check"><input type="checkbox" name="${name}" ${value ? 'checked' : ''} ${extra}><span>${esc(label)}</span></label>`;
   const toggle = (label, name, value, extra = '') => `<label class="pc-switch"><input type="checkbox" name="${name}" ${value ? 'checked' : ''} ${extra}><span>${esc(label)}</span></label>`;
   const mode = (name, value, options) => `<div class="pc-segmented" role="radiogroup" aria-label="${name === 'parameter_mode' ? '分组参数来源' : '计划模式'}">${options.map(([id, text]) => `<label><input type="radio" name="${name}" value="${id}" ${value === id ? 'checked' : ''}>${esc(text)}</label>`).join('')}</div>`;
-  function effortField(value, token) {
+  function effortField(value, token, channel) {
     const custom = !efforts.includes(value);
-    return `<div class="pc-field"><label for="pc-effort-${token}">思考等级</label><select id="pc-effort-${token}" name="reasoning_effort_preset" data-pc-effort>${[...efforts, 'custom'].map(effort => `<option value="${effort}" ${(custom ? 'custom' : value) === effort ? 'selected' : ''}>${effort === 'custom' ? '自定义' : effort}</option>`).join('')}</select><input name="reasoning_effort" value="${esc(value)}" maxlength="64" required aria-label="自定义思考等级" ${custom ? '' : 'hidden disabled'}></div>`;
+    const hint = channel === 'creative' ? '满血 AI 官方自由创作支持 low、medium、high，兼容接口以服务方支持为准。'
+      : channel === 'pelican' ? '鹈鹕由上游网关生成作品，实际支持的等级取决于所选模型。' : '';
+    return `<div class="pc-field"><label for="pc-effort-${token}">思考等级</label><select id="pc-effort-${token}" name="reasoning_effort_preset" data-pc-effort ${hint ? `aria-describedby="pc-effort-hint-${token}"` : ''}>${[...efforts, 'custom'].map(effort => `<option value="${effort}" ${(custom ? 'custom' : value) === effort ? 'selected' : ''}>${effort === 'custom' ? '手动输入' : effort}</option>`).join('')}</select><input name="reasoning_effort" value="${esc(value)}" maxlength="64" required aria-label="自定义思考等级" ${custom ? '' : 'hidden disabled'}>${hint ? `<small class="p-muted" id="pc-effort-hint-${token}">${hint}</small>` : ''}</div>`;
   }
   function parameterFields(params, token, required = false, withTimeout = false) {
     return `<div class="pc-fields">${input('上游 API 地址', 'target_url', params.target_url, 'url', `${required ? 'required' : ''} maxlength="2048"`)}${input('检测模型', 'model', params.model, 'text', `${required ? 'required' : ''} maxlength="200"`)}${state.provider === 'manxue'
-      ? effortField(params.reasoning_effort, token) + select('服务档位', 'service_tier', params.service_tier, [['', '默认'], ['priority', 'Fast / priority'], ['ultrafast', 'UltraFast / ultrafast']])
+      ? effortField(params.reasoning_effort, token, state.modal?.channel) + select('服务档位', 'service_tier', params.service_tier, [['', '默认'], ['priority', 'Fast / priority'], ['ultrafast', 'UltraFast / ultrafast']])
       : select('请求协议', 'protocol', params.protocol, [['gpt', 'GPT'], ['claude', 'Claude']])}${withTimeout ? input('单次超时（秒）', 'timeout_seconds', params.timeout_seconds, 'number', 'required min="30" max="1800"') : ''}</div>${state.provider === 'testllm' ? `<div class="pc-checks">${check('推理检测', 'iq_test', true, 'disabled')}${check('缓存检测', 'cache_test', params.cache_test)}${check('思考与签名检测', 'thinking_test', params.thinking_test)}</div>` : ''}`;
   }
   function planFields(plan, token) {
@@ -68,7 +70,11 @@
   }
   function capture() {
     const provider = $('pc-provider-form');
-    if (provider) { const value = state.data.providers[state.provider]; value.enabled = provider.elements.provider_enabled.checked; value.api_url = provider.elements.api_url.value.trim(); }
+    if (provider) {
+      const value = state.data.providers[state.provider];
+      value.enabled = provider.elements.provider_enabled.checked; value.api_url = provider.elements.api_url.value.trim();
+      if (state.provider === 'manxue') value.artwork_retention = Number(provider.elements.artwork_retention.value);
+    }
     const form = $('pc-platform-form'); if (!form) return;
     const value = scope(); value.enabled = form.elements.platform_enabled.checked;
     value.params = readParams(form.querySelector('[data-pc-shared-common]'), value.params);
@@ -85,7 +91,7 @@
     const value = scope();
     const required = value.enabled && state.data.providers[state.provider].enabled;
     const parameters = state.provider === 'manxue'
-      ? `<div class="pc-fields" data-pc-shared-common>${input('上游 API 地址', 'target_url', value.params.target_url, 'url', `${required ? 'required' : ''} maxlength="2048"`)}${select('服务档位', 'service_tier', value.params.service_tier, [['', '默认'], ['priority', 'Fast / priority'], ['ultrafast', 'UltraFast / ultrafast']])}</div><div class="pc-question-parameters">${kinds().map(channel => `<section data-pc-test-params="${channel}"><h4>${names[channel]}</h4><div class="pc-fields">${input('检测模型', 'model', value.test_params[channel].model, 'text', `${required && value.tests[channel] ? 'required' : ''} maxlength="200"`)}${effortField(value.test_params[channel].reasoning_effort, 'shared-' + channel)}</div></section>`).join('')}</div>`
+      ? `<div class="pc-fields" data-pc-shared-common>${input('上游 API 地址', 'target_url', value.params.target_url, 'url', `${required ? 'required' : ''} maxlength="2048"`)}${select('服务档位', 'service_tier', value.params.service_tier, [['', '默认'], ['priority', 'Fast / priority'], ['ultrafast', 'UltraFast / ultrafast']])}</div><div class="pc-question-parameters">${kinds().map(channel => `<section data-pc-test-params="${channel}"><h4>${names[channel]}</h4><div class="pc-fields">${input('检测模型', 'model', value.test_params[channel].model, 'text', `${required && value.tests[channel] ? 'required' : ''} maxlength="200"`)}${effortField(value.test_params[channel].reasoning_effort, 'shared-' + channel, channel)}</div></section>`).join('')}</div>`
       : `<div data-pc-shared-common>${parameterFields(value.params, 'shared', required)}</div>`;
     return `<form id="pc-platform-form" autocomplete="off"><section class="pc-section pc-shared"><div class="pc-section-head"><div><h3>${esc(platformNames[currentAI()] || currentAI())} 共享检测参数</h3><p class="pc-subtitle">${providerNames[state.provider]} · ${groups().length} 个分组</p></div>${toggle('启用此 AI 平台', 'platform_enabled', value.enabled)}</div>${value.tests ? `<div class="pc-checks">${kinds().map(channel => check(names[channel], channel, value.tests[channel])).join('')}</div>` : ''}${parameters}<details class="pc-advanced" ${state.advanced.has(`${state.provider}:${currentAI()}`) ? 'open' : ''}><summary>运行设置与自动计划</summary><div class="pc-fields">${input('单次超时（秒）', 'timeout_seconds', value.params.timeout_seconds, 'number', 'required min="30" max="1800"')}${input('平台并发上限', 'concurrency', value.concurrency, 'number', 'required min="1" max="4"')}</div><p class="pc-note">第三方检测总并发上限 ${state.data.total_concurrency} · ${esc(state.data.timezone)}</p>${planFields(value.schedule, 'shared')}</details></section></form>`;
   }
@@ -107,7 +113,7 @@
     if (!scopes().some(item => item.id === currentAI())) state.selected[state.provider] = scopes()[0]?.id || '';
     if (!kinds().includes(state.channel)) state.channel = kinds()[0];
     const value = state.data.providers[state.provider];
-    $('provider-config').innerHTML = `<header class="pc-heading"><div><h2>第三方降智检测</h2><span class="p-muted">${state.data.demo ? '演示配置 · ' : ''}${state.data.groups.length} 个可管理分组 · ${esc(state.data.timezone)}</span></div><div class="pc-actions"><button id="pc-reload" class="icon-button" type="button" title="重新读取配置" aria-label="重新读取配置">${icon('refresh-cw')}</button><button id="pc-save" class="button primary" type="button" ${state.saving ? 'disabled' : ''}>${icon('save')}<span id="pc-save-label">${state.dirty ? '保存更改' : '保存三方配置'}</span></button></div></header><div class="pc-level"><b>01</b>检测平台</div><nav class="p-tabs pc-provider-tabs" role="tablist" aria-label="检测平台">${Object.keys(providerNames).map(id => `<button type="button" id="pc-provider-${id}" data-pc-provider="${id}" role="tab" aria-controls="pc-provider-panel" aria-selected="${state.provider === id}" tabindex="${state.provider === id ? 0 : -1}">${icon(id === 'manxue' ? 'candy' : 'brain-circuit')}${providerNames[id]}</button>`).join('')}</nav><section id="pc-provider-panel" role="tabpanel" aria-labelledby="pc-provider-${state.provider}"><form id="pc-provider-form" autocomplete="off"><section class="pc-section"><div class="pc-section-head"><h3>${providerNames[state.provider]} 接口设置 <span class="pc-tag">全部 AI 平台共用</span></h3>${toggle('启用', 'provider_enabled', value.enabled)}</div><div class="pc-endpoint">${input(state.provider === 'manxue' ? '任务接口地址' : '服务地址', 'api_url', value.api_url, 'url', `${value.enabled ? 'required' : ''} maxlength="2048"`)}</div></section></form><div class="pc-level"><b>02</b>AI 模型平台</div><nav class="p-tabs pc-platform-tabs" role="tablist" aria-label="AI 模型平台">${scopes().map(item => `<button type="button" id="pc-platform-${esc(item.id)}" data-pc-platform="${esc(item.id)}" role="tab" aria-controls="pc-platform-panel" aria-selected="${item.id === currentAI()}" tabindex="${item.id === currentAI() ? 0 : -1}">${icon(item.id === 'anthropic' ? 'sparkles' : item.id === 'gemini' ? 'gem' : 'bot')}${esc(platformNames[item.id] || item.id)}<span class="pc-tab-count">${state.data.groups.filter(group => group.platform === item.id).length}</span></button>`).join('')}</nav><section id="pc-platform-panel" role="tabpanel" aria-labelledby="pc-platform-${esc(currentAI())}">${scope() ? sharedView() + groupsView() : '<p class="pc-note">暂无支持此检测的可管理分组。</p>'}</section></section>`;
+    $('provider-config').innerHTML = `<header class="pc-heading"><div><h2>第三方降智检测</h2><span class="p-muted">${state.data.demo ? '演示配置 · ' : ''}${state.data.groups.length} 个可管理分组 · ${esc(state.data.timezone)}</span></div><div class="pc-actions"><button id="pc-reload" class="icon-button" type="button" title="重新读取配置" aria-label="重新读取配置">${icon('refresh-cw')}</button><button id="pc-save" class="button primary" type="button" ${state.saving ? 'disabled' : ''}>${icon('save')}<span id="pc-save-label">${state.dirty ? '保存更改' : '保存三方配置'}</span></button></div></header><div class="pc-level"><b>01</b>检测平台</div><nav class="p-tabs pc-provider-tabs" role="tablist" aria-label="检测平台">${Object.keys(providerNames).map(id => `<button type="button" id="pc-provider-${id}" data-pc-provider="${id}" role="tab" aria-controls="pc-provider-panel" aria-selected="${state.provider === id}" tabindex="${state.provider === id ? 0 : -1}">${icon(id === 'manxue' ? 'candy' : 'brain-circuit')}${providerNames[id]}</button>`).join('')}</nav><section id="pc-provider-panel" role="tabpanel" aria-labelledby="pc-provider-${state.provider}"><form id="pc-provider-form" autocomplete="off"><section class="pc-section"><div class="pc-section-head"><h3>${providerNames[state.provider]} 接口设置 <span class="pc-tag">全部 AI 平台共用</span></h3>${toggle('启用', 'provider_enabled', value.enabled)}</div><div class="pc-endpoint"><div class="pc-fields">${input(state.provider === 'manxue' ? '任务接口地址' : '服务地址', 'api_url', value.api_url, 'url', `${value.enabled ? 'required' : ''} maxlength="2048"`)}${state.provider === 'manxue' ? input('作品墙每分组保留上限', 'artwork_retention', value.artwork_retention, 'number', 'required min="1" step="1"') : ''}</div>${state.provider === 'manxue' ? '<p class="pc-note">满血 AI 的所有内部平台共用上限。自由创作和鹈鹕按平台、分组和题型独立保留，默认 20 件。超额时清理最早的作品数据，检测摘要仍保留。</p>' : ''}</div></section></form><div class="pc-level"><b>02</b>AI 模型平台</div><nav class="p-tabs pc-platform-tabs" role="tablist" aria-label="AI 模型平台">${scopes().map(item => `<button type="button" id="pc-platform-${esc(item.id)}" data-pc-platform="${esc(item.id)}" role="tab" aria-controls="pc-platform-panel" aria-selected="${item.id === currentAI()}" tabindex="${item.id === currentAI() ? 0 : -1}">${icon(item.id === 'anthropic' ? 'sparkles' : item.id === 'gemini' ? 'gem' : 'bot')}${esc(platformNames[item.id] || item.id)}<span class="pc-tab-count">${state.data.groups.filter(group => group.platform === item.id).length}</span></button>`).join('')}</nav><section id="pc-platform-panel" role="tabpanel" aria-labelledby="pc-platform-${esc(currentAI())}">${scope() ? sharedView() + groupsView() : '<p class="pc-note">暂无支持此检测的可管理分组。</p>'}</section></section>`;
     $('pc-save').onclick = save;
     $('pc-reload').onclick = async () => { if (!state.dirty || confirm('放弃尚未保存的三方配置并重新读取？')) await load().catch(handleError); };
     const advanced = document.querySelector('#pc-platform-form .pc-advanced');
@@ -125,9 +131,13 @@
       })) };
   }
   function adopt(data) {
+    state.savedArtworkRetention = data.providers.manxue.artwork_retention;
     data.provider_platforms = data.hierarchy_platforms;
-    for (const value of data.provider_platforms) if (value.provider === 'manxue' && !value.test_params) {
-      value.test_params = Object.fromEntries(kinds('manxue').map(channel => [channel, { model: value.params.model, reasoning_effort: value.params.reasoning_effort }]));
+    for (const value of data.provider_platforms) if (value.provider === 'manxue') {
+      value.tests ||= { creative: false, candy: true, pelican: true };
+      value.tests.creative ??= false;
+      value.test_params ||= {};
+      for (const channel of kinds('manxue')) value.test_params[channel] ||= { model: value.params.model || 'gpt-6-astra', reasoning_effort: value.params.reasoning_effort || 'low' };
     }
     for (const group of data.groups) for (const channel of channels) group.configurations[channel].override = group.configurations[channel].hierarchy_override;
     state.data = data; state.dirty = false; render();
@@ -138,9 +148,19 @@
   }
   async function save() {
     if (state.saving || state.running || !valid()) return;
-    const body = payload(); state.saving = true;
+    const body = payload();
+    const oldRetention = state.savedArtworkRetention || 20;
+    state.saving = true;
     $('provider-config').querySelectorAll('input,select,button').forEach(control => { control.disabled = true; });
-    try { adopt(await context.api('/api/admin/provider-config', { method: 'PUT', body, mutation: true })); toast('第三方检测配置已保存'); }
+    try {
+      const limit = body.providers.manxue.artwork_retention;
+      if (limit < oldRetention) {
+        const { excess } = await context.api(`/api/admin/provider-artwork-retention?limit=${limit}`);
+        if (!confirm(`作品保留上限将从 ${oldRetention} 降到 ${limit}。当前有 ${excess} 件超额作品，保存后清理源码和预览，保留检测摘要。继续保存？`)) return;
+      }
+      adopt(await context.api('/api/admin/provider-config', { method: 'PUT', body, mutation: true }));
+      toast('第三方检测配置已保存');
+    }
     catch (error) { handleError(error); }
     finally { state.saving = false; render(); }
   }
