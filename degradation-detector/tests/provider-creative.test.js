@@ -120,7 +120,7 @@ test('official creative preserves reference artwork and rejects unsupported effo
   assert.equal(providers.save(input, []), true);
   await service.execute(providers.run(service.enqueue(group.id, 'creative').id));
   const [reference] = providers.artworkHistory(group.id, 'creative');
-  assert.equal(reference.conclusion, 'unknown');
+  assert.equal(reference.conclusion, 'reference');
   assert.equal(await providers.readArtwork(providers.run(reference.id)), html);
   assert.equal(JSON.parse(providers.run(reference.id).response_json).prompt, 'original prompt');
 
@@ -130,7 +130,168 @@ test('official creative preserves reference artwork and rejects unsupported effo
   const unsupported = service.enqueue(group.id, 'creative');
   await service.execute(providers.run(unsupported.id));
   assert.equal(providers.run(unsupported.id).error_code, 'PROVIDER_CREATIVE_EFFORT_UNSUPPORTED');
+  assert.match(providers.run(unsupported.id).reason, /low、medium、high/);
   assert.equal(requests, 1);
+});
+
+test('historical creative reference results are readable without rewriting their verdict, snapshot or artwork', async t => {
+  const { providers } = setup(t, async () => { throw new Error('No upstream requests expected'); });
+  const ids = [];
+  for (const quality of ['normal', 'degraded', 'suspicious', 'unknown']) {
+    const run = providers.create(providers.group(group.id, 'creative'));
+    await providers.saveArtwork(run.id, html);
+    providers.response(run.id, { status: 'succeeded', assessment: { quality, label: '参考', reason: 'classification training scope' }, result: { html: null } });
+    providers.finish(run.id, 'completed');
+    providers.db.prepare('UPDATE degradation_provider_runs SET conclusion=? WHERE id=?').run('unknown', run.id);
+    ids.push(run.id);
+  }
+  const before = ids.map(id => providers.run(id));
+  for (const run of providers.artworkHistory(group.id, 'creative')) {
+    assert.equal(run.conclusion, 'reference');
+    assert.equal(await providers.readArtwork(providers.run(run.id)), html);
+  }
+  assert(providers.history(group.id, 'creative').every(run => run.conclusion === 'reference'));
+  assert.deepEqual(ids.map(id => providers.run(id)), before);
+  assert.equal(providers.counts(group.id, 'creative').passed, 0);
+  assert.equal(providers.counts(group.id, 'creative').failed, 0);
+  const error = providers.create(providers.group(group.id, 'creative'));
+  providers.response(error.id, { assessment: { quality: 'normal', label: '参考' } });
+  providers.finish(error.id, 'error');
+  assert.equal(providers.history(group.id, 'creative')[0].conclusion, 'error');
+});
+
+test('confirmed official creative timeouts get one persisted recovery with a new idempotency key and the same parameters', async t => {
+  const calls = [], waits = [];
+  const { providers, service } = setup(t, async (url, options) => {
+    calls.push({ url, ...options });
+    if (options.method === 'POST') return { id: calls.filter(call => call.method === 'POST').length === 1 ? 'timed-out' : 'recovered', benchmark: 'creative', status: 'running' };
+    if (url.endsWith('/timed-out')) return { id: 'timed-out', benchmark: 'creative', status: 'failed', phase: 'complete', error: '检测请求超时，请重新检测' };
+    return { id: 'recovered', benchmark: 'creative', status: 'succeeded', assessment: { quality: 'normal', label: '正常' }, result: { html } };
+  });
+  service.sleep = async ms => {
+    waits.push(ms);
+    const run = providers.history(group.id, 'creative')[0];
+    const part = JSON.parse(providers.run(run.id).parts_json).creative;
+    assert.equal(part.state, 'retry_wait');
+    assert.equal(part.failed_remote_id, 'timed-out');
+    assert.equal(part.recovery_attempts, 1);
+  };
+  const queued = service.enqueue(group.id, 'creative');
+  await service.execute(providers.run(queued.id));
+  const saved = providers.run(queued.id), response = JSON.parse(saved.response_json);
+  assert.equal(saved.status, 'completed'); assert.equal(saved.conclusion, 'passed');
+  const posts = calls.filter(call => call.method === 'POST');
+  assert.equal(posts.length, 2); assert.equal(waits.length, 1); assert(waits[0] > 0 && waits[0] <= 30000);
+  assert.deepEqual(posts[0].body, posts[1].body);
+  assert.notEqual(posts[0].taskKey, posts[1].taskKey);
+  assert.equal(posts[1].taskKey, posts[0].taskKey + '-recovery-1');
+  assert.equal(await providers.readArtwork(saved), html);
+  assert.deepEqual(response.generation_attempts.map(attempt => [attempt.kind, attempt.state]), [['initial', 'failed'], ['recovery', 'completed']]);
+  assert.equal(response.generation_attempts[0].outcome_unknown, true);
+  assert.equal(response.generation_attempts[0].code, 'PROVIDER_REMOTE_TIMEOUT');
+  assert.equal(response.diagnostic, undefined);
+});
+
+test('creative timeout recovery is capped, can be disabled and respects the original total deadline', async t => {
+  for (const mode of ['capped', 'disabled', 'deadline']) await t.test(mode, async t => {
+    let posts = 0;
+    const { providers, service, config } = setup(t, async () => ({ id: `timeout-${++posts}`, benchmark: 'creative', status: 'failed', error: '检测请求超时，请重新检测' }));
+    service.sleep = async () => {};
+    config.recoveryRetries = mode === 'disabled' ? 0 : 3;
+    const input = providers.configuration(); input.channels.creative.timeout_seconds = mode === 'deadline' ? 30 : 900; providers.save(input, []);
+    const run = service.enqueue(group.id, 'creative');
+    if (mode === 'deadline') providers.db.prepare('UPDATE degradation_provider_runs SET started_at=? WHERE id=?').run(Date.now() - 29000, run.id);
+    await service.execute(providers.run(run.id));
+    const saved = providers.run(run.id);
+    assert.equal(saved.error_code, 'PROVIDER_REMOTE_TIMEOUT');
+    assert.equal(saved.artifact_path, null);
+    assert.equal(posts, mode === 'capped' ? 2 : 1);
+    assert.match(saved.reason, /超时/);
+    if (mode === 'capped') assert.match(saved.reason, /自动补测 1 次/);
+  });
+});
+
+test('creative resumes the durable timeout recovery and then queries a known recovery id without resubmitting', async t => {
+  const calls = [];
+  const { providers, service } = setup(t, async (url, options) => {
+    calls.push({ url, ...options });
+    return options.method === 'POST' ? { id: 'known-recovery', benchmark: 'creative', status: 'running' }
+      : { id: 'known-recovery', benchmark: 'creative', status: 'succeeded', assessment: { quality: 'normal' }, result: { html } };
+  });
+  const run = service.enqueue(group.id, 'creative');
+  providers.part(run.id, 'creative', { state: 'retry_wait', recovery_attempts: 1, retry_at: Date.now() + 30000, failed_remote_id: 'confirmed-failed' });
+  service.sleep = async () => { service.closed = true; throw new Error('shutdown'); };
+  await service.execute(providers.run(run.id));
+  assert.equal(calls.length, 0);
+  assert.equal(JSON.parse(providers.run(run.id).parts_json).creative.state, 'retry_wait');
+  service.closed = false; service.sleep = async () => {};
+  await service.execute(providers.run(run.id));
+  assert.equal(calls.filter(call => call.method === 'POST').length, 1);
+  assert.match(calls[0].taskKey, /-recovery-1$/);
+  const recovered = providers.run(run.id);
+  providers.db.prepare('UPDATE degradation_provider_runs SET status=?,conclusion=? WHERE id=?').run('running', 'running', run.id);
+  providers.part(run.id, 'creative', { state: 'submitted', recovery_attempts: 1, remote_id: 'known-recovery', failed_remote_id: 'confirmed-failed' });
+  await service.execute(providers.run(run.id));
+  assert.equal(calls.filter(call => call.method === 'POST').length, 1);
+  assert.equal(providers.run(run.id).artifact_path, recovered.artifact_path);
+});
+
+test('creative stops a recovery after configuration changes, and restart never replays an uncertain recovery POST', async t => {
+  for (const mode of ['configuration', 'uncertain-recovery']) await t.test(mode, async t => {
+    let posts = 0;
+    const { store, providers, service } = setup(t, async () => {
+      if (++posts === 2) { service.closed = true; throw new Error('lost recovery response'); }
+      return { id: 'confirmed-timeout', benchmark: 'creative', status: 'failed', error: '检测请求超时，请重新检测' };
+    });
+    service.sleep = async () => {
+      if (mode === 'configuration') {
+        const input = providers.configuration(); input.providers.manxue.enabled = false; providers.save(input, []);
+      }
+    };
+    const run = service.enqueue(group.id, 'creative');
+    await service.execute(providers.run(run.id));
+    if (mode === 'configuration') {
+      assert.equal(posts, 1);
+      assert.equal(providers.run(run.id).error_code, 'PROVIDER_CONFIG_CHANGED');
+    } else {
+      assert.equal(posts, 2);
+      assert.equal(JSON.parse(providers.run(run.id).parts_json).creative.state, 'submitting');
+      const reopened = new ProviderStore(store);
+      assert.equal(reopened.run(run.id).error_code, 'SERVICE_RESTARTED');
+      assert.equal(reopened.queued().length, 0);
+      assert.equal(JSON.parse(reopened.run(run.id).parts_json).creative.recovery_attempts, 1);
+      await reopened.close();
+    }
+  });
+});
+
+test('creative never resubmits ambiguous submissions, expired jobs, non-timeout failures or mismatched tasks', async t => {
+  const fixtures = [
+    { name: 'lost POST response', request: () => { throw new Error('ECONNRESET'); } },
+    { name: 'authentication failure', data: { id: 'failed', benchmark: 'creative', status: 'failed', error: 'Invalid API key' } },
+    { name: 'cancelled timeout', data: { id: 'failed', benchmark: 'creative', status: 'cancelled', error: '检测请求超时，请重新检测' } },
+    { name: 'mismatched benchmark', data: { id: 'failed', benchmark: 'pelican', status: 'failed', error: '检测请求超时，请重新检测' } },
+    { name: 'unknown quality', data: { id: 'failed', benchmark: 'creative', status: 'succeeded', assessment: { quality: 'unknown' }, result: { html } } },
+    { name: 'partial artwork', data: { id: 'failed', benchmark: 'creative', status: 'failed', error: '检测请求超时，请重新检测', result: { html } } },
+    { name: 'expired job', request: (_url, options) => {
+      if (options.method === 'POST') return { id: 'expired', benchmark: 'creative', status: 'running' };
+      throw Object.assign(new Error('REVIEW_HTTP_ERROR'), { httpStatus: 404 });
+    } }
+  ];
+  for (const fixture of fixtures) await t.test(fixture.name, async t => {
+    let posts = 0;
+    const { providers, service } = setup(t, async (url, options) => {
+      if (options.method === 'POST') posts++;
+      return fixture.request ? fixture.request(url, options) : fixture.data;
+    });
+    service.sleep = async () => { throw new Error('unexpected recovery'); };
+    const run = service.enqueue(group.id, 'creative');
+    await service.execute(providers.run(run.id));
+    assert.equal(posts, 1);
+    assert.equal(JSON.parse(providers.run(run.id).parts_json).creative.recovery_attempts, undefined);
+    if (fixture.name === 'unknown quality') assert.equal(providers.run(run.id).conclusion, 'unknown');
+    else assert.equal(providers.run(run.id).status, 'error');
+  });
 });
 
 test('artwork retention deletes generated files only in that platform, group and category', async t => {

@@ -27,20 +27,24 @@ function failure(error, stage, attempts = []) {
     if (code === 'REVIEW_INPUT_TOO_LARGE') return '完整作品超过 1 MiB 的分类上限，未截断或提交' + progress;
     return '作品生成失败，未提交分类' + progress;
   }
+  if (code === 'PROVIDER_CREATIVE_EFFORT_UNSUPPORTED') return '满血 AI 官方自由创作支持 low、medium、high，请调整思考等级';
   if (error.httpStatus === 429) return '第三方限流，已暂停该服务的新提交；本次未自动重发';
   if (stage === 'submit') return '提交未取得可确认的任务编号，未自动重发；请核对第三方任务后再检测';
   if (error.httpStatus === 404) return '第三方任务已失效或不存在，保留已取得的结果';
   if (code === 'REVIEW_URL_UNSAFE') return '检测服务或上游地址未通过公网校验';
   if (['REVIEW_TIMEOUT', 'PROVIDER_TIMEOUT'].includes(code) || error.name === 'AbortError' || error.name === 'TimeoutError') return '检测超时，保留已取得的结果；未重复提交';
   if (code === 'PROVIDER_REMOTE_FAILED') return '第三方检测失败，保留已取得的结果';
-  if (code === 'PROVIDER_CREATIVE_EFFORT_UNSUPPORTED') return '满血 AI 官方自由创作支持 low、medium、high，请调整思考等级';
+  if (code === 'PROVIDER_REMOTE_TIMEOUT') {
+    const recoveries = attempts.filter(attempt => attempt.kind === 'recovery').length;
+    return '满血 AI 生成超时，未取得作品' + (recoveries ? `；已自动补测 ${recoveries} 次` : '') + '；可稍后重新检测';
+  }
   if (code === 'PROVIDER_NO_VERDICT') return '第三方未返回有效检测判定，保留已生成作品';
   return '第三方响应异常或不符合接入协议，保留已取得的结果';
 }
 
 class ProviderDetection {
-  constructor({ config, providerStore, vault, request = requestReviewJson, events = waitForTestLLM, generate = generatePelican, resolve = resolveReviewAddress, pollMs = 3000 }) {
-    Object.assign(this, { config, providerStore, vault, request, events, generate, resolve, pollMs });
+  constructor({ config, providerStore, vault, request = requestReviewJson, events = waitForTestLLM, generate = generatePelican, resolve = resolveReviewAddress, pollMs = 3000, sleep = delay }) {
+    Object.assign(this, { config, providerStore, vault, request, events, generate, resolve, pollMs, sleep });
     this.active = new Map();
     this.timer = null;
     this.closed = false;
@@ -289,6 +293,85 @@ class ProviderDetection {
       data = null;
     }
   }
+  async executeCreative({ run, snapshot, key, signal, response, check, json, read, setStage, official }) {
+    const store = this.providerStore;
+    let part = JSON.parse(store.run(run.id).parts_json).creative || {};
+    let data;
+    response.method = 'remote_creative';
+    response.generation_attempts = cleanGenerationAttempts(response.generation_attempts, [key]);
+    const attempts = response.generation_attempts;
+    if (part.remote_id && !attempts.length) attempts.push({ number: 1, kind: part.recovery_attempts ? 'recovery' : 'initial', state: 'running', started_at: run.started_at });
+    while (true) {
+      check();
+      if (part.state === 'submitting') throw new Error('PROVIDER_SUBMISSION_UNKNOWN');
+      if (!part.remote_id) {
+        if (part.state === 'retry_wait') {
+          setStage('poll');
+          await this.sleep(Math.max(0, part.retry_at - Date.now()), undefined, { signal });
+          check();
+        }
+        setStage('submit');
+        if (official && !['low', 'medium', 'high'].includes(snapshot.reasoning_effort)) throw new Error('PROVIDER_CREATIVE_EFFORT_UNSUPPORTED');
+        if (store.throttled(run.channel)) throw new Error('PROVIDER_THROTTLED');
+        attempts.push({ number: attempts.length + 1, kind: part.recovery_attempts ? 'recovery' : 'initial', state: 'running', started_at: Date.now() });
+        response.status = 'running'; response.phase = 'generating';
+        part = { ...part, state: 'submitting' };
+        store.db.transaction(() => { store.response(run.id, response); store.part(run.id, 'creative', part); })();
+        const body = { benchmark: 'creative', base_url: snapshot.target_url, api_key: key, model: snapshot.model,
+          reasoning_effort: snapshot.reasoning_effort, ...(snapshot.service_tier ? { service_tier: snapshot.service_tier } : {}) };
+        data = await json(snapshot.api_url, { method: 'POST', body,
+          taskKey: `degradation-creative-${run.id}-creative${part.recovery_attempts ? `-recovery-${part.recovery_attempts}` : ''}` });
+        const id = remoteId(data.id);
+        if (!id) throw new Error('PROVIDER_RESPONSE_INVALID');
+        part = { ...part, state: 'submitted', remote_id: id };
+        store.part(run.id, 'creative', part);
+        if (data.status == null) data = null;
+      }
+      setStage('poll');
+      if (!data) data = await read(() => json(`${snapshot.api_url}/${part.remote_id}`, { method: 'GET' }));
+      if ((official || data.id != null) && data.id !== part.remote_id ||
+          (official || data.benchmark != null) && data.benchmark !== 'creative') throw new Error('PROVIDER_TASK_MISMATCH');
+      if (data.status === 'succeeded') {
+        const cleaned = cleanManxue(data, [key]);
+        if (!cleaned.result?.html) throw new Error('PROVIDER_NO_VERDICT');
+        if (official && snapshot.model !== 'gpt-6-astra' && cleaned.assessment) cleaned.assessment.label = '参考';
+        await store.saveArtwork(run.id, cleaned.result.html);
+        cleaned.result.html = null;
+        if (attempts.length) Object.assign(attempts.at(-1), { state: 'completed', finished_at: Date.now() });
+        Object.assign(response, cleaned);
+        delete response.diagnostic;
+        store.db.transaction(() => {
+          store.response(run.id, response);
+          store.part(run.id, 'creative', { ...part, state: 'done' });
+        })();
+        if (!validCreativeVerdict(cleaned)) throw new Error('PROVIDER_NO_VERDICT');
+        return;
+      }
+      if (['failed', 'error', 'cancelled', 'canceled'].includes(data.status)) {
+        const message = typeof data.error === 'string' ? data.error : data.error?.message;
+        const timedOut = official && data.status === 'failed' && !data.result?.html && !data.assessment && message === '检测请求超时，请重新检测';
+        const error = new ReviewError(timedOut ? 'PROVIDER_REMOTE_TIMEOUT' : 'PROVIDER_REMOTE_FAILED', {
+          diagnostic: { provider_code: data.error?.code, provider_message: message }
+        });
+        Object.assign(response, cleanManxue(data, [key]));
+        response.diagnostic = sanitizeReviewDiagnostic({ ...error.diagnostic, stage: 'poll' }, [key]);
+        if (attempts.length) Object.assign(attempts.at(-1), { state: 'failed', finished_at: Date.now(), code: error.code, outcome_unknown: timedOut });
+        // Retry only an identified, terminal timeout. Unknown POST outcomes and query errors never enter this path.
+        if (timedOut && this.config.recoveryRetries !== 0 && !part.recovery_attempts && Date.now() + 30000 < run.started_at + snapshot.timeout_seconds * 1000) {
+          if (attempts.length) Object.assign(attempts.at(-1), { next_action: 'recovery', delay_ms: 30000 });
+          part = { state: 'retry_wait', recovery_attempts: 1, failed_remote_id: part.remote_id, retry_at: Date.now() + 30000 };
+          response.phase = 'generating';
+          store.db.transaction(() => { store.response(run.id, response); store.part(run.id, 'creative', part); })();
+          data = null;
+          continue;
+        }
+        throw error;
+      }
+      if (!['queued', 'pending', 'running'].includes(data.status)) throw new Error('PROVIDER_RESPONSE_INVALID');
+      await delay(this.pollMs, undefined, { signal });
+      data = null;
+    }
+  }
   async execute(original, controller = new AbortController()) {
     const store = this.providerStore;
     if (!store.current(original)) { store.finish(original.id, 'error', '配置已变更或停用，任务已停止', 'PROVIDER_CONFIG_CHANGED'); return; }
@@ -345,6 +428,12 @@ class ProviderDetection {
         store.finish(run.id, 'completed');
         return;
       }
+      if (run.channel === 'creative') {
+        await this.executeCreative({ run, snapshot, key, signal, response, check, json, read, setStage: value => { stage = value; }, official: officialCreative });
+        check();
+        store.finish(run.id, 'completed');
+        return;
+      }
       const modes = run.channel === 'testllm' ? ['iq', ...(snapshot.cache_test ? ['cache'] : []), ...(snapshot.thinking_test ? ['think'] : [])] : [run.channel];
       for (const mode of modes) {
         let part = JSON.parse(store.run(run.id).parts_json)[mode];
@@ -354,7 +443,6 @@ class ProviderDetection {
         if (!part?.remote_id) {
           stage = 'submit';
           check();
-          if (officialCreative && !['low', 'medium', 'high'].includes(snapshot.reasoning_effort)) throw new Error('PROVIDER_CREATIVE_EFFORT_UNSUPPORTED');
           if (store.throttled(run.channel)) throw new Error('PROVIDER_THROTTLED');
           store.part(run.id, mode, { state: 'submitting' });
           const body = run.channel === 'testllm'
@@ -393,26 +481,18 @@ class ProviderDetection {
         } else {
           while (true) {
             if (!data) data = await read(() => json(`${snapshot.api_url}/${part.remote_id}`, { method: 'GET' }));
-            if ((officialCreative || data.id != null) && data.id !== part.remote_id ||
-                (officialCreative || data.benchmark != null) && data.benchmark !== mode) throw new Error('PROVIDER_TASK_MISMATCH');
+            if (data.id != null && data.id !== part.remote_id || data.benchmark != null && data.benchmark !== mode) throw new Error('PROVIDER_TASK_MISMATCH');
             if (data.status === 'succeeded') {
               const cleaned = cleanManxue(data, [key]);
-              if (run.channel === 'creative') {
-                if (!cleaned.result?.html) throw new Error('PROVIDER_NO_VERDICT');
-                if (officialCreative && snapshot.model !== 'gpt-6-astra' && cleaned.assessment) {
-                  cleaned.assessment.label = '参考';
-                }
-                await store.saveArtwork(run.id, cleaned.result.html);
-                cleaned.result.html = null;
-              }
               store.db.transaction(() => {
                 store.response(run.id, cleaned);
                 store.part(run.id, mode, { ...part, state: 'done' });
               })();
-              if (run.channel === 'creative' && !validCreativeVerdict(cleaned)) throw new Error('PROVIDER_NO_VERDICT');
               break;
             }
-            if (['failed', 'error', 'cancelled', 'canceled'].includes(data.status)) throw new Error('PROVIDER_REMOTE_FAILED');
+            if (['failed', 'error', 'cancelled', 'canceled'].includes(data.status)) throw new ReviewError('PROVIDER_REMOTE_FAILED', {
+              diagnostic: { provider_code: data.error?.code, provider_message: typeof data.error === 'string' ? data.error : data.error?.message }
+            });
             if (!['queued', 'pending', 'running'].includes(data.status)) throw new Error('PROVIDER_RESPONSE_INVALID');
             await delay(this.pollMs, undefined, { signal });
             data = null;
@@ -427,9 +507,12 @@ class ProviderDetection {
       if (stage !== 'generate' && (error.httpStatus === 429 || error.httpStatus === 503)) store.throttle(providerFor(run.channel), error.retryAfterSeconds || 60);
       const changed = !store.current(run);
       const cause = changed ? new Error('PROVIDER_CONFIG_CHANGED') : signal.aborted ? signal.reason || error : error;
-      if (run.channel === 'pelican' && snapshot.execution_method === PELICAN_METHOD) {
-        response.status = 'failed';
+      if (run.channel !== 'testllm') {
+        if (!response.status || run.channel === 'pelican' && snapshot.execution_method === PELICAN_METHOD) response.status = 'failed';
         response.diagnostic = sanitizeReviewDiagnostic({ ...cause.diagnostic, stage, http_status: cause.httpStatus }, [key]);
+        if (run.channel === 'creative' && response.generation_attempts?.at(-1)?.state === 'running') {
+          Object.assign(response.generation_attempts.at(-1), { state: 'failed', finished_at: Date.now(), code: cause.code || 'PROVIDER_FAILED' });
+        }
         if (response.result?.html) {
           try { await store.saveArtwork(run.id, response.result.html); response.result.html = null; } catch { /* Keep the inline source if durable storage is unavailable. */ }
         }

@@ -42,7 +42,7 @@ function cleanManxue(data, secrets = []) {
     result: object(data.result) ? { html: cleanText(data.result.html, 2 * 1024 * 1024), duration_ms: number(data.result.duration_ms), input_tokens: number(data.result.input_tokens), output_tokens: number(data.result.output_tokens),
       ...(data.method === 'local_html' ? { first_token_ms: number(data.result.first_token_ms) } : {}) } : null,
     prompt: cleanText(data.prompt ?? data.result?.prompt, 100000),
-    ...(data.method === 'local_html' ? { method: 'local_html',
+    ...(['local_html', 'remote_creative'].includes(data.method) ? { method: data.method,
       ...(Array.isArray(data.generation_attempts) ? { generation_attempts: cleanGenerationAttempts(data.generation_attempts, secrets) } : {}) } : {})
   };
 }
@@ -62,7 +62,7 @@ function cleanReport(data, mode) {
 
 function conclusion(channel, response) {
   if (channel === 'candy') return ({ passed: 'passed', incorrect: 'failed', error: 'error' })[response?.candy?.status] || 'unknown';
-  if (channel === 'creative' && response?.assessment?.label === '参考') return 'unknown';
+  if (channel === 'creative' && response?.assessment?.label === '参考') return 'reference';
   if (channel === 'pelican' || channel === 'creative') return ({ normal: 'passed', degraded: 'failed', suspicious: 'failed', unknown: 'unknown' })[response?.assessment?.quality] || 'unknown';
   return ({ excellent: 'passed', high: 'passed', normal: 'failed', failed: 'error', timeout: 'error' })[response?.iq?.level] || 'unknown';
 }
@@ -72,7 +72,8 @@ function runSummary(row) {
   const response = JSON.parse(row.summary_json || '{}');
   return {
     id: row.id, group_id: row.group_id, channel: row.channel, model: row.model,
-    status: row.status, conclusion: row.conclusion, reason: row.reason || null, trigger: row.trigger_type,
+    status: row.status, conclusion: row.status === 'completed' && row.channel === 'creative' && response.assessment?.label === '参考'
+      ? 'reference' : row.conclusion, reason: row.reason || null, trigger: row.trigger_type,
     created_at: row.created_at, started_at: row.started_at, finished_at: row.finished_at, duration_ms: row.duration_ms,
     ...(row.channel === 'creative' || row.channel === 'pelican' ? { artwork_available: Boolean(row.artwork_available) } : {}),
     ...(typeof row.reasoning_effort === 'string' ? { reasoning_effort: row.reasoning_effort } : {}),
@@ -83,7 +84,7 @@ function runSummary(row) {
 function compactResult(channel, response) {
   if (channel === 'testllm') return { iq: response?.iq || null, cache: response?.cache || null, think: response?.think || null, errors: response?.errors || {} };
   return { answer: text(response?.candy?.answer, 500), assessment: response?.assessment || null,
-    ...(response?.method === 'local_html' ? { method: 'local_html' } : {}),
+    ...(['local_html', 'remote_creative'].includes(response?.method) ? { method: response.method } : {}),
     input_tokens: response?.candy?.input_tokens ?? response?.result?.input_tokens ?? null,
     output_tokens: response?.candy?.output_tokens ?? response?.result?.output_tokens ?? null };
 }

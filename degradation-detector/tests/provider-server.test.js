@@ -260,6 +260,57 @@ test('creative results keep the newest retained artworks across later failed run
   assert.equal(store.counts('1', 'creative').total, 4, 'reducing artwork retention does not delete result history');
 });
 
+test('creative API distinguishes historical reference verdicts from unknown results and exposes failure diagnostics only to admins', async t => {
+  const { get, send, runtime, input, admin, user } = await setup(t);
+  input.channels.creative.enabled = true;
+  input.channels.creative.defaults.target_url = 'https://relay.example.com/v1';
+  input.groups.push({ id: '1', channel: 'creative', enabled: true, override: null });
+  assert.equal((await send('/api/admin/provider-config', input, admin, true, 'PUT')).status, 200);
+  const store = runtime.providerStore, detector = runtime.providerDetection;
+  const reference = store.create(store.group('1', 'creative'));
+  const source = '<html><body>historical reference work</body></html>';
+  await store.saveArtwork(reference.id, source);
+  store.response(reference.id, { status: 'succeeded', assessment: { quality: 'normal', label: '参考' }, result: { html: null } });
+  store.finish(reference.id, 'completed');
+  store.db.prepare('UPDATE degradation_provider_runs SET conclusion=? WHERE id=?').run('unknown', reference.id);
+  const before = store.run(reference.id);
+  const unknown = store.create(store.group('1', 'creative'));
+  await store.saveArtwork(unknown.id, source);
+  store.response(unknown.id, { status: 'succeeded', assessment: { quality: 'unknown', label: '无法判定' }, result: { html: null } });
+  store.finish(unknown.id, 'completed');
+  for (const [path, who] of [['/api', user], ['/api/admin', admin]]) {
+    const history = await (await get(`${path}/provider/groups/1/creative/runs`, who)).json();
+    assert.deepEqual(history.runs.map(run => run.conclusion), ['unknown', 'reference']);
+    const detail = await (await get(`${path}/provider-results/${reference.id}`, who)).json();
+    assert.equal(detail.conclusion, 'reference');
+    assert.equal(detail.assessment.quality, 'normal');
+    assert.equal(detail.response.result.html, source);
+    assert.equal(await (await get(detail.preview_url, who)).text(), source);
+  }
+  detector.resolve = async () => ({});
+  detector.request = async () => ({ id: 'failed-creative', benchmark: 'creative', status: 'failed', error: {
+    code: 'AUTH_FAILURE', message: 'Invalid API key sk-private-group-1-123456 https://private.example.com/api'
+  } });
+  const failed = detector.enqueue('1', 'creative'); await detector.execute(store.run(failed.id));
+  const publicList = await (await get('/api/provider-results?channel=creative')).json();
+  assert.equal(publicList.groups[0].latest.id, failed.id);
+  assert.equal(publicList.groups[0].latest.artwork_available, false);
+  assert.deepEqual(publicList.groups[0].history.map(run => run.conclusion), ['unknown', 'reference']);
+  assert.equal(publicList.groups[0].passed, 0);
+  for (const [path, who] of [['/api', user], ['/api/admin', admin]]) {
+    const detail = await (await get(`${path}/provider-results/${failed.id}`, who)).json();
+    assert.equal(detail.status, 'error');
+    assert.equal(detail.response.diagnostic, undefined);
+    if (who === admin) {
+      assert.equal(detail.diagnostic.stage, 'poll');
+      assert.equal(detail.diagnostic.provider_code, 'AUTH_FAILURE');
+      assert.match(detail.diagnostic.provider_message, /Invalid API key/);
+    } else assert.equal(detail.diagnostic, undefined);
+    assert.doesNotMatch(JSON.stringify(detail), /sk-private|private\.example|key_cipher|key_context/);
+  }
+  assert.deepEqual(store.run(reference.id), before);
+});
+
 test('locally generated pelican artwork and prompt remain available after classification failure, with diagnostics restricted to administrators', async t => {
   const { get, send, runtime, input, admin, user, access } = await setup(t);
   await send('/api/admin/provider-config', input, admin, true, 'PUT');

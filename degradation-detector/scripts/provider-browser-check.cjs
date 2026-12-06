@@ -110,6 +110,76 @@ async function main() {
       await track.evaluate(element => { element.scrollLeft = 0; });
     } finally { page.off('request', countReload); }
   };
+  const creativeVerdictAndFailure = async (page, layout) => {
+    const store = preview.runtime.providerStore;
+    const original = store.run(store.history('8', 'creative')[0].id);
+    const response = JSON.parse(original.response_json);
+    const track = page.locator('.p-work-track').first();
+    const frameNode = await track.locator('iframe').first().elementHandle();
+    const refresh = async () => {
+      const loaded = page.waitForResponse(response => new URL(response.url()).pathname === '/api/provider-results' && new URL(response.url()).searchParams.get('channel') === 'creative');
+      await page.locator('#refresh-button').click(); await loaded;
+    };
+    let failed;
+    const emptyHistory = async route => {
+      const upstream = await route.fetch(), data = await upstream.json();
+      data.groups.find(group => group.id === '8').history = [];
+      await route.fulfill({ response: upstream, json: data });
+    };
+    try {
+      store.response(original.id, { ...response, assessment: { quality: 'normal', label: '参考', reason: '分类器基于 gpt-6-astra 训练，其他模型结果仅供参考' } });
+      store.db.prepare('UPDATE degradation_provider_runs SET status=?,conclusion=? WHERE id=?').run('completed', 'unknown', original.id);
+      await refresh();
+      await page.locator('.p-work-card .p-pill.reference').first().waitFor();
+      assert.equal(await track.locator('.p-work-heading strong').first().innerText(), '正常');
+      assert.equal(await track.locator('.p-pill').first().innerText(), '仅供参考');
+      assert(await frameNode.evaluate(element => element.isConnected), 'historical reference display must preserve the existing preview');
+      await page.locator('#p-status').selectOption('reference');
+      assert.equal(await page.locator('.p-work-row').count(), 1);
+      await page.locator('.p-work-preview').first().click();
+      await page.locator('.p-detail-metrics').waitFor();
+      assert.match(await page.locator('.p-detail-metrics').innerText(), /正常（参考）/);
+      await fittedPreview(page); await shot(page, `${layout}-creative-reference-detail`);
+      await page.locator('[data-history-close]').click();
+      await page.locator('[data-channel="candy"]').click(); await page.locator('.p-card').first().waitFor();
+      assert.equal(await page.locator('#p-status').inputValue(), '', 'changing modes clears a reference-only filter');
+      assert.equal(await page.locator('#p-status [value="reference"]').isDisabled(), true);
+      await page.locator('[data-channel="creative"]').click(); await page.locator('.p-work-card .p-pill.reference').first().waitFor();
+      await page.locator('#p-status').selectOption('unknown');
+      assert.equal(await page.locator('.p-work-row').count(), 0, 'reference must be distinct from an unknown verdict');
+      await page.locator('#p-status').selectOption('');
+      store.response(original.id, response);
+      store.db.prepare('UPDATE degradation_provider_runs SET status=?,conclusion=? WHERE id=?').run(original.status, original.conclusion, original.id);
+      failed = store.create(store.group('8', 'creative'), 'demo');
+      store.response(failed.id, { status: 'failed', method: 'remote_creative',
+        generation_attempts: [{ number: 1, kind: 'initial', state: 'failed' }, { number: 2, kind: 'recovery', state: 'failed' }],
+        diagnostic: { stage: 'poll', provider_message: '检测请求超时，请重新检测' } });
+      store.finish(failed.id, 'error', '满血 AI 生成超时，未取得作品；已自动补测 1 次；可稍后重新检测', 'PROVIDER_REMOTE_TIMEOUT');
+      await refresh();
+      await page.locator('.p-work-status:not([hidden])').waitFor();
+      assert.match(await page.locator('.p-work-status').innerText(), /生成超时/);
+      assert.equal(await track.locator('.p-work-card').count(), 19, 'a failed attempt must not hide retained artworks');
+      await page.route('**/api/provider-results?channel=creative', emptyHistory);
+      await refresh(); await page.waitForFunction(() => !document.querySelector('.p-work-card'));
+      assert.match(await page.locator('.p-work-row').innerText(), /生成超时/);
+      assert.equal(await page.locator('.p-empty-row').count(), 1);
+      assert.equal(await page.locator('.p-work-row header .icon-button svg').count(), 1);
+      await fit(page); await shot(page, `${layout}-creative-empty-timeout`);
+      await page.locator('.p-work-status button').click();
+      await page.locator('.p-generation-recovery').waitFor();
+      assert.match(await page.locator('.p-history-detail').innerText(), /生成超时/);
+      assert.match(await page.locator('.p-generation-recovery').innerText(), /自动补测 1 次/);
+      assert.equal(await page.locator('.p-history-detail summary').filter({ hasText: '检测诊断' }).count(), 0);
+      await page.locator('[data-history-close]').click();
+    } finally {
+      await page.unroute('**/api/provider-results?channel=creative', emptyHistory);
+      store.response(original.id, response);
+      store.db.prepare('UPDATE degradation_provider_runs SET status=?,conclusion=? WHERE id=?').run(original.status, original.conclusion, original.id);
+      if (failed) store.deleteHistory('8', 'creative', [failed.id]);
+      await page.locator('#p-status').selectOption('');
+      await refresh(); await page.locator('.p-work-card').first().waitFor();
+    }
+  };
   const fittedPreview = async (page, selector = 'svg') => {
     const frame = await (await page.locator('.p-artwork').elementHandle()).contentFrame();
     await frame.waitForFunction(selector => {
@@ -177,6 +247,7 @@ async function main() {
       const works = page.locator('.p-work-track').first();
       assert(await works.evaluate(element => element.scrollWidth > element.clientWidth), 'artworks must use a horizontal scrolling track');
       await stableArtworkPolling(page, 'creative');
+      await creativeVerdictAndFailure(page, layout.name);
       const box = await works.boundingBox();
       if (options.hasTouch) {
         const client = await reader.newCDPSession(page);

@@ -42,6 +42,7 @@
 .p-pill.failed { color:var(--red); background:#fdf0f0; }
 .p-pill.error,.p-pill.unknown { color:var(--amber); background:#fbf5e6; }
 .p-pill.running,.p-pill.queued { color:#486cac; background:#edf2fb; }
+.p-pill.reference { color:#486cac; background:#edf2fb; }
 .p-card-metrics { display:grid; grid-template-columns:1fr 1fr; border-top:1px solid var(--border-soft); padding-top:12px; margin-bottom:18px; gap:10px; }
 .p-card-metrics dt,.p-detail-metrics dt { color:var(--muted); font-size:11px; margin-bottom:3px; }
 .p-card-metrics dd,.p-detail-metrics dd { margin:0; font-size:14px; font-weight:600; overflow-wrap:anywhere; }
@@ -61,7 +62,12 @@
 .p-work-row { min-width:0; border-top:1px solid var(--border-soft); padding:14px 0 12px; }
 .p-work-row > header { display:flex; align-items:center; justify-content:space-between; gap:12px; margin-bottom:9px; }
 .p-work-row h3 { min-width:0; margin:0; font-size:13px; font-weight:550; overflow-wrap:anywhere; }
-.p-work-row > header > span { flex:none; color:var(--muted); font-size:11px; }
+.p-work-row-tools { flex:none; display:flex; align-items:center; gap:8px; color:var(--muted); font-size:11px; }
+.p-work-row-tools .icon-button { width:30px; height:30px; }
+.p-work-status { display:flex; align-items:center; flex-wrap:wrap; gap:8px 12px; margin:4px 0 10px; }
+.p-work-status[hidden] { display:none; }
+.p-work-status p { flex:1 1 220px; margin:0; font-size:12px; overflow-wrap:anywhere; }
+.p-work-status .button { min-height:30px; padding:4px 8px; font-size:11px; }
 .p-work-track { display:flex; align-items:stretch; gap:12px; min-width:0; overflow-x:auto; padding:2px 2px 8px; overscroll-behavior-inline:contain; touch-action:pan-x pan-y; }
 .p-work-track::-webkit-scrollbar { height:10px; }
 .p-work-track::-webkit-scrollbar-track { background:var(--surface-hover); border-radius:4px; }
@@ -133,6 +139,7 @@
 .dark .p-pill.failed { background:#452b2d; color:#ffa1a1; }
 .dark .p-pill.error,.dark .p-pill.unknown { background:#42391e; color:#e2c078; }
 .dark .p-mark.p-blue,.dark .p-pill.running,.dark .p-pill.queued { background:#28344a; color:#a5bdf0; }
+.dark .p-pill.reference { background:#28344a; color:#a5bdf0; }
 @media (max-width:1050px) { .p-cards { grid-template-columns:repeat(2,minmax(0,1fr)); } .p-stat { padding-inline:14px; gap:8px; } }
 @media (max-width:650px) {
   .p-shell { padding:18px 14px; }

@@ -2,12 +2,13 @@
   'use strict';
   const esc = value => String(value ?? '').replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]);
   const icon = name => `<i data-lucide="${name}"></i>`;
-  const labels = { passed: '通过 / 正常', failed: '未通过 / 疑似降智', error: '检测异常', unknown: '无法判定', running: '检测中', queued: '排队中' };
+  const labels = { passed: '通过 / 正常', failed: '未通过 / 疑似降智', reference: '仅供参考', error: '检测异常', unknown: '无法判定', running: '检测中', queued: '排队中' };
   const names = { creative: '自由创作', candy: '糖果检测', pelican: '鹈鹕检测', testllm: 'TestLLM 推理检测' };
   const levels = { excellent: '极高智商', high: '高智商', normal: '智商一般', timeout: '思考超时', failed: '检测失败' };
   const stamp = value => value ? new Date(value).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai', hour12: false, month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' }) : '尚无记录';
   const seconds = value => typeof value === 'number' ? `${value.toFixed(1)} 秒` : '未取得';
   const percent = value => typeof value === 'number' ? `${value.toFixed(1)}%` : '未取得';
+  const assessmentText = run => ({ normal: '正常', degraded: '疑似降智', suspicious: '疑似降智', unknown: '无法判定' })[run?.assessment?.quality] || '未取得判定';
   const badge = run => `<span class="p-pill ${esc(run?.conclusion || 'unknown')}">${esc(run ? labels[run.conclusion] || run.conclusion : '等待首次检测')}</span>`;
   const special = run => run?.think ? `${run.think.has_thinking ? '有思考' : '无思考'} · ${run.think.has_signature ? '有签名' : '无签名'}` : '思考 / 签名未取得';
   const cache = run => run?.cache?.supported && run.cache.total > 0 && run.cache.hit_rate <= 100 ? percent(run.cache.hit_rate) : run?.cache && !run.cache.supported ? '未支持' : '未取得';
@@ -191,11 +192,11 @@
       const response = run.response;
       const settings = run.settings;
       const iq = current.channel === 'testllm';
-      const summary = iq ? levels[run.iq?.level] || '未取得结果' : labels[run.conclusion];
+      const summary = iq ? levels[run.iq?.level] || '未取得结果' : run.conclusion === 'reference' ? `${assessmentText(run)}（参考）` : labels[run.conclusion];
       target.innerHTML = `<div class="p-card-head"><h3>本次检测结果</h3>${badge(run)}</div><dl class="p-detail-metrics"><div><dt>${iq ? '推理等级' : '检测判定'}</dt><dd>${esc(summary)}</dd></div><div><dt>任务总耗时</dt><dd>${run.duration_ms == null ? '进行中' : seconds(run.duration_ms / 1000)}</dd></div><div><dt>${iq ? '测试缓存' : '输出 Token'}</dt><dd>${iq ? cache(run) : run.output_tokens ?? '未取得'}</dd></div></dl>${run.reason ? `<section><h3>判定说明</h3><p>${esc(run.reason)}</p></section>` : ''}${response?.assessment?.reason ? `<section><h3>第三方判定</h3><p>${esc(response.assessment.reason)}</p></section>` : ''}${iq ? `<section><h3>分项结果</h3><p>推理用时：${seconds(run.iq?.duration)}\nToken 缓存率：${cache(run)}\n请求数缓存率：${percent(run.cache?.request_hit_rate)}\n思考与签名：${special(run)}\n首字耗时：未取得</p>${Object.entries(run.errors || {}).map(([mode, message]) => `<p class="p-history-error">${esc(mode)}：${esc(message)}</p>`).join('')}</section>` : ''}${response?.candy?.answer != null ? `<section><h3>检测回答</h3><pre class="p-code">${esc(response.candy.answer)}</pre></section>` : ''}${run.preview_url ? '<section><h3>作品预览</h3><div id="p-artwork-target"></div></section>' : ''}<details><summary>本次检测参数</summary><pre class="p-code">${esc(JSON.stringify(settings, null, 2))}</pre></details><details><summary>检测提示词</summary><pre class="p-code">${esc(response?.prompt || '第三方未返回本次提示词')}</pre></details>${response?.result?.html ? `<details><summary>作品源码</summary><pre class="p-code">${esc(response.result.html)}</pre></details>` : ''}<details><summary>第三方结果</summary><pre class="p-code">${esc(response ? JSON.stringify(response, null, 2) : '详细响应已清理或尚未返回')}</pre></details><p class="p-muted">${stamp(run.created_at)} · ${esc(run.model)} · 执行时参数</p>`;
-      if (run.method === 'local_html') {
+      if (['local_html', 'remote_creative'].includes(run.method)) {
         const method = document.createElement('p');
-        method.className = 'p-muted'; method.textContent = '本地生成 · HTML 源码分类';
+        method.className = 'p-muted'; method.textContent = run.method === 'local_html' ? '本地生成 · HTML 源码分类' : '满血 AI 自由创作';
         target.querySelector('.p-card-head').after(method);
         const attempts = response?.generation_attempts;
         if (Array.isArray(attempts) && attempts.length) {
@@ -257,6 +258,9 @@
   }
   function controls() {
     const llm = state.channel === 'testllm';
+    const reference = $('p-status').querySelector('[value="reference"]');
+    reference.hidden = reference.disabled = state.channel !== 'creative';
+    if (reference.hidden && state.status === 'reference') { state.status = ''; $('p-status').value = ''; }
     for (const button of document.querySelectorAll('[data-provider]')) { const active = button.dataset.provider === (llm ? 'testllm' : 'manxue'); button.setAttribute('aria-selected', active); button.tabIndex = active ? 0 : -1; }
     for (const button of document.querySelectorAll('[data-channel]')) { const active = button.dataset.channel === state.channel; button.setAttribute('aria-selected', active); button.tabIndex = active ? 0 : -1; }
     const modes = availableModes();
@@ -324,7 +328,7 @@
     }).join('')}</tbody></table></div>`;
   }
   function artworkCard(group, run) {
-    const title = run.assessment?.label || ({ normal: '正常', degraded: '疑似降智', suspicious: '参考', unknown: '无法判定' })[run.assessment?.quality] || '检测作品';
+    const title = run.conclusion === 'reference' ? assessmentText(run) : run.assessment?.label || assessmentText(run);
     const preview = run.preview_url ? new URL(run.preview_url, location.href) : null;
     if (preview) preview.searchParams.set('fit', '1');
     return `<article class="p-work-card" data-work-id="${run.id}"><button type="button" class="p-work-preview" data-group="${esc(group.id)}" data-run="${run.id}" aria-label="查看作品：${esc(title)}">${preview ? `<iframe title="${esc(group.name)} · ${esc(run.model)}" loading="lazy" sandbox="allow-scripts" referrerpolicy="no-referrer" scrolling="no" src="${esc(preview.href)}"></iframe>` : '<span class="p-work-unavailable">作品已清理</span>'}<span class="p-work-open">${icon('maximize-2')}查看详情</span></button><div class="p-work-meta"><div class="p-work-heading"><strong>${esc(title)}</strong>${badge(run)}</div><p>${esc(run.model)}</p><div><span>思考强度 ${esc(run.reasoning_effort || '未取得')}</span><time>${stamp(run.created_at)}</time></div></div></article>`;
@@ -347,12 +351,21 @@
       let row = rows.get(group.id);
       if (!row) {
         row = document.createElement('section'); row.className = 'p-work-row'; row.dataset.groupId = group.id;
-        row.innerHTML = '<header><h3></h3><span></span></header><div class="p-work-track" tabindex="0"></div>';
+        row.innerHTML = `<header><h3></h3><div class="p-work-row-tools"><span class="p-work-count"></span><button type="button" class="icon-button" title="检测记录" aria-label="检测记录">${icon('history')}</button></div></header><div class="p-work-status" hidden></div><div class="p-work-track" tabindex="0"></div>`;
       }
       placeArtwork(wall, row, rowIndex);
       const works = group.history.filter(run => run.artwork_available).sort((a, b) => b.created_at - a.created_at || b.id - a.id);
       row.querySelector('h3').textContent = group.name;
-      row.querySelector('header span').textContent = `${works.length} 件作品`;
+      row.querySelector('.p-work-count').textContent = `${works.length} 件作品`;
+      row.querySelector('header button').dataset.group = group.id;
+      row.querySelector('header button').setAttribute('aria-label', `${group.name} 检测记录`);
+      const latest = group.latest;
+      const status = row.querySelector('.p-work-status');
+      status.hidden = !latest || works.some(run => run.id === latest.id);
+      if (!status.hidden) {
+        const markup = `<span class="p-muted">最近检测 ${stamp(latest.created_at)}</span>${badge(latest)}${latest.reason ? `<p>${esc(latest.reason)}</p>` : ''}<button type="button" class="button" data-group="${esc(group.id)}" data-run="${latest.id}">${icon('eye')}查看记录</button>`;
+        if (status.dataset.snapshot !== markup) { status.innerHTML = markup; status.dataset.snapshot = markup; }
+      }
       const track = row.querySelector('.p-work-track');
       track.setAttribute('aria-label', `${group.name} ${names[state.channel]}作品`);
       const scrollLeft = track.scrollLeft;
@@ -392,7 +405,7 @@
     const schedule = plans[0] || state.data.schedule;
     $('p-plan').textContent = plans.length > 1 ? '按平台 / 分组计划执行'
       : schedule.enabled ? schedule.mode === 'daily' ? `每日 ${schedule.times.join(' / ')} · ${state.data.timezone}` : `每 ${schedule.interval_minutes} 分钟执行` : '自动计划未启用';
-    const stats = [['可见分组', all.length], ['通过 / 正常', all.filter(group => group.latest?.conclusion === 'passed').length], ['未通过 / 疑似降智', all.filter(group => group.latest?.conclusion === 'failed').length], ['异常 / 待检测', all.filter(group => !group.latest || !['passed', 'failed'].includes(group.latest.conclusion)).length]];
+    const stats = [['可见分组', all.length], ['通过 / 正常', all.filter(group => group.latest?.conclusion === 'passed').length], ['未通过 / 疑似降智', all.filter(group => group.latest?.conclusion === 'failed').length], [state.channel === 'creative' ? '参考 / 异常 / 待检测' : '异常 / 待检测', all.filter(group => !group.latest || !['passed', 'failed'].includes(group.latest.conclusion)).length]];
     $('p-stats').innerHTML = stats.map(([label, value]) => `<div class="p-stat"><strong>${value}</strong><span>${label}</span></div>`).join('');
     $('p-count').textContent = `${groups.length} 个分组`;
     if (groups.length && ['creative', 'pelican'].includes(state.channel)) renderArtworkWall(groups);
