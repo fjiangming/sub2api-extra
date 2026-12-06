@@ -59,6 +59,57 @@ async function main() {
     return table;
   };
   const shot = (page, name) => page.screenshot({ path: path.join(directory, `${name}.png`), fullPage: true });
+  const stableArtworkPolling = async (page, channel) => {
+    const track = page.locator('.p-work-track').first();
+    const first = track.locator('.p-work-card').first();
+    const id = Number(await first.locator('[data-run]').getAttribute('data-run'));
+    const node = await first.elementHandle();
+    const frameNode = await first.locator('iframe').elementHandle();
+    const frame = await frameNode.contentFrame();
+    await frame.locator('svg').waitFor();
+    await frame.evaluate(() => { window.pollingPreviewMarker = 'preserved-document'; });
+    await track.evaluate(element => { element.scrollLeft = 280; });
+    const left = await track.evaluate(element => element.scrollLeft);
+    let reloads = 0;
+    const countReload = request => { if (new URL(request.url()).pathname === `/api/provider-results/${id}/preview`) reloads++; };
+    page.on('request', countReload);
+    const refreshWall = async (automatic = false) => {
+      const completed = page.evaluate(() => new Promise(resolve => {
+        const observer = new MutationObserver(() => { observer.disconnect(); resolve(); });
+        observer.observe(document.getElementById('page-meta'), { childList: true });
+      }));
+      if (!automatic) await page.locator('#refresh-button').click();
+      await completed;
+      assert(await node.evaluate(element => element.isConnected), `${channel} must retain existing artwork nodes`);
+      assert(await frameNode.evaluate(element => element.isConnected), `${channel} must retain existing preview frames`);
+      assert.equal(await frame.evaluate(() => window.pollingPreviewMarker), 'preserved-document', `${channel} preview document must keep its state`);
+      assert.equal(await track.evaluate(element => element.scrollLeft), left, `${channel} must keep the horizontal scroll position`);
+      assert.equal(reloads, 0, `${channel} must not request an unchanged preview again`);
+    };
+    try {
+      await refreshWall();
+      await refreshWall(true);
+      const store = preview.runtime.providerStore;
+      const original = store.run(id);
+      const response = JSON.parse(original.response_json);
+      store.response(id, { ...response, assessment: { quality: 'normal', label: '更新后的判定' } });
+      await refreshWall();
+      assert.match(await node.innerText(), /更新后的判定/);
+      const added = store.create(store.group(original.group_id, channel), 'demo');
+      await store.saveArtwork(added.id, await store.readArtwork(original));
+      store.response(added.id, response); store.finish(added.id, 'completed');
+      await store.trimArtworkRetention(original.group_id, channel, original.platform);
+      await refreshWall();
+      assert.equal(Number(await track.locator('[data-run]').first().getAttribute('data-run')), added.id, 'new artwork must appear first');
+      assert.equal(await track.locator('.p-work-card').count(), 20);
+      const removed = store.artworkHistory(original.group_id, channel).at(-1).id;
+      store.deleteHistory(original.group_id, channel, [removed]);
+      await refreshWall();
+      assert.equal(await track.locator(`[data-run="${removed}"]`).count(), 0, 'retired artwork must disappear');
+      assert.equal(await track.locator('.p-work-card').count(), 19);
+      await track.evaluate(element => { element.scrollLeft = 0; });
+    } finally { page.off('request', countReload); }
+  };
   const fittedPreview = async (page, selector = 'svg') => {
     const frame = await (await page.locator('.p-artwork').elementHandle()).contentFrame();
     await frame.waitForFunction(selector => {
@@ -125,6 +176,7 @@ async function main() {
       assert.match(await page.locator('.p-work-meta').first().innerText(), /思考强度/);
       const works = page.locator('.p-work-track').first();
       assert(await works.evaluate(element => element.scrollWidth > element.clientWidth), 'artworks must use a horizontal scrolling track');
+      await stableArtworkPolling(page, 'creative');
       const box = await works.boundingBox();
       if (options.hasTouch) {
         const client = await reader.newCDPSession(page);
@@ -164,6 +216,7 @@ async function main() {
       await page.locator('[data-ai-platform="openai"]').click();
       await page.locator('#p-status').selectOption('failed'); assert.equal(await page.locator('.p-card').count(), 0); await platformZones(page, []); await page.locator('#p-status').selectOption('');
       await page.locator('[data-channel="pelican"]').click(); await page.locator('.p-work-row button[data-group="8"]').last().waitFor();
+      await stableArtworkPolling(page, 'pelican');
       await platformZones(page, cardZones); await shot(page, `${layout.name}-pelican`);
       await page.locator('.p-work-row button[data-group="8"]').last().click();
       await page.frameLocator('.p-artwork').locator('svg').waitFor();

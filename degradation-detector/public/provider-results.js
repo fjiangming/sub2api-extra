@@ -245,6 +245,8 @@
   const requestedChannel = params.get('test') || params.get('mode');
   const state = { channel: params.get('provider') === 'testllm' ? 'testllm' : ['creative', 'pelican', 'candy'].includes(requestedChannel) ? requestedChannel : 'candy',
     data: null, query: '', aiPlatform: params.get('platform') || '', status: '', request: 0, channels: null, preferFirst: !requestedChannel };
+  const artworkSnapshots = new WeakMap();
+  let platformTabsMarkup;
   function availableModes(platform = state.aiPlatform) {
     return manxueModes.filter(mode => state.channels?.[mode]?.includes(platform));
   }
@@ -277,7 +279,8 @@
     const available = availablePlatforms();
     const root = $('p-ai-platforms');
     root.hidden = available.length < 2;
-    root.innerHTML = available.length < 2 ? '' : available.map(platform => `<button type="button" role="tab" aria-selected="${state.aiPlatform === platform}" tabindex="${state.aiPlatform === platform ? 0 : -1}" aria-controls="p-category-panel" data-ai-platform="${esc(platform)}">${icon(platform === 'anthropic' ? 'sparkles' : platform === 'gemini' ? 'gem' : 'bot')}<span>${esc(platformNames[platform] || platform)}</span></button>`).join('');
+    const markup = available.length < 2 ? '' : available.map(platform => `<button type="button" role="tab" aria-selected="${state.aiPlatform === platform}" tabindex="${state.aiPlatform === platform ? 0 : -1}" aria-controls="p-category-panel" data-ai-platform="${esc(platform)}">${icon(platform === 'anthropic' ? 'sparkles' : platform === 'gemini' ? 'gem' : 'bot')}<span>${esc(platformNames[platform] || platform)}</span></button>`).join('');
+    if (markup !== platformTabsMarkup) { root.innerHTML = markup; platformTabsMarkup = markup; }
   }
   async function refresh() {
     const request = ++state.request;
@@ -324,11 +327,61 @@
     const title = run.assessment?.label || ({ normal: '正常', degraded: '疑似降智', suspicious: '参考', unknown: '无法判定' })[run.assessment?.quality] || '检测作品';
     const preview = run.preview_url ? new URL(run.preview_url, location.href) : null;
     if (preview) preview.searchParams.set('fit', '1');
-    return `<article class="p-work-card"><button type="button" class="p-work-preview" data-group="${esc(group.id)}" data-run="${run.id}" aria-label="查看作品：${esc(title)}">${preview ? `<iframe title="${esc(group.name)} · ${esc(run.model)}" loading="lazy" sandbox="allow-scripts" referrerpolicy="no-referrer" scrolling="no" src="${esc(preview.href)}"></iframe>` : '<span class="p-work-unavailable">作品已清理</span>'}<span class="p-work-open">${icon('maximize-2')}查看详情</span></button><div class="p-work-meta"><div class="p-work-heading"><strong>${esc(title)}</strong>${badge(run)}</div><p>${esc(run.model)}</p><div><span>思考强度 ${esc(run.reasoning_effort || '未取得')}</span><time>${stamp(run.created_at)}</time></div></div></article>`;
+    return `<article class="p-work-card" data-work-id="${run.id}"><button type="button" class="p-work-preview" data-group="${esc(group.id)}" data-run="${run.id}" aria-label="查看作品：${esc(title)}">${preview ? `<iframe title="${esc(group.name)} · ${esc(run.model)}" loading="lazy" sandbox="allow-scripts" referrerpolicy="no-referrer" scrolling="no" src="${esc(preview.href)}"></iframe>` : '<span class="p-work-unavailable">作品已清理</span>'}<span class="p-work-open">${icon('maximize-2')}查看详情</span></button><div class="p-work-meta"><div class="p-work-heading"><strong>${esc(title)}</strong>${badge(run)}</div><p>${esc(run.model)}</p><div><span>思考强度 ${esc(run.reasoning_effort || '未取得')}</span><time>${stamp(run.created_at)}</time></div></div></article>`;
   }
-  function artworkRow(group) {
-    const works = group.history.filter(run => run.artwork_available).sort((a, b) => b.created_at - a.created_at);
-    return `<section class="p-work-row"><header><h3>${esc(group.name)}</h3><span>${works.length} 件作品</span></header><div class="p-work-track" tabindex="0" aria-label="${esc(group.name)} ${names[state.channel]}作品">${works.length ? works.map(run => artworkCard(group, run)).join('') : '<p class="p-empty-row">此分组还没有保留的作品</p>'}</div></section>`;
+  function placeArtwork(parent, child, index) {
+    const before = parent.children[index] || null;
+    if (before === child) return;
+    if (child.parentElement === parent && parent.moveBefore) parent.moveBefore(child, before);
+    else parent.insertBefore(child, before);
+  }
+  function renderArtworkWall(groups) {
+    const content = $('p-results-content');
+    let wall = content.querySelector('.p-work-wall');
+    if (!wall) { wall = document.createElement('div'); wall.className = 'p-work-wall'; content.replaceChildren(wall); }
+    const groupIds = new Set(groups.map(group => group.id));
+    for (const row of [...wall.children]) if (!groupIds.has(row.dataset.groupId)) row.remove();
+    const rows = new Map([...wall.children].map(row => [row.dataset.groupId, row]));
+    const template = document.createElement('template');
+    groups.forEach((group, rowIndex) => {
+      let row = rows.get(group.id);
+      if (!row) {
+        row = document.createElement('section'); row.className = 'p-work-row'; row.dataset.groupId = group.id;
+        row.innerHTML = '<header><h3></h3><span></span></header><div class="p-work-track" tabindex="0"></div>';
+      }
+      placeArtwork(wall, row, rowIndex);
+      const works = group.history.filter(run => run.artwork_available).sort((a, b) => b.created_at - a.created_at || b.id - a.id);
+      row.querySelector('h3').textContent = group.name;
+      row.querySelector('header span').textContent = `${works.length} 件作品`;
+      const track = row.querySelector('.p-work-track');
+      track.setAttribute('aria-label', `${group.name} ${names[state.channel]}作品`);
+      const scrollLeft = track.scrollLeft;
+      const workIds = new Set(works.map(run => String(run.id)));
+      for (const card of [...track.children]) if (!workIds.has(card.dataset.workId)) card.remove();
+      const cards = new Map([...track.children].map(card => [card.dataset.workId, card]));
+      works.forEach((run, index) => {
+        let card = cards.get(String(run.id));
+        const snapshot = JSON.stringify([group.name, run]);
+        if (!card || artworkSnapshots.get(card) !== snapshot) {
+          template.innerHTML = artworkCard(group, run);
+          const updated = template.content.firstElementChild;
+          if (!card) card = updated;
+          else {
+            const preview = card.querySelector('.p-work-preview'), nextPreview = updated.querySelector('.p-work-preview');
+            const frame = preview.querySelector('iframe'), nextFrame = nextPreview.querySelector('iframe');
+            // Metadata changes must not restart the artwork document or its animation.
+            if (frame && nextFrame && frame.src === nextFrame.src) frame.title = nextFrame.title;
+            else preview.replaceChildren(...nextPreview.childNodes);
+            preview.setAttribute('aria-label', nextPreview.getAttribute('aria-label'));
+            card.querySelector('.p-work-meta').replaceWith(updated.querySelector('.p-work-meta'));
+          }
+          artworkSnapshots.set(card, snapshot);
+        }
+        placeArtwork(track, card, index);
+      });
+      if (!works.length && !track.firstElementChild) track.innerHTML = '<p class="p-empty-row">此分组还没有保留的作品</p>';
+      track.scrollLeft = scrollLeft;
+    });
   }
   function render() {
     if (!state.data) return;
@@ -342,11 +395,11 @@
     const stats = [['可见分组', all.length], ['通过 / 正常', all.filter(group => group.latest?.conclusion === 'passed').length], ['未通过 / 疑似降智', all.filter(group => group.latest?.conclusion === 'failed').length], ['异常 / 待检测', all.filter(group => !group.latest || !['passed', 'failed'].includes(group.latest.conclusion)).length]];
     $('p-stats').innerHTML = stats.map(([label, value]) => `<div class="p-stat"><strong>${value}</strong><span>${label}</span></div>`).join('');
     $('p-count').textContent = `${groups.length} 个分组`;
-    $('p-results-content').innerHTML = !groups.length ? `<div class="p-empty">${all.length ? '没有符合筛选条件的分组' : '暂无已启用且有权访问的检测分组'}</div>`
+    if (groups.length && ['creative', 'pelican'].includes(state.channel)) renderArtworkWall(groups);
+    else $('p-results-content').innerHTML = !groups.length ? `<div class="p-empty">${all.length ? '没有符合筛选条件的分组' : '暂无已启用且有权访问的检测分组'}</div>`
       : state.channel === 'testllm' ? table(groups.map(group => ({ ...group, platform_label: platformNames[group.platform] || group.platform })))
-        : ['creative', 'pelican'].includes(state.channel) ? `<div class="p-work-wall">${groups.map(artworkRow).join('')}</div>`
-          : window.ModelResultRenderer.platformSections(groups.map(group => ({ ...group, platform_label: platformNames[group.platform] || group.platform })),
-            card, members => `<div class="p-cards">${members.map(card).join('')}</div>`);
+        : window.ModelResultRenderer.platformSections(groups.map(group => ({ ...group, platform_label: platformNames[group.platform] || group.platform })),
+          card, members => `<div class="p-cards">${members.map(card).join('')}</div>`);
     icons();
   }
   function loadChannel() {
