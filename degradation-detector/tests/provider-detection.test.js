@@ -6,7 +6,7 @@ const { Store } = require('../src/store');
 const { ProviderStore } = require('../src/provider-store');
 const { ProviderDetection } = require('../src/provider-detection');
 const { CredentialVault } = require('../src/credential-vault');
-const { channels, defaultConfiguration, configurationSchema, keyContext } = require('../src/provider-config');
+const { channels, defaultConfiguration, configurationSchema } = require('../src/provider-config');
 const { cleanReport, conclusion } = require('../src/provider-results');
 const { testConfig } = require('./helpers');
 
@@ -17,7 +17,7 @@ function input(revision = 0) {
   for (const channel of channels.filter(channel => channel !== 'creative')) {
     value.channels[channel].enabled = true;
     value.channels[channel].defaults.target_url = 'https://relay.example.com/v1';
-    for (const group of groups) value.groups.push({ id: group.id, channel, enabled: true, override: null, key: `sk-provider-${channel}-${group.id}-1234567890` });
+    for (const group of groups) value.groups.push({ id: group.id, channel, enabled: true, override: null, key: `sk-provider-group-${group.id}-1234567890` });
   }
   return value;
 }
@@ -56,7 +56,7 @@ test('candy keeps direct generation and pelican submits locally saved HTML witho
   const { service, providers, store } = setup(t, { request: async (url, options) => {
     calls.push({ url, ...options });
     if (options.method === 'POST') return { id: options.body.benchmark, status: 'running' };
-    if (url.endsWith('candy')) return { id: 'candy', status: 'succeeded', candy: { status: 'incorrect', answer: 'wrong sk-provider-candy-1-1234567890', duration_ms: 1000 }, api_key: 'echo-key' };
+    if (url.endsWith('candy')) return { id: 'candy', status: 'succeeded', candy: { status: 'incorrect', answer: 'wrong sk-provider-group-1-1234567890', duration_ms: 1000 }, api_key: 'echo-key' };
     return { id: 'html', benchmark: 'html', status: 'succeeded', assessment: { quality: 'normal', reason: '正常' }, result: { html: '<html><body>untrusted echoed source</body></html>' }, headers: { authorization: 'secret' } };
   } });
   const candy = service.enqueue('1', 'candy');
@@ -67,7 +67,7 @@ test('candy keeps direct generation and pelican submits locally saved HTML witho
   assert.equal(providers.run(pelican.id).conclusion, 'passed');
   const posts = calls.filter(call => call.method === 'POST');
   assert.equal(posts.length, 2);
-  assert.equal(posts[0].body.api_key, 'sk-provider-candy-1-1234567890');
+  assert.equal(posts[0].body.api_key, 'sk-provider-group-1-1234567890');
   assert.equal(posts[0].body.base_url, 'https://relay.example.com/v1');
   assert.equal(posts[0].body.benchmark, 'candy');
   assert.equal(posts[0].body.reasoning_effort, 'low');
@@ -81,7 +81,7 @@ test('candy keeps direct generation and pelican submits locally saved HTML witho
   assert.equal(await providers.readArtwork(providers.run(pelican.id)), posts[1].body.html, 'classification must not overwrite the generated source');
   assert.equal(result.result.output_tokens, 42);
   assert.match(result.prompt, /鹈鹕骑自行车/);
-  assert.equal(store.db.serialize().includes(Buffer.from('sk-provider-candy-1-1234567890')), false);
+  assert.equal(store.db.serialize().includes(Buffer.from('sk-provider-group-1-1234567890')), false);
   assert.doesNotMatch(providers.run(candy.id).response_json, /echo-key/);
   assert.equal(conclusion('candy', { status: 'succeeded' }), 'unknown');
   assert.equal(conclusion('pelican', { assessment: { quality: 'unknown' } }), 'unknown');
@@ -156,7 +156,7 @@ test('TestLLM aggregates separate IQ/cache/thinking jobs, persists each remote I
   const posts = calls.filter(call => call.method === 'POST');
   assert.deepEqual(posts.map(call => call.body.mode), ['iq', 'cache', 'think']);
   assert.equal(new Set(posts.map(call => call.taskKey)).size, 3);
-  assert(posts.every(call => call.body.protocol === 'claude' && call.body.api_key === 'sk-provider-testllm-2-1234567890'));
+  assert(posts.every(call => call.body.protocol === 'claude' && call.body.api_key === 'sk-provider-group-2-1234567890'));
   assert.equal(Object.values(JSON.parse(saved.parts_json)).filter(part => part.state === 'done').length, 3);
   assert.doesNotMatch(saved.response_json, /api_key|<img>/);
 });
@@ -222,7 +222,7 @@ test('config validation retains keys after address edits, rejects duplicates and
   assert.equal(changed.groups[0].key_cipher, providers.group(changed.groups[0].group_id, changed.groups[0].channel).key_cipher);
   assert.equal(providers.configuration().revision, 1);
   next.channels.candy.defaults.target_url = 'https://relay.example.com/v1';
-  next.groups.find(group => group.id === '2' && group.channel === 'candy').key = 'sk-provider-candy-1-1234567890';
+  next.groups.find(group => group.id === '2' && group.channel === 'candy').key = 'sk-provider-group-1-1234567890';
   assert.throws(() => service.prepareConfiguration(next, groups), /不能共用/);
   const valid = input(1); valid.channels.pelican.defaults.reasoning_effort = 'ultra';
   assert.equal(service.prepareConfiguration(valid, groups).input.channels.pelican.defaults.reasoning_effort, 'ultra');
@@ -259,7 +259,7 @@ test('website and upstream edits retain legacy keys including omitted groups, us
     const saved = providers.group(old.group_id, old.channel);
     assert.equal(saved.key_cipher, old.key_cipher); assert.equal(saved.key_fingerprint, old.key_fingerprint);
     assert(providers.enabled(saved));
-    assert.equal(vault.decrypt(keyContext(old.channel, old.group_id), saved.key_cipher), `sk-provider-${old.channel}-${old.group_id}-1234567890`);
+    assert.equal(vault.decrypt(saved.key_context, saved.key_cipher), `sk-provider-group-${old.group_id}-1234567890`);
   }
   await service.execute(providers.run(stale.id));
   assert.equal(providers.run(stale.id).error_code, 'PROVIDER_CONFIG_CHANGED');
@@ -272,10 +272,10 @@ test('website and upstream edits retain legacy keys including omitted groups, us
     assert.equal(JSON.parse(saved.snapshot_json).target_url, 'https://new-relay.example.com/v1');
     assert.equal(posts.at(-1).url, channel === 'testllm' ? 'https://new-testllm.example.com/api/detect' : 'https://new-manxue.example.com/tests');
     assert.equal(channel === 'pelican' ? generations.at(-1).snapshot.target_url : posts.at(-1).body.base_url, 'https://new-relay.example.com/v1');
-    assert.equal(channel === 'pelican' ? generations.at(-1).key : posts.at(-1).body.api_key, `sk-provider-${channel}-1-1234567890`);
+    assert.equal(channel === 'pelican' ? generations.at(-1).key : posts.at(-1).body.api_key, `sk-provider-group-1-1234567890`);
   }
   assert.equal(providers.run(historical.id).snapshot_json, oldSnapshot);
-  assert.equal(store.db.serialize().includes(Buffer.from('sk-provider-candy-1-1234567890')), false);
+  assert.equal(store.db.serialize().includes(Buffer.from('sk-provider-group-1-1234567890')), false);
 });
 
 test('AI platform parameters govern all its groups and detectors while isolating other platforms and retaining credentials', async t => {
@@ -291,7 +291,7 @@ test('AI platform parameters govern all its groups and detectors while isolating
   const legacy = input(1);
   for (const channel of channels.filter(channel => channel !== 'creative')) {
     legacy.groups.find(group => group.id === '1' && group.channel === channel).override = { ...legacy.channels[channel].defaults, model: `legacy-${channel}` };
-    legacy.groups.push({ id: '3', channel, enabled: true, override: null, key: `sk-provider-${channel}-3-1234567890` });
+    legacy.groups.push({ id: '3', channel, enabled: true, override: null, key: `sk-provider-group-3-1234567890` });
   }
   let prepared = service.prepareConfiguration(legacy, discovered); providers.save(prepared.input, prepared.groups);
   const before = providers.groups();
@@ -359,7 +359,7 @@ test('invalid shared platform settings fail atomically and still require valid g
     assert.throws(() => service.prepareConfiguration(invalid, groups));
     assert.deepEqual(providers.configuration(), before); assert.deepEqual(providers.groups(), rows);
   }
-  providers.db.prepare("UPDATE degradation_provider_groups SET key_cipher='corrupted' WHERE group_id='1' AND channel='candy'").run();
+  providers.db.prepare("UPDATE degradation_provider_group_keys SET key_cipher='corrupted' WHERE group_id='1' AND platform='openai'").run();
   assert.throws(() => service.prepareConfiguration(next, groups), { code: 'DETECTION_KEY_UNREADABLE' });
 });
 
@@ -472,5 +472,5 @@ test('TestLLM group model inheritance snapshots the actual saved group test with
   const run = service.enqueue('2', 'testllm');
   assert.equal(run.model, 'claude-inherited');
   const snapshot = JSON.parse(providers.run(run.id).snapshot_json);
-  assert.equal(service.vault.decrypt(snapshot.key_context, snapshot.key_cipher), 'sk-provider-testllm-2-1234567890');
+  assert.equal(service.vault.decrypt(snapshot.key_context, snapshot.key_cipher), 'sk-provider-group-2-1234567890');
 });

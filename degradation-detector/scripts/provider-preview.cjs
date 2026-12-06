@@ -23,7 +23,7 @@ async function createPreview(port = 19961) {
     settings.enabled = true;
     settings.defaults.target_url = 'https://relay.example.com/v1';
     settings.schedule = { enabled: true, mode: 'daily', times: ['09:30', '21:30'], interval_minutes: 360 };
-    for (const group of groups.filter(group => channel !== 'testllm' || group.platform !== 'gemini')) input.groups.push({ id: group.id, channel, enabled: true, override: null, key: `sk-preview-provider-${channel}-${group.id}-123456` });
+    for (const group of groups.filter(group => channel !== 'testllm' || group.platform !== 'gemini')) input.groups.push({ id: group.id, channel, enabled: true, override: null, key: `sk-preview-provider-group-${group.id}-123456` });
   }
   const prepared = runtime.providerDetection.prepareConfiguration(input, groups);
   runtime.providerStore.save(prepared.input, prepared.groups);

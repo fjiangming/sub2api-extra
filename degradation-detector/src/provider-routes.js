@@ -32,6 +32,7 @@ function installProviderRoutes(app, runtime, { requireAuth, requireAdmin, requir
       ...configuration, hierarchy_platforms: hierarchy, timezone: runtime.config.scheduleTimezone, demo: runtime.config.demoMode, total_concurrency: runtime.config.concurrency,
       groups: available.map(group => ({
         id: String(group.id), name: group.name, platform: group.platform, rate_multiplier: group.rate_multiplier ?? null,
+        key_configured: Boolean(store.groupKey(group.id, group.platform)?.key_cipher),
         configurations: Object.fromEntries(channels.map(channel => {
           const saved = store.group(group.id, channel);
           const usable = saved?.platform === group.platform ? saved : null;
@@ -46,7 +47,7 @@ function installProviderRoutes(app, runtime, { requireAuth, requireAdmin, requir
             : independent || JSON.stringify(params) !== JSON.stringify(testParams(scope, channel)) ? params : null : null;
           const schedule = usable ? store.schedule(usable, configuration) : null;
           return [channel, {
-            enabled: Boolean(usable?.enabled), key_configured: Boolean(usable?.key_cipher), override: usable?.override_json ? JSON.parse(usable.override_json) : null,
+            enabled: Boolean(usable?.enabled), key_configured: Boolean(store.groupKey(group.id, group.platform)?.key_cipher), override: usable?.override_json ? JSON.parse(usable.override_json) : null,
             group_enabled: Boolean(usable?.enabled && usable.group_enabled),
             hierarchy_override: override,
             schedule_override: usable && scope && (usable.schedule_json || JSON.stringify(schedule) !== JSON.stringify(scope.schedule)) ? schedule : null,

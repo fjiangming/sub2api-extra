@@ -1,5 +1,18 @@
 # 个性化功能维护台账
 
+## 2026-12-06 统一分组检测 Key
+
+用户要求取消降智检测的分项 Key，让同一分组全部检测模式共用一个 Key，验证后提交 GitHub。本次统一自由创作、鹈鹕、糖果和 TestLLM 的分组凭据，模型、思考等级、独立参数与计划仍分别配置。
+
+- `degradation-detector/src/provider-config.js`、`src/provider-store.js`：新增按分组和内部平台绑定的共用凭据上下文及 `degradation_provider_group_keys` 表。启动时优先沿用已启用模式的旧 Key，同等条件依次选择糖果、鹈鹕、自由创作、TestLLM，迁移后清除配置中的分项密文。历史与在途任务的凭据快照保持原样，已有任务编号继续查询；新任务和自动计划统一读取分组凭据。迁移幂等，清除后重启不会恢复旧 Key。
+- `degradation-detector/src/provider-detection.js`、`src/provider-routes.js`：任一模式的 Key 更新 / 清除同步到同分组所有模式，包括请求未包含的模式；新启用模式直接继承。旧客户端仍可提交单项字段，但同次提交不同 Key 或设置 / 清除冲突会原子拒绝。按全部模式校验有效凭据与跨分组重复 Key，权限、CSRF、版本检查与响应脱敏保留。
+- `degradation-detector/admin/provider-config.js`：只保留一个分组 Key 输入及共用状态，移除分项 Key 折叠区和部分配置状态。草稿、保存、重置及立即检测按钮统一读取分组 Key，满血 AI / TestLLM 页签之间共享同一草稿。
+- `degradation-detector/tests/provider-group-key.test.js`（新增）：覆盖全部模式实际请求用 Key、新模式继承、跨模式更新 / 清除、留空保留、跨分组和平台隔离、旧客户端冲突、旧分项凭据迁移及已知任务恢复。`tests/provider-creative.test.js`、`tests/provider-detection.test.js`、`tests/provider-hierarchy.test.js`、`tests/provider-server.test.js`：更新原有虚构凭据及 API 状态检查，保留历史 / 调度 / 恢复专项。
+- `degradation-detector/scripts/provider-preview.cjs`、`scripts/provider-browser-check.cjs`：演示使用分组共用 Key；浏览器检查单一输入、缺 Key 时各题型禁用、跨第三方更新同步及其它分组不受影响。
+- `degradation-detector/README.md`：更新配置方式、自动迁移顺序、共用范围与升级说明。继续沿用数据卷和凭据主密钥，无新增环境变量；升级前备份完整数据目录，原有自定义检测、模型身份与指纹凭据不参与合并。
+
+验证：89 份 JavaScript 语法检查、完整 256 项测试（零失败 / 跳过）、Chrome 1440px / 390px / 320px / 深色四套流程全部通过，页面错误和外部请求均为零，并核对桌面及窄屏配置截图。本机正式页面预览已更新，仅使用临时数据与模拟上游。不包含其它任务的未提交文件，不连接生产、不部署服务器。
+
 ## 2026-12-06 满血 AI 自由创作与作品墙
 
 用户确认 Demo 后实现正式功能。满血 AI 官方文档确认 `POST /api/v1/tests` 接受 `benchmark=creative`、上游地址、专用 Key、模型和可选思考等级、服务档位，通过 `GET /api/v1/tests/{id}` 获取作品和评估。官方创作接受 low、medium、high。其他模型的分类仅供参考。此次用模拟上游验证提交和查询契约。

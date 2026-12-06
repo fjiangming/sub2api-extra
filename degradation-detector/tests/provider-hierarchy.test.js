@@ -25,7 +25,7 @@ function setup(t, dependencies = {}) {
   for (const channel of channels.filter(channel => channel !== 'creative')) {
     initial.channels[channel].enabled = true;
     initial.channels[channel].defaults.target_url = 'https://legacy.example.com/v1';
-    for (const group of discovered) initial.groups.push({ id: group.id, channel, enabled: true, override: null, key: `sk-hierarchy-${channel}-${group.id}` });
+    for (const group of discovered) initial.groups.push({ id: group.id, channel, enabled: true, override: null, key: `sk-hierarchy-group-${group.id}` });
   }
   const save = value => { const prepared = service.prepareConfiguration(value, discovered); assert(providers.save(prepared.input, prepared.groups)); };
   save(initial);
@@ -95,7 +95,7 @@ test('provider and AI platform settings, group overrides and actual submitted pa
     assert.equal(snapshot.model, group.id === '1' && channel === 'pelican' ? 'group-model' : `${provider}-${group.platform}`);
     const submitted = channel === 'pelican' ? generations.at(-1).snapshot : posts.at(-1).body;
     assert.equal(submitted.model, snapshot.model);
-    assert.equal(channel === 'pelican' ? generations.at(-1).key : submitted.api_key, `sk-hierarchy-${channel}-${group.id}`);
+    assert.equal(channel === 'pelican' ? generations.at(-1).key : submitted.api_key, `sk-hierarchy-group-${group.id}`);
     assert.equal(snapshot.timeout_seconds, group.id === '1' && channel === 'pelican' ? 123 : 900);
     assert.equal(providers.run(run.id).status, 'completed');
     if (channel === 'testllm') { assert.equal(snapshot.reasoning_effort, undefined); assert.equal(posts.at(-1).body.protocol, group.platform === 'anthropic' ? 'claude' : 'gpt'); }
@@ -248,12 +248,12 @@ test('group credential and parameter validation remains atomic across hidden gro
   save(hierarchy()); const before = providers.configuration(); const rows = providers.groups();
   const invalid = input(); invalid.groups = [{ id: '1', channel: 'candy', enabled: true, override: null, clear_key: true }];
   assert.throws(() => save(invalid), /专用 Key/);
-  const duplicate = input(); duplicate.groups = [{ id: '3', channel: 'candy', enabled: true, override: null, key: 'sk-hierarchy-candy-1' }];
+  const duplicate = input(); duplicate.groups = [{ id: '3', channel: 'candy', enabled: true, override: null, key: 'sk-hierarchy-group-1' }];
   assert.throws(() => save(duplicate), /不能共用/);
   const missing = input(); missing.provider_platforms.find(scope => scope.provider === 'testllm' && scope.id === 'openai').params.model = '';
   assert.throws(() => service.prepareConfiguration(missing, discovered.filter(group => group.id !== '1')), /模型/);
   assert.deepEqual(providers.configuration(), before); assert.deepEqual(providers.groups(), rows);
-  assert.equal(providers.db.serialize().includes(Buffer.from('sk-hierarchy-candy-1')), false);
+  assert.equal(providers.db.serialize().includes(Buffer.from('sk-hierarchy-group-1')), false);
   const narrow = input(); narrow.groups = [{ id: '1', channel: 'testllm', enabled: true, override: providerParams('manxue', before.provider_platforms[0].params) }];
   assert.throws(() => save(narrow), { code: 'VALIDATION_ERROR' });
 });

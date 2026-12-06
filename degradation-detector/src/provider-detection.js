@@ -2,7 +2,7 @@
 
 const { setTimeout: delay } = require('node:timers/promises');
 const { AppError } = require('./errors');
-const { channels, names, configurationSchema, keyContext, providerFor, providerPlatform, testParams, normalizeConfiguration, validateEffective } = require('./provider-config');
+const { channels, names, configurationSchema, groupKeyContext, providerFor, providerPlatform, testParams, normalizeConfiguration, validateEffective } = require('./provider-config');
 const { cleanManxue, cleanGenerationAttempts, cleanReport, runSummary } = require('./provider-results');
 const { requestReviewJson, resolveReviewAddress, ReviewError, sanitizeReviewDiagnostic } = require('./review-http');
 const { waitForTestLLM } = require('./provider-http');
@@ -85,6 +85,27 @@ class ProviderDetection {
     }
     for (const [id, provider] of Object.entries(input.providers)) if (provider.enabled && !provider.api_url) throw fail('VALIDATION_ERROR', `${id} 必须配置检测接口地址`);
     const available = new Map(discovered.map(group => [String(group.id), group]));
+    const keyChanges = new Map();
+    for (const choice of input.groups) {
+      if (!available.has(choice.id)) throw fail('GROUP_NOT_AVAILABLE', '分组无权访问');
+      if (choice.key && choice.clear_key) throw fail('VALIDATION_ERROR', '不能同时设置和清除 Key');
+      if (!choice.key && !choice.clear_key) continue;
+      const change = choice.clear_key ? { clear: true } : { key: choice.key, fingerprint: this.vault.fingerprint(choice.key) };
+      const previousChange = keyChanges.get(choice.id);
+      if (previousChange && (previousChange.clear !== change.clear || previousChange.fingerprint !== change.fingerprint)) {
+        throw fail('VALIDATION_ERROR', '同一分组的所有检测模式共用一个 Key，不能分别设置或清除');
+      }
+      keyChanges.set(choice.id, change);
+    }
+    const credentials = new Map();
+    for (const [id, change] of keyChanges) {
+      const platform = available.get(id).platform;
+      credentials.set(id, { platform, key_context: groupKeyContext(id, platform),
+        key_cipher: change.clear ? null : this.vault.encrypt(groupKeyContext(id, platform), change.key),
+        key_fingerprint: change.fingerprint || null });
+    }
+    const credentialFor = (id, platform) => credentials.get(id)?.platform === platform ? credentials.get(id)
+      : this.providerStore.groupKey(id, platform) || { key_cipher: null, key_fingerprint: null, key_context: groupKeyContext(id, platform) };
     const seen = new Set();
     const records = [];
     for (const choice of input.groups) {
@@ -95,46 +116,44 @@ class ProviderDetection {
       const old = this.providerStore.group(choice.id, choice.channel);
       const reusable = old?.platform === found.platform ? old : null;
       const scoped = providerPlatform(input, providerFor(choice.channel), found.platform);
+      const credential = credentialFor(choice.id, found.platform);
       const group = {
         group_id: choice.id, channel: choice.channel, platform: found.platform, group_name: found.name,
         enabled: choice.enabled ? 1 : 0, override_json: choice.override && (scoped || !platformIds.has(found.platform) && !changedPlatforms.has(found.platform)) ? JSON.stringify(choice.override) : null,
-        key_cipher: reusable?.key_cipher || null, key_fingerprint: reusable?.key_fingerprint || null,
+        key_cipher: credential.key_cipher, key_fingerprint: credential.key_fingerprint, key_context: credential.key_context,
         group_enabled: choice.group_enabled === undefined ? reusable?.group_enabled ?? 1 : choice.group_enabled ? 1 : 0,
         schedule_json: Object.hasOwn(choice, 'schedule_override') ? choice.schedule_override ? JSON.stringify(choice.schedule_override) : null : reusable?.schedule_json || null
       };
-      if (choice.key && choice.clear_key) throw fail('VALIDATION_ERROR', '不能同时设置和清除 Key');
-      if (choice.clear_key) { group.key_cipher = null; group.key_fingerprint = null; }
-      if (choice.key) {
-        group.key_cipher = this.vault.encrypt(keyContext(choice.channel, choice.id), choice.key);
-        group.key_fingerprint = this.vault.fingerprint(choice.key);
-      }
       const effective = this.providerStore.effective(group, input);
       if (effective.enabled) {
         const invalid = validateEffective(choice.channel, effective);
         if (invalid) throw fail('VALIDATION_ERROR', `${found.name} / ${names[choice.channel]}：${invalid}`);
         if (!group.key_cipher) throw fail('PROVIDER_KEY_REQUIRED', `${found.name} / ${names[choice.channel]}：请配置分组专用 Key`);
-        this.vault.decrypt(keyContext(choice.channel, choice.id), group.key_cipher);
+        this.vault.decrypt(group.key_context, group.key_cipher);
       }
       records.push(group);
     }
     // Include records outside the current administrator's visible groups in duplicate-key protection.
     const fingerprints = new Map();
     const omitted = this.providerStore.groups().filter(group => !seen.has(`${group.channel}:${group.group_id}`))
-      .map(group => !providerPlatform(input, providerFor(group.channel), group.platform) && (changedPlatforms.has(group.platform) || platformIds.has(group.platform)) ? { ...group, override_json: null } : group);
+      .map(group => ({ ...group,
+        ...(credentials.get(group.group_id)?.platform === group.platform ? credentials.get(group.group_id) : {}),
+        ...(!providerPlatform(input, providerFor(group.channel), group.platform) && (changedPlatforms.has(group.platform) || platformIds.has(group.platform)) ? { override_json: null } : {}) }));
     for (const group of [...omitted, ...records]) {
       const effective = this.providerStore.effective(group, input);
       if (effective.enabled) {
         const invalid = validateEffective(group.channel, effective);
         if (invalid) throw fail('VALIDATION_ERROR', `${names[group.channel]}：${invalid}`);
         if (!group.key_cipher) throw fail('PROVIDER_KEY_REQUIRED', `${names[group.channel]}：请配置分组专用 Key`);
-        this.vault.decrypt(keyContext(group.channel, group.group_id), group.key_cipher);
+        this.vault.decrypt(group.key_context, group.key_cipher);
       }
       if (!group.key_fingerprint) continue;
-      const identity = `${group.channel}:${group.key_fingerprint}`;
-      if (fingerprints.has(identity) && fingerprints.get(identity) !== group.group_id) throw fail('PROVIDER_KEY_DUPLICATED', '同一检测类别的不同分组不能共用专用 Key');
+      const identity = group.key_fingerprint;
+      if (fingerprints.has(identity) && fingerprints.get(identity) !== group.group_id) throw fail('PROVIDER_KEY_DUPLICATED', '不同分组不能共用专用 Key');
       fingerprints.set(identity, group.group_id);
     }
-    return { input, groups: [...records, ...omitted.filter(group => changedPlatforms.has(group.platform) || platformIds.has(group.platform))] };
+    return { input, groups: [...records, ...omitted.filter(group => credentials.get(group.group_id)?.platform === group.platform
+      || changedPlatforms.has(group.platform) || platformIds.has(group.platform))] };
   }
   enqueue(id, channel, trigger = 'manual') {
     if (this.closed) throw fail('PROVIDER_CLOSED', '检测服务正在关闭', 503);

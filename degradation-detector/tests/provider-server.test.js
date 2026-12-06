@@ -30,7 +30,7 @@ async function setup(t) {
   for (const channel of channels.filter(channel => channel !== 'creative')) {
     input.channels[channel].enabled = true;
     input.channels[channel].defaults.target_url = 'https://relay.example.com/v1';
-    for (const group of groups) input.groups.push({ id: group.id, channel, enabled: true, override: null, key: `sk-private-${channel}-${group.id}-123456` });
+    for (const group of groups) input.groups.push({ id: group.id, channel, enabled: true, override: null, key: `sk-private-group-${group.id}-123456` });
   }
   return { ...http, access, groups, runtime, admin, user, get, send, input };
 }
@@ -57,6 +57,7 @@ test('provider configuration and task writes enforce admin role, CSRF, scope, st
   const reloaded = await (await get('/api/admin/provider-config', admin)).json();
   assert.equal(reloaded.channels.pelican.defaults.reasoning_effort, 'custom-pelican-default');
   assert(payload.groups.every(group => group.configurations.candy.key_configured));
+  assert(payload.groups.every(group => group.key_configured && channels.every(channel => group.configurations[channel].key_configured)));
   assert.doesNotMatch(JSON.stringify(payload), /sk-private|key_cipher|key_context|key_fingerprint|key_destination/);
   assert.equal(runtime.store.listEnabledMonitors(runtime.config.serviceOwnerId).length, 0);
   assert.equal((await send('/api/admin/provider-config', input, admin, true, 'PUT')).status, 409);
@@ -82,7 +83,7 @@ test('provider configuration and task writes enforce admin role, CSRF, scope, st
 test('TestLLM list exposes only effective test switches across legacy defaults, platform inheritance and group overrides', async t => {
   const { get, send, runtime, input, admin, groups } = await setup(t);
   groups.push({ id: '3', name: 'Three', platform: 'openai' });
-  input.groups.push({ id: '3', channel: 'testllm', enabled: true, override: null, key: 'sk-private-testllm-3-123456' });
+  input.groups.push({ id: '3', channel: 'testllm', enabled: true, override: null, key: 'sk-private-group-3-123456' });
   assert.equal((await send('/api/admin/provider-config', input, admin, true, 'PUT')).status, 200);
   const store = runtime.providerStore;
   const original = new Map();
@@ -226,7 +227,7 @@ test('creative results keep the newest retained artworks across later failed run
   scope.tests.creative = true;
   scope.test_params.creative = { model: 'creative-gpt', reasoning_effort: 'xhigh' };
   const entry = next.groups.find(value => value.id === '1' && value.channel === 'creative');
-  entry.enabled = true; entry.group_enabled = true; entry.key = 'sk-private-creative-1-123456';
+  entry.enabled = true; entry.group_enabled = true; entry.key = 'sk-private-group-1-123456';
   assert.equal((await send('/api/admin/provider-config', next, admin, true, 'PUT')).status, 200);
 
   const store = runtime.providerStore, retained = [];

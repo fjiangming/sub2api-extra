@@ -316,22 +316,24 @@ async function main() {
       const form = admin.locator('#pc-platform-form'); const modal = admin.locator('#pc-group-dialog'); const store = preview.runtime.providerStore;
       const sharedCreative = form.locator('[data-pc-test-params="creative"]'), sharedCandy = form.locator('[data-pc-test-params="candy"]'), sharedPelican = form.locator('[data-pc-test-params="pelican"]');
       assert.equal(await form.locator('[name="protocol"]').count(), 0); assert.equal(await form.locator('[name="cache_test"]').count(), 0);
-      const originalKeys = store.groups().map(value => value.key_cipher);
+      const originalKeys = store.db.prepare('SELECT * FROM degradation_provider_group_keys ORDER BY group_id,platform').all();
       let result = await save(admin);
-      assert.equal(result.provider_platforms.length, 6); assert.deepEqual(store.groups().filter(value => value.key_cipher).map(value => value.key_cipher), originalKeys);
+      assert.equal(result.provider_platforms.length, 6);
+      assert.deepEqual(store.db.prepare('SELECT * FROM degradation_provider_group_keys WHERE key_cipher IS NOT NULL ORDER BY group_id,platform').all(), originalKeys);
       const candyButton = admin.locator('[data-pc-run="8"][data-pc-channel="candy"]');
       const pelicanButton = admin.locator('[data-pc-run="8"][data-pc-channel="pelican"]');
       assert.equal(await candyButton.innerText(), '糖果检测'); assert.equal(await pelicanButton.innerText(), '鹈鹕检测');
       assert.equal(await candyButton.isEnabled(), true); assert.equal(await pelicanButton.isEnabled(), true);
-      const pelicanKey = store.group('8', 'pelican').key_cipher;
+      const groupKey = store.group('8', 'pelican').key_cipher;
       try {
-        store.db.prepare("UPDATE degradation_provider_groups SET key_cipher=NULL WHERE group_id='8' AND channel='pelican'").run();
+        store.db.prepare("UPDATE degradation_provider_group_keys SET key_cipher=NULL WHERE group_id='8' AND platform='openai'").run();
         await admin.locator('#pc-reload').click(); await admin.waitForFunction(() => document.querySelector('[data-pc-channel="pelican"]').disabled);
-        assert.equal(await candyButton.isEnabled(), true); assert.equal(await pelicanButton.isDisabled(), true);
-      } finally { store.db.prepare("UPDATE degradation_provider_groups SET key_cipher=? WHERE group_id='8' AND channel='pelican'").run(pelicanKey); }
+        assert.equal(await candyButton.isDisabled(), true); assert.equal(await pelicanButton.isDisabled(), true);
+        assert.equal(await admin.locator('[data-pc-run="8"][data-pc-channel="creative"]').isDisabled(), true);
+      } finally { store.db.prepare("UPDATE degradation_provider_group_keys SET key_cipher=? WHERE group_id='8' AND platform='openai'").run(groupKey); }
       await admin.locator('#pc-reload').click(); await admin.waitForFunction(() => !document.querySelector('[data-pc-channel="pelican"]').disabled);
       await fit(admin); await shot(admin, `${layout.name}-admin-manxue`);
-      const testKey = store.group('8', 'testllm').key_cipher, claudeKey = store.group('2', 'candy').key_cipher;
+      const claudeKey = store.group('2', 'candy').key_cipher;
       const historical = store.history('8', 'candy')[0]; const oldSnapshot = store.run(historical.id).snapshot_json;
       await sharedCreative.locator('[name="model"]').fill(`shared-creative-${layout.name}`);
       await sharedCandy.locator('[name="model"]').fill(`shared-gpt-${layout.name}`);
@@ -343,6 +345,9 @@ async function main() {
       await sharedCandy.locator('[name="reasoning_effort_preset"]').selectOption('ultra');
       await sharedPelican.locator('[name="reasoning_effort_preset"]').selectOption('high');
       await admin.locator('[data-pc-edit="8"]').click();
+      assert.equal(await modal.locator('input[type="password"]').count(), 1);
+      assert.equal(await modal.locator('input[name^="key_"]').count(), 0);
+      assert.equal(await modal.getByText('分项 Key', { exact: true }).count(), 0);
       await modal.locator('[data-pc-group-channel="creative"]').click();
       await modal.locator('[name="parameter_mode"][value="override"]').check();
       await modal.locator('[name="model"]').fill(`group-creative-${layout.name}`);
@@ -379,7 +384,8 @@ async function main() {
       assert.equal(store.effective(store.group('8', 'pelican')).reasoning_effort, 'high');
       assert.equal(store.schedule(store.group('8', 'candy')).interval_minutes, 45);
       assert.equal(store.group('8', 'candy').key_fingerprint, store.group('8', 'pelican').key_fingerprint);
-      assert.equal(store.group('8', 'testllm').key_cipher, testKey); assert.equal(store.group('2', 'candy').key_cipher, claudeKey);
+      assert.equal(store.group('8', 'testllm').key_cipher, store.group('8', 'candy').key_cipher);
+      assert.equal(store.group('2', 'candy').key_cipher, claudeKey);
       assert.equal(store.effective(store.group('8', 'creative')).model, `group-creative-${layout.name}`);
       assert.equal(store.effective(store.group('8', 'creative')).reasoning_effort, 'group-creative-effort');
       assert.doesNotMatch(JSON.stringify(result), /sk-browser|key_cipher|key_fingerprint|key_context/);
@@ -535,7 +541,10 @@ async function main() {
       await admin.locator('[data-pc-edit="8"]').click(); assert.equal(await modal.locator('[name="reasoning_effort_preset"]').count(), 0);
       await modal.locator('[name="key"]').fill(`sk-browser-testllm-${layout.name}`); await modal.getByRole('button', { name: '应用配置' }).click(); result = await save(admin);
       assert.equal(scope(result, 'testllm', 'openai').params.model, `testllm-gpt-${layout.name}`);
-      assert.equal(store.effective(store.group('8', 'candy')).model, `shared-gpt-${layout.name}`); assert.equal(store.group('8', 'candy').key_cipher, retained[0]);
+      assert.equal(store.effective(store.group('8', 'candy')).model, `shared-gpt-${layout.name}`);
+      assert.notEqual(store.group('8', 'candy').key_cipher, retained[0]);
+      for (const channel of ['creative', 'pelican', 'candy']) assert.equal(store.group('8', channel).key_cipher, store.group('8', 'testllm').key_cipher);
+      assert.equal(store.group('2', 'candy').key_cipher, claudeKey);
       assert.equal(await form.locator('[name="iq_test"]').isChecked(), true);
       assert.equal(await form.locator('[name="iq_test"]').isDisabled(), true);
       const resultsContext = await browser.newContext(options);

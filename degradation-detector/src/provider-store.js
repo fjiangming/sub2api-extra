@@ -5,7 +5,7 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { nextScheduledRunAt } = require('./schedule');
-const { defaultConfiguration, channels, providerFor, digest, keyContext, providerParams, providerPlatform, testParams, normalizeConfiguration, PELICAN_METHOD, PELICAN_PROMPT } = require('./provider-config');
+const { defaultConfiguration, channels, providerFor, digest, keyContext, groupKeyContext, providerParams, providerPlatform, testParams, normalizeConfiguration, PELICAN_METHOD, PELICAN_PROMPT } = require('./provider-config');
 const { compactResult, conclusion, runSummary } = require('./provider-results');
 
 const works = "(artifact_path IS NOT NULL OR CASE WHEN json_valid(response_json) THEN COALESCE(json_type(response_json,'$.result.html')='text',0) ELSE 0 END)";
@@ -13,6 +13,13 @@ const finished = "status NOT IN ('queued','running')";
 const rowScope = 'group_id=? AND channel=? AND platform=?';
 const newestWork = 'created_at DESC,id DESC';
 const isWorkChannel = channel => channel === 'creative' || channel === 'pelican';
+const groupWithKey = row => {
+  if (!row) return row;
+  const { shared_cipher, shared_fingerprint, ...group } = row;
+  return { ...group, key_cipher: shared_cipher, key_fingerprint: shared_fingerprint };
+};
+const keyedGroups = `SELECT g.*, k.key_cipher AS shared_cipher, k.key_fingerprint AS shared_fingerprint, k.key_context
+  FROM degradation_provider_groups g LEFT JOIN degradation_provider_group_keys k ON k.group_id=g.group_id AND k.platform=g.platform`;
 
 class ProviderStore {
   constructor(store) {
@@ -26,6 +33,10 @@ class ProviderStore {
         group_id TEXT NOT NULL, channel TEXT NOT NULL, platform TEXT NOT NULL, group_name TEXT NOT NULL,
         enabled INTEGER NOT NULL, override_json TEXT, key_cipher TEXT, key_fingerprint TEXT, key_destination TEXT,
         next_run_at INTEGER, PRIMARY KEY(group_id,channel)
+      );
+      CREATE TABLE IF NOT EXISTS degradation_provider_group_keys (
+        group_id TEXT NOT NULL, platform TEXT NOT NULL, key_cipher TEXT, key_fingerprint TEXT, key_context TEXT NOT NULL,
+        PRIMARY KEY(group_id,platform)
       );
       CREATE TABLE IF NOT EXISTS degradation_provider_runs (
         id INTEGER PRIMARY KEY AUTOINCREMENT, group_id TEXT NOT NULL, platform TEXT NOT NULL, channel TEXT NOT NULL,
@@ -59,6 +70,7 @@ class ProviderStore {
       CREATE INDEX IF NOT EXISTS degradation_provider_artwork_path ON degradation_provider_runs(artifact_path) WHERE artifact_path IS NOT NULL;`);
     this.artifactDirectory = path.join(this.store.config.artifactDir, 'provider-artwork');
     this.db.prepare('INSERT OR IGNORE INTO degradation_provider_settings VALUES (1,0,?)').run(JSON.stringify(defaultConfiguration()));
+    this.migrateGroupKeys();
     // A crash between sending a POST and saving its ID must never replay that POST.
     this.db.prepare(`UPDATE degradation_provider_runs SET status='error', conclusion='error', error_code='SERVICE_RESTARTED',
       reason='服务重启中断了提交，结果未知；未自动重发，请核对第三方任务后再检测', finished_at=?,duration_ms=MAX(0,?-COALESCE(started_at,created_at))
@@ -69,8 +81,36 @@ class ProviderStore {
     const row = this.db.prepare('SELECT * FROM degradation_provider_settings WHERE id=1').get();
     return normalizeConfiguration({ revision: row.revision, platforms: [], provider_platforms: [], ...JSON.parse(row.config_json) });
   }
-  group(id, channel) { return this.db.prepare('SELECT * FROM degradation_provider_groups WHERE group_id=? AND channel=?').get(String(id), channel); }
-  groups() { return this.db.prepare('SELECT * FROM degradation_provider_groups ORDER BY group_id,channel').all(); }
+  groupKey(id, platform) { return this.db.prepare('SELECT * FROM degradation_provider_group_keys WHERE group_id=? AND platform=?').get(String(id), platform); }
+  group(id, channel) { return groupWithKey(this.db.prepare(`${keyedGroups} WHERE g.group_id=? AND g.channel=?`).get(String(id), channel)); }
+  groups() { return this.db.prepare(`${keyedGroups} ORDER BY g.group_id,g.channel`).all().map(groupWithKey); }
+  migrateGroupKeys() {
+    const configuration = this.configuration();
+    const priority = ['candy', 'pelican', 'creative', 'testllm'];
+    const legacy = this.db.prepare('SELECT * FROM degradation_provider_groups').all().sort((a, b) =>
+      Number(this.effective(b, configuration).enabled) - Number(this.effective(a, configuration).enabled)
+      || priority.indexOf(a.channel) - priority.indexOf(b.channel));
+    const insert = this.db.prepare('INSERT OR IGNORE INTO degradation_provider_group_keys VALUES (?,?,?,?,?)');
+    const preserveRun = this.db.prepare(`UPDATE degradation_provider_runs SET revision=?
+      WHERE group_id=? AND channel=? AND platform=? AND revision=? AND status IN ('queued','running')`);
+    this.db.transaction(() => {
+      const migrated = new Map();
+      for (const group of legacy) {
+        if (!group.key_cipher) continue;
+        if (insert.run(group.group_id, group.platform, group.key_cipher, group.key_fingerprint, keyContext(group.channel, group.group_id)).changes) {
+          migrated.set(JSON.stringify([group.group_id, group.platform]), group.key_fingerprint);
+        }
+      }
+      for (const group of legacy) {
+        insert.run(group.group_id, group.platform, null, null, groupKeyContext(group.group_id, group.platform));
+        const identity = JSON.stringify([group.group_id, group.platform]);
+        // Keep known tasks on their original encrypted snapshot through the credential migration.
+        if (migrated.has(identity)) preserveRun.run(this.revision({ ...group, key_fingerprint: migrated.get(identity) }),
+          group.group_id, group.channel, group.platform, this.revision(group));
+      }
+      this.db.prepare('UPDATE degradation_provider_groups SET key_cipher=NULL,key_fingerprint=NULL WHERE key_cipher IS NOT NULL OR key_fingerprint IS NOT NULL').run();
+    })();
+  }
   inheritedModel(group) {
     const monitor = this.store.getMonitor(this.store.config.serviceOwnerId, group.group_id);
     const legacy = monitor?.platform === group.platform ? this.store.getMonitorTest(monitor) : this.store.getPlatformTest(group.platform, false);
@@ -155,11 +195,14 @@ class ProviderStore {
         channels: { ...old.channels, ...input.channels }, platforms: input.platforms ?? old.platforms,
         provider_platforms: input.provider_platforms ?? old.provider_platforms };
       this.db.prepare('UPDATE degradation_provider_settings SET revision=revision+1,config_json=? WHERE id=1').run(JSON.stringify(config));
-      const upsert = this.db.prepare(`INSERT INTO degradation_provider_groups (group_id,channel,platform,group_name,enabled,override_json,key_cipher,key_fingerprint,schedule_json,group_enabled)
-        VALUES (@group_id,@channel,@platform,@group_name,@enabled,@override_json,@key_cipher,@key_fingerprint,@schedule_json,@group_enabled)
+      const keyUpsert = this.db.prepare(`INSERT INTO degradation_provider_group_keys (group_id,platform,key_cipher,key_fingerprint,key_context)
+        VALUES (@group_id,@platform,@key_cipher,@key_fingerprint,@key_context)
+        ON CONFLICT(group_id,platform) DO UPDATE SET key_cipher=excluded.key_cipher,key_fingerprint=excluded.key_fingerprint,key_context=excluded.key_context`);
+      const upsert = this.db.prepare(`INSERT INTO degradation_provider_groups (group_id,channel,platform,group_name,enabled,override_json,schedule_json,group_enabled)
+        VALUES (@group_id,@channel,@platform,@group_name,@enabled,@override_json,@schedule_json,@group_enabled)
         ON CONFLICT(group_id,channel) DO UPDATE SET platform=excluded.platform,group_name=excluded.group_name,enabled=excluded.enabled,
-        override_json=excluded.override_json,key_cipher=excluded.key_cipher,key_fingerprint=excluded.key_fingerprint,schedule_json=excluded.schedule_json,group_enabled=excluded.group_enabled`);
-      for (const group of groups) upsert.run(group);
+        override_json=excluded.override_json,schedule_json=excluded.schedule_json,group_enabled=excluded.group_enabled`);
+      for (const group of groups) { keyUpsert.run(group); upsert.run(group); }
       for (const group of this.groups()) {
         const changed = oldSchedules.get(`${group.channel}:${group.group_id}`) !== JSON.stringify(this.schedule(group, config));
         const next = this.enabled(group) ? !group.next_run_at || changed ? this.nextAt(group) : group.next_run_at : null;
@@ -171,7 +214,7 @@ class ProviderStore {
   create(group, trigger = 'manual') {
     const active = this.db.prepare("SELECT * FROM degradation_provider_runs WHERE group_id=? AND channel=? AND status IN ('queued','running')").get(group.group_id, group.channel);
     if (active) return active;
-    const snapshot = { ...this.effective(group), key_cipher: group.key_cipher, key_context: keyContext(group.channel, group.group_id),
+    const snapshot = { ...this.effective(group), key_cipher: group.key_cipher, key_context: group.key_context,
       ...(group.channel === 'pelican' ? { execution_method: PELICAN_METHOD, prompt: PELICAN_PROMPT } : {}) };
     const result = this.db.prepare(`INSERT INTO degradation_provider_runs (group_id,platform,channel,model,trigger_type,status,conclusion,revision,snapshot_json,created_at,reasoning_effort)
       VALUES (?,?,?,?,?,'queued','queued',?,?,?,?)`).run(group.group_id, group.platform, group.channel, snapshot.model, trigger, this.revision(group), JSON.stringify(snapshot), Date.now(), snapshot.reasoning_effort || null);
@@ -179,7 +222,7 @@ class ProviderStore {
   }
   run(id) { return this.db.prepare('SELECT * FROM degradation_provider_runs WHERE id=?').get(id); }
   queued(limit = 100) { return this.db.prepare("SELECT * FROM degradation_provider_runs WHERE status IN ('queued','running') ORDER BY id LIMIT ?").all(limit); }
-  due() { return this.db.prepare('SELECT * FROM degradation_provider_groups WHERE enabled=1 AND next_run_at<=? ORDER BY next_run_at LIMIT 100').all(Date.now()); }
+  due() { return this.db.prepare(`${keyedGroups} WHERE g.enabled=1 AND g.next_run_at<=? ORDER BY g.next_run_at LIMIT 100`).all(Date.now()).map(groupWithKey); }
   advance(group) { this.db.prepare('UPDATE degradation_provider_groups SET next_run_at=? WHERE group_id=? AND channel=?').run(this.nextAt(group), group.group_id, group.channel); }
   current(run) {
     const group = this.group(run.group_id, run.channel);

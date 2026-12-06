@@ -25,7 +25,7 @@
   const effective = (group, channel) => ({ ...inherited(channel), ...group.configurations[channel].override });
   const activeKinds = group => kinds().filter(channel => group.configurations[channel].enabled && (scope().tests?.[channel] ?? true));
   const runnable = (group, channel) => state.data.providers[state.provider].enabled && scope().enabled && groupEnabled(group)
-    && activeKinds(group).includes(channel) && hasKey(group.configurations[channel])
+    && activeKinds(group).includes(channel) && hasKey(group)
     && !['queued', 'running'].includes(group.configurations[channel].latest?.status);
   const groupRunnable = group => activeKinds(group).some(channel => runnable(group, channel));
   const field = (label, control) => `<label class="pc-field"><span>${label}</span>${control}</label>`;
@@ -104,8 +104,8 @@
         const params = effective(group, kind);
         return state.provider === 'manxue' ? `${names[kind]}：${params.model} · 思考 ${params.reasoning_effort} · ${group.configurations[kind].override ? '独立' : '继承'}` : params.model;
       });
-      const configured = kinds().filter(kind => hasKey(group.configurations[kind]));
-      return `<tr data-pc-row="${esc(group.id)}"><td>${toggle('', '', groupEnabled(group), `data-pc-enabled="${esc(group.id)}" aria-label="启用 ${esc(group.name)}"`)}</td><td class="pc-group-name"><strong>${esc(group.name)}</strong><small>#${esc(group.id)} · 倍率 ${esc(group.rate_multiplier ?? '—')}</small></td><td data-label="检测项目"><div class="pc-tags">${state.provider === 'manxue' ? active.map(kind => `<span class="pc-tag">${names[kind]}</span>`).join('') || '<span class="p-muted">未选择</span>' : `<span class="pc-tag">推理</span>${effective(group, channel).cache_test ? '<span class="pc-tag">缓存</span>' : ''}${effective(group, channel).thinking_test ? '<span class="pc-tag">思考签名</span>' : ''}`}</div></td><td class="pc-model-cell" data-label="生效模型"><div>${models.map(esc).join('<br>')}<small class="pc-source">${icon(overrides.length ? 'sliders-horizontal' : 'link-2')}${overrides.length ? '分组独立参数' : `继承 ${esc(platformNames[currentAI()] || currentAI())}`}</small></div></td><td data-label="专用 Key"><span class="${configured.length === kinds().length ? 'p-green' : 'p-amber'}">${configured.length === kinds().length ? '已配置' : configured.length ? '部分配置' : '未配置'}</span></td><td data-label="上次检测"><div class="pc-latest">${(active.length ? active : [channel]).map(kind => `<div>${state.provider === 'manxue' ? `<small>${names[kind]}</small>` : ''}${badge(group.configurations[kind].latest)}<small>${stamp(group.configurations[kind].latest?.created_at)}</small></div>`).join('')}</div></td><td class="pc-actions-cell"><div class="pc-row-actions"><div class="pc-run-actions" role="group" aria-label="${esc(group.name)} 立即检测">${active.map(kind => `<button type="button" class="button" data-pc-run="${esc(group.id)}" data-pc-channel="${kind}" title="立即运行${names[kind]}" aria-label="${names[kind]} ${esc(group.name)}" ${state.dirty || state.running || !runnable(group, kind) ? 'disabled' : ''}>${icon('play')}<span>${kind === 'testllm' ? '立即检测' : names[kind]}</span></button>`).join('')}</div><div class="pc-row-tools"><button type="button" class="icon-button" data-pc-edit="${esc(group.id)}" title="分组详细配置" aria-label="配置 ${esc(group.name)}">${icon('sliders-horizontal')}</button><button type="button" class="icon-button" data-pc-history="${esc(group.id)}" title="检测记录" aria-label="查看 ${esc(group.name)} 的记录">${icon('history')}</button><button type="button" class="icon-button" data-pc-delete="${esc(group.id)}" title="清空当前类别历史" aria-label="清空 ${esc(group.name)} 的当前类别历史">${icon('trash-2')}</button></div></div></td></tr>`;
+      const configured = hasKey(group);
+      return `<tr data-pc-row="${esc(group.id)}"><td>${toggle('', '', groupEnabled(group), `data-pc-enabled="${esc(group.id)}" aria-label="启用 ${esc(group.name)}"`)}</td><td class="pc-group-name"><strong>${esc(group.name)}</strong><small>#${esc(group.id)} · 倍率 ${esc(group.rate_multiplier ?? '—')}</small></td><td data-label="检测项目"><div class="pc-tags">${state.provider === 'manxue' ? active.map(kind => `<span class="pc-tag">${names[kind]}</span>`).join('') || '<span class="p-muted">未选择</span>' : `<span class="pc-tag">推理</span>${effective(group, channel).cache_test ? '<span class="pc-tag">缓存</span>' : ''}${effective(group, channel).thinking_test ? '<span class="pc-tag">思考签名</span>' : ''}`}</div></td><td class="pc-model-cell" data-label="生效模型"><div>${models.map(esc).join('<br>')}<small class="pc-source">${icon(overrides.length ? 'sliders-horizontal' : 'link-2')}${overrides.length ? '分组独立参数' : `继承 ${esc(platformNames[currentAI()] || currentAI())}`}</small></div></td><td data-label="专用 Key"><span class="${configured ? 'p-green' : 'p-amber'}">${configured ? '已配置' : '未配置'}</span></td><td data-label="上次检测"><div class="pc-latest">${(active.length ? active : [channel]).map(kind => `<div>${state.provider === 'manxue' ? `<small>${names[kind]}</small>` : ''}${badge(group.configurations[kind].latest)}<small>${stamp(group.configurations[kind].latest?.created_at)}</small></div>`).join('')}</div></td><td class="pc-actions-cell"><div class="pc-row-actions"><div class="pc-run-actions" role="group" aria-label="${esc(group.name)} 立即检测">${active.map(kind => `<button type="button" class="button" data-pc-run="${esc(group.id)}" data-pc-channel="${kind}" title="立即运行${names[kind]}" aria-label="${names[kind]} ${esc(group.name)}" ${state.dirty || state.running || !runnable(group, kind) ? 'disabled' : ''}>${icon('play')}<span>${kind === 'testllm' ? '立即检测' : names[kind]}</span></button>`).join('')}</div><div class="pc-row-tools"><button type="button" class="icon-button" data-pc-edit="${esc(group.id)}" title="分组详细配置" aria-label="配置 ${esc(group.name)}">${icon('sliders-horizontal')}</button><button type="button" class="icon-button" data-pc-history="${esc(group.id)}" title="检测记录" aria-label="查看 ${esc(group.name)} 的记录">${icon('history')}</button><button type="button" class="icon-button" data-pc-delete="${esc(group.id)}" title="清空当前类别历史" aria-label="清空 ${esc(group.name)} 的当前类别历史">${icon('trash-2')}</button></div></div></td></tr>`;
     }).join('') || '<tr><td colspan="7" class="pc-empty">没有匹配的分组</td></tr>'}</tbody></table></div></section>`;
   }
   function render() {
@@ -127,7 +127,7 @@
       provider_platforms: state.data.provider_platforms, groups: state.data.groups.flatMap(group => channels.map(channel => {
         const value = group.configurations[channel];
         return { id: group.id, channel, enabled: value.enabled, group_enabled: value.group_enabled, override: value.override, schedule_override: value.schedule_override || null,
-          ...(value.key ? { key: value.key } : {}), ...(value.clear_key ? { clear_key: true } : {}) };
+          ...(group.key ? { key: group.key } : {}), ...(group.clear_key ? { clear_key: true } : {}) };
       })) };
   }
   function adopt(data) {
@@ -173,12 +173,11 @@
     const group = state.data.groups.find(group => group.id === id); if (!group) return;
     capture();
     const entries = kinds().map(channel => group.configurations[channel]);
-    const commonKey = entries.every(entry => (entry.key || '') === (entries[0].key || '') && Boolean(entry.clear_key) === Boolean(entries[0].clear_key));
     state.modal = { id, enabled: groupEnabled(group), channel: kinds()[0],
-      key: commonKey ? entries[0].key || '' : '', clear_key: commonKey && Boolean(entries[0].clear_key),
+      key: group.key || '', clear_key: Boolean(group.clear_key),
       values: Object.fromEntries(kinds().map(channel => { const entry = group.configurations[channel]; return [channel, {
         selected: entry.enabled || !entries.some(value => value.enabled) && (scope().tests?.[channel] ?? true),
-        override: Boolean(entry.override), params: structuredClone(effective(group, channel)), key: commonKey ? '' : entry.key || '', clear_key: !commonKey && Boolean(entry.clear_key),
+        override: Boolean(entry.override), params: structuredClone(effective(group, channel)),
         independent: Boolean(entry.schedule_override), schedule: structuredClone(entry.schedule_override || scope().schedule)
       }]; })) };
     $('pc-group-title').textContent = `${group.name} · ${providerNames[state.provider]} / ${platformNames[currentAI()] || currentAI()}`;
@@ -189,7 +188,7 @@
     const openDetails = [...$('pc-group-body').querySelectorAll('details')].map(details => details.open);
     const entry = draft.values[draft.channel];
     const value = entry.override ? entry.params : inherited(draft.channel);
-    $('pc-group-body').innerHTML = `<section><div class="pc-section-head"><h3>分组配置</h3>${toggle('启用分组', 'group_enabled', draft.enabled)}</div>${state.provider === 'manxue' ? `<div class="pc-checks">${kinds().map(channel => check(names[channel], channel, draft.values[channel].selected)).join('')}</div>` : ''}${input('分组专用 Key', 'key', draft.key, 'password', 'maxlength="8192" autocomplete="new-password" placeholder="留空保留已保存的 Key"')}<p class="pc-note">${kinds().map(channel => `${names[channel]}：${group.configurations[channel].key_configured ? '已配置' : '未配置'}`).join(' · ')}</p>${check('清除本检测平台的分组 Key', 'clear_key', draft.clear_key)}${state.provider === 'manxue' ? `<details class="pc-advanced"><summary>分项 Key</summary>${kinds().map(channel => input(names[channel] + ' Key', 'key_' + channel, draft.values[channel].key, 'password', 'maxlength="8192" autocomplete="new-password" placeholder="留空保留此项 Key"') + check('清除' + names[channel] + ' Key', 'clear_' + channel, draft.values[channel].clear_key)).join('')}</details>` : ''}</section><section class="pc-section"><div class="pc-section-head"><h3>检测参数</h3></div>${state.provider === 'manxue' ? `<nav class="p-tabs pc-test-tabs" role="tablist" aria-label="分项检测参数">${kinds().map(channel => `<button type="button" id="pc-group-test-${channel}" data-pc-group-channel="${channel}" role="tab" aria-controls="pc-override-fields" aria-selected="${draft.channel === channel}" tabindex="${draft.channel === channel ? 0 : -1}">${names[channel]}</button>`).join('')}</nav>` : ''}${mode('parameter_mode', entry.override ? 'override' : 'inherit', [['inherit', state.provider === 'manxue' ? '继承题型默认' : '继承平台'], ['override', '独立配置']])}<fieldset id="pc-override-fields" ${entry.override ? '' : 'disabled'}>${parameterFields(value, 'group', draft.enabled && entry.selected && (scope().tests?.[draft.channel] ?? true), true)}</fieldset></section><details class="pc-advanced"><summary>分组独立检测计划</summary>${kinds().map(channel => { const item = draft.values[channel]; return `<section class="pc-group-plan" data-pc-group-plan="${channel}"><h3>${names[channel]}</h3>${check('使用独立计划', 'independent_schedule', item.independent)}<fieldset ${item.independent ? '' : 'disabled'}>${planFields(item.schedule, channel)}</fieldset></section>`; }).join('')}</details><p id="pc-group-error" role="alert" class="p-history-error"></p>`;
+    $('pc-group-body').innerHTML = `<section><div class="pc-section-head"><h3>分组配置</h3>${toggle('启用分组', 'group_enabled', draft.enabled)}</div>${state.provider === 'manxue' ? `<div class="pc-checks">${kinds().map(channel => check(names[channel], channel, draft.values[channel].selected)).join('')}</div>` : ''}${input('分组 Key', 'key', draft.key, 'password', 'maxlength="8192" autocomplete="new-password" placeholder="留空保留已保存的 Key"')}<p class="pc-note">${group.key_configured ? '已配置' : '未配置'} · 自由创作、鹈鹕、糖果及 TestLLM 共用此分组 Key。</p>${check('清除全部检测模式共用的分组 Key', 'clear_key', draft.clear_key)}</section><section class="pc-section"><div class="pc-section-head"><h3>检测参数</h3></div>${state.provider === 'manxue' ? `<nav class="p-tabs pc-test-tabs" role="tablist" aria-label="分项检测参数">${kinds().map(channel => `<button type="button" id="pc-group-test-${channel}" data-pc-group-channel="${channel}" role="tab" aria-controls="pc-override-fields" aria-selected="${draft.channel === channel}" tabindex="${draft.channel === channel ? 0 : -1}">${names[channel]}</button>`).join('')}</nav>` : ''}${mode('parameter_mode', entry.override ? 'override' : 'inherit', [['inherit', state.provider === 'manxue' ? '继承题型默认' : '继承平台'], ['override', '独立配置']])}<fieldset id="pc-override-fields" ${entry.override ? '' : 'disabled'}>${parameterFields(value, 'group', draft.enabled && entry.selected && (scope().tests?.[draft.channel] ?? true), true)}</fieldset></section><details class="pc-advanced"><summary>分组独立检测计划</summary>${kinds().map(channel => { const item = draft.values[channel]; return `<section class="pc-group-plan" data-pc-group-plan="${channel}"><h3>${names[channel]}</h3>${check('使用独立计划', 'independent_schedule', item.independent)}<fieldset ${item.independent ? '' : 'disabled'}>${planFields(item.schedule, channel)}</fieldset></section>`; }).join('')}</details><p id="pc-group-error" role="alert" class="p-history-error"></p>`;
     $('pc-group-body').querySelectorAll('details').forEach((details, index) => { details.open = openDetails[index] || false; });
     syncPlanControls($('pc-group-body')); icons();
   }
@@ -202,7 +201,7 @@
     current.override = form.elements.parameter_mode.value === 'override';
     for (const channel of kinds()) {
       const value = draft.values[channel];
-      if (state.provider === 'manxue') { value.selected = form.elements[channel].checked; value.key = form.elements['key_' + channel].value; value.clear_key = form.elements['clear_' + channel].checked; }
+      if (state.provider === 'manxue') value.selected = form.elements[channel].checked;
       const plan = form.querySelector(`[data-pc-group-plan="${channel}"]`);
       value.independent = plan.querySelector('[name="independent_schedule"]').checked;
       value.schedule = readPlan(plan.querySelector('[data-pc-plan]'), value.schedule);
@@ -212,16 +211,15 @@
     event.preventDefault(); const form = $('pc-group-form'); if (!form.reportValidity()) return;
     captureGroup(); const draft = state.modal;
     let error = '';
-    if (draft.key && draft.clear_key || Object.values(draft.values).some(value => value.key && value.clear_key)) error = '不能同时设置和清除 Key';
-    if ((draft.key || draft.clear_key) && Object.values(draft.values).some(value => value.key || value.clear_key)) error = '统一 Key 与分项 Key 请选择一种填写';
+    if (draft.key && draft.clear_key) error = '不能同时设置和清除 Key';
     if (draft.enabled && !kinds().some(channel => draft.values[channel].selected && (scope().tests?.[channel] ?? true))) error = '启用分组至少需要选择一项平台已启用的检测';
     if (error) { $('pc-group-error').textContent = error; return; }
     const group = state.data.groups.find(group => group.id === draft.id);
+    group.key = draft.key; group.clear_key = draft.clear_key;
     for (const channel of kinds()) {
       const entry = group.configurations[channel]; const value = draft.values[channel];
       entry.enabled = value.selected; entry.group_enabled = draft.enabled;
       entry.override = value.override ? structuredClone(value.params) : null;
-      entry.key = draft.key || value.key; entry.clear_key = draft.clear_key || value.clear_key;
       entry.schedule_override = value.independent ? structuredClone(value.schedule) : null;
     }
     dirty(); $('pc-group-dialog').close(); render();
@@ -329,7 +327,7 @@
     });
     $('pc-group-form').addEventListener('submit', applyGroup);
     $('pc-group-close').onclick = $('pc-group-cancel').onclick = () => $('pc-group-dialog').close();
-    $('pc-group-reset').onclick = () => { state.modal.key = ''; state.modal.clear_key = false; for (const value of Object.values(state.modal.values)) { value.key = ''; value.clear_key = false; } renderGroup(); };
+    $('pc-group-reset').onclick = () => { state.modal.key = ''; state.modal.clear_key = false; renderGroup(); };
     $('pc-group-dialog').addEventListener('close', () => { state.modal = null; $('pc-group-body').replaceChildren(); });
     modalBody.addEventListener('focusin', event => { if (event.target.matches('input,select')) event.target.scrollIntoView({ block: 'nearest' }); });
     window.addEventListener('beforeunload', event => { if (state.dirty) { event.preventDefault(); event.returnValue = ''; } });

@@ -12,6 +12,7 @@ const PELICAN_PROMPT = '请生成可直接运行的单文件HTML，使用内联S
 const providerFor = channel => channel === 'testllm' ? 'testllm' : 'manxue';
 const digest = value => crypto.createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const keyContext = (channel, id) => `degradation:${channel}:${digest(String(id))}`;
+const groupKeyContext = (id, platform) => `degradation:group:${digest([String(id), platform])}`;
 const url = z.string().trim().max(2048).refine(value => !value || publicHttpsUrl(value), '必须填写无凭据、查询参数的公网 HTTPS 地址');
 const model = z.string().trim().max(200).refine(value => !/[\x00-\x1f\x7f]/.test(value), '模型名称无效');
 const paramsSchema = z.object({
@@ -127,5 +128,5 @@ function validateEffective(channel, params) {
   return '';
 }
 
-module.exports = { channels, names, providerFor, digest, keyContext, configurationSchema, defaultConfiguration, validateEffective,
+module.exports = { channels, names, providerFor, digest, keyContext, groupKeyContext, configurationSchema, defaultConfiguration, validateEffective,
   providerParams, providerPlatform, testParams, normalizeConfiguration, PELICAN_METHOD, PELICAN_PROMPT };

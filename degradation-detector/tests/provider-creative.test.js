@@ -22,7 +22,7 @@ function setup(t, request) {
   for (const channel of ['creative', 'pelican']) {
     input.channels[channel].enabled = true;
     input.channels[channel].defaults.target_url = 'https://relay.example.com/v1';
-    input.groups.push({ id: group.id, channel, enabled: true, override: null, key: `sk-artwork-${channel}-dedicated-123456` });
+    input.groups.push({ id: group.id, channel, enabled: true, override: null, key: `sk-artwork-group-dedicated-123456` });
   }
   const prepared = service.prepareConfiguration(input, [group]);
   providers.save(prepared.input, prepared.groups);
