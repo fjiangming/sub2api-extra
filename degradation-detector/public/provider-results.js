@@ -351,11 +351,12 @@
       let row = rows.get(group.id);
       if (!row) {
         row = document.createElement('section'); row.className = 'p-work-row'; row.dataset.groupId = group.id;
-        row.innerHTML = `<header><h3></h3><div class="p-work-row-tools"><span class="p-work-count"></span><button type="button" class="icon-button" title="检测记录" aria-label="检测记录">${icon('history')}</button></div></header><div class="p-work-status" hidden></div><div class="p-work-track" tabindex="0"></div>`;
+        row.innerHTML = `<header><div class="p-work-title"><h3></h3><span class="p-work-multiplier" title="分组倍率"></span></div><div class="p-work-row-tools"><span class="p-work-count"></span><button type="button" class="icon-button" title="检测记录" aria-label="检测记录">${icon('history')}</button></div></header><div class="p-work-status" hidden></div><div class="p-work-track" tabindex="0"></div>`;
       }
       placeArtwork(wall, row, rowIndex);
       const works = group.history.filter(run => run.artwork_available).sort((a, b) => b.created_at - a.created_at || b.id - a.id);
       row.querySelector('h3').textContent = group.name;
+      row.querySelector('.p-work-multiplier').textContent = group.rate_multiplier == null ? '倍率未取得' : `× ${group.rate_multiplier}`;
       row.querySelector('.p-work-count').textContent = `${works.length} 件作品`;
       row.querySelector('header button').dataset.group = group.id;
       row.querySelector('header button').setAttribute('aria-label', `${group.name} 检测记录`);

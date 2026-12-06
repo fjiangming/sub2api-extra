@@ -59,10 +59,12 @@ async function main() {
     return table;
   };
   const shot = (page, name) => page.screenshot({ path: path.join(directory, `${name}.png`), fullPage: true });
-  const stableArtworkPolling = async (page, channel) => {
+  const stableArtworkPolling = async (page, channel, layout) => {
     const track = page.locator('.p-work-track').first();
     const first = track.locator('.p-work-card').first();
     const id = Number(await first.locator('[data-run]').getAttribute('data-run'));
+    const groupId = await first.locator('[data-run]').getAttribute('data-group');
+    const row = page.locator(`.p-work-row[data-group-id="${groupId}"]`);
     const node = await first.elementHandle();
     const frameNode = await first.locator('iframe').elementHandle();
     const frame = await frameNode.contentFrame();
@@ -86,9 +88,35 @@ async function main() {
       assert.equal(await track.evaluate(element => element.scrollLeft), left, `${channel} must keep the horizontal scroll position`);
       assert.equal(reloads, 0, `${channel} must not request an unchanged preview again`);
     };
+    let multiplier = 1.5, groupName;
+    const resultsUrl = `**/api/provider-results?channel=${channel}`;
+    const groupMetadata = async route => {
+      const response = await route.fetch(), data = await response.json();
+      for (const group of data.groups) if (group.id === groupId) {
+        group.rate_multiplier = multiplier;
+        if (groupName) group.name = groupName;
+      }
+      await route.fulfill({ response, json: data });
+    };
+    await page.route(resultsUrl, groupMetadata);
     try {
       await refreshWall();
+      assert.equal(await row.locator('.p-work-multiplier').innerText(), '× 1.5');
       await refreshWall(true);
+      groupName = 'GPT｜不降智｜官Key｜超长分组名称用于检查窄屏换行';
+      for (multiplier of [0, null, undefined, 2.75]) {
+        await refreshWall();
+        assert.equal(await row.locator('.p-work-multiplier').innerText(), multiplier == null ? '倍率未取得' : `× ${multiplier}`);
+        assert.equal(await row.locator('h3').innerText(), groupName);
+        assert(await row.locator('header').evaluate(header => {
+          const title = header.querySelector('.p-work-title'), tools = header.querySelector('.p-work-row-tools');
+          return title.scrollWidth <= title.clientWidth && title.getBoundingClientRect().right <= tools.getBoundingClientRect().left;
+        }), `${channel} group name and multiplier must fit without overlapping the history control`);
+        await fit(page);
+      }
+      await shot(page, `${layout}-${channel}-multiplier-long-name`);
+      await page.unroute(resultsUrl, groupMetadata);
+      await refreshWall();
       const store = preview.runtime.providerStore;
       const original = store.run(id);
       const response = JSON.parse(original.response_json);
@@ -108,7 +136,7 @@ async function main() {
       assert.equal(await track.locator(`[data-run="${removed}"]`).count(), 0, 'retired artwork must disappear');
       assert.equal(await track.locator('.p-work-card').count(), 19);
       await track.evaluate(element => { element.scrollLeft = 0; });
-    } finally { page.off('request', countReload); }
+    } finally { await page.unroute(resultsUrl, groupMetadata); page.off('request', countReload); }
   };
   const creativeVerdictAndFailure = async (page, layout) => {
     const store = preview.runtime.providerStore;
@@ -246,7 +274,7 @@ async function main() {
       assert.match(await page.locator('.p-work-meta').first().innerText(), /思考强度/);
       const works = page.locator('.p-work-track').first();
       assert(await works.evaluate(element => element.scrollWidth > element.clientWidth), 'artworks must use a horizontal scrolling track');
-      await stableArtworkPolling(page, 'creative');
+      await stableArtworkPolling(page, 'creative', layout.name);
       await creativeVerdictAndFailure(page, layout.name);
       const box = await works.boundingBox();
       if (options.hasTouch) {
@@ -287,7 +315,7 @@ async function main() {
       await page.locator('[data-ai-platform="openai"]').click();
       await page.locator('#p-status').selectOption('failed'); assert.equal(await page.locator('.p-card').count(), 0); await platformZones(page, []); await page.locator('#p-status').selectOption('');
       await page.locator('[data-channel="pelican"]').click(); await page.locator('.p-work-row button[data-group="8"]').last().waitFor();
-      await stableArtworkPolling(page, 'pelican');
+      await stableArtworkPolling(page, 'pelican', layout.name);
       await platformZones(page, cardZones); await shot(page, `${layout.name}-pelican`);
       await page.locator('.p-work-row button[data-group="8"]').last().click();
       await page.frameLocator('.p-artwork').locator('svg').waitFor();
@@ -716,8 +744,10 @@ async function main() {
       const retentionRevision = store.configuration().revision;
       let confirmations = 0;
       const declineRetention = async dialog => { confirmations++; assert.match(dialog.message(), /作品保留上限.*\d+ 件超额作品/); await dialog.dismiss(); };
-      admin.once('dialog', declineRetention);
+      const declinedRetention = admin.waitForEvent('dialog').then(declineRetention);
       await admin.locator('#pc-save').click();
+      await declinedRetention;
+      await admin.waitForFunction(() => !document.getElementById('pc-save').disabled);
       assert.equal(confirmations, 1, 'reducing retention must ask for confirmation');
       assert.equal(store.configuration().revision, retentionRevision, 'cancelling must not save the retention change');
       assert.equal(store.configuration().providers.manxue.artwork_retention, 20);

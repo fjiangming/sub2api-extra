@@ -61,7 +61,9 @@
 .p-empty { text-align:center; padding:64px 20px; border-block:1px solid var(--border); color:var(--muted); }
 .p-work-row { min-width:0; border-top:1px solid var(--border-soft); padding:14px 0 12px; }
 .p-work-row > header { display:flex; align-items:center; justify-content:space-between; gap:12px; margin-bottom:9px; }
+.p-work-title { min-width:0; display:flex; align-items:baseline; flex-wrap:wrap; gap:4px 8px; }
 .p-work-row h3 { min-width:0; margin:0; font-size:13px; font-weight:550; overflow-wrap:anywhere; }
+.p-work-multiplier { color:var(--muted); font-size:11px; font-variant-numeric:tabular-nums; white-space:nowrap; }
 .p-work-row-tools { flex:none; display:flex; align-items:center; gap:8px; color:var(--muted); font-size:11px; }
 .p-work-row-tools .icon-button { width:30px; height:30px; }
 .p-work-status { display:flex; align-items:center; flex-wrap:wrap; gap:8px 12px; margin:4px 0 10px; }
