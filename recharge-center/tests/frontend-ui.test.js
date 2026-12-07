@@ -68,6 +68,10 @@ test('collector QR generation uses a non-error waiting state and hides premature
 });
 
 test('payment notices use the exact payable amount and match each payment mode', () => {
+  const pageTop = html.match(/id="recharge-view"[\s\S]*?class="card account-card"/)?.[0] || '';
+  assert.match(pageTop, /id="recharge-reminder"[^>]*hidden/);
+  assert.match(pageTop, /<strong[^>]*>0\.01～0\.99 元<\/strong>/);
+  assert.match(pageTop, /<strong>请务必按页面显示的应付金额付款<\/strong>/);
   const elements = new Map();
   const context = vm.createContext({
     URLSearchParams,
@@ -78,14 +82,17 @@ test('payment notices use the exact payable amount and match each payment mode',
     },
     document: {
       documentElement: { classList: { toggle() {} } },
+      body: { classList: { toggle() {}, remove() {} } },
+      querySelectorAll: () => [],
       getElementById(id) {
-        if (!elements.has(id)) elements.set(id, { textContent: '', hidden: false });
+        if (!elements.has(id)) elements.set(id, { textContent: '', hidden: true, setAttribute() {} });
         return elements.get(id);
       }
     }
   });
   // Disable startup while exercising the real browser notice renderer.
   vm.runInContext(`${script}\nfunction bindEvents() {}\nfunction bootstrap() {}`, context);
+  vm.runInContext("state.session = { user: { username: 'user', role: 'user' } }", context);
   const fixtures = [
     { mode: 'personal_accountlog_static', minutes: 3, automatic: true, prefilled: false, adjustment: true },
     { mode: 'personal_transfer_auto', minutes: 3, automatic: true, prefilled: true, adjustment: true },
@@ -99,7 +106,9 @@ test('payment notices use the exact payable amount and match each payment mode',
       createdAt: '2026-10-09T00:00:00.000Z',
       expiresAt: new Date(Date.parse('2026-10-09T00:00:00.000Z') + fixture.minutes * 60000).toISOString()
     };
-    vm.runInContext('state.config = fixtureConfig; renderPaymentNotice(fixtureOrder)', context);
+    vm.runInContext('state.config = fixtureConfig; showApp()', context);
+    assert.equal(elements.get('recharge-reminder').hidden, !fixture.adjustment, fixture.mode);
+    vm.runInContext('renderPaymentNotice(fixtureOrder)', context);
     assert.equal(elements.get('payment-notice-amount').textContent, '50.01', fixture.mode);
     assert.equal(elements.get('payment-notice-amount-intro').textContent, fixture.prefilled ? '确认金额 ' : '手动填写 ', fixture.mode);
     assert.equal(elements.get('payment-notice-expiry').textContent, `订单${fixture.minutes}分钟内有效，确认或刷新不会延长。`, fixture.mode);

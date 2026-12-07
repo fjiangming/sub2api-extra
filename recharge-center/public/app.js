@@ -282,6 +282,9 @@ function showApp() {
   $('recharge-account').textContent = displayName;
   $('recharge-balance').textContent = formatMoney(user.balance);
   document.body.classList.toggle('official-mode', isOfficialMode());
+  const canAdjustAmount = isPersonalAutoMode() || isAccountLogStaticMode();
+  $('recharge-reminder').hidden = !canAdjustAmount;
+  $('payment-notice-adjustment').hidden = !canAdjustAmount;
   const admin = isManualAdmin();
   $('admin-nav').hidden = !admin;
   $('admin-tab').hidden = !admin;
@@ -498,7 +501,6 @@ function renderPaymentNotice(order) {
   $('payment-notice-confirmation').textContent = isAutomaticMode()
     ? '付款后等待自动确认，请勿重复付款。'
     : '付款后在下方提交交易号，等待管理员核验，请勿重复付款。';
-  $('payment-notice-adjustment').hidden = !isPersonalAutoMode() && !isAccountLogStaticMode();
 }
 
 async function renderActiveOrder(order, forceQr = false) {

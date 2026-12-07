@@ -855,6 +855,21 @@ html.dark .input {
   font-weight: 700;
 }
 
+.recharge-reminder h2 {
+  margin: 0 0 4px;
+  color: var(--text);
+  font-size: 14px;
+}
+
+.recharge-reminder p {
+  margin: 0;
+  color: var(--text-soft);
+}
+
+.recharge-reminder-range {
+  white-space: nowrap;
+}
+
 .account-card {
   padding: 20px;
 }
@@ -1493,6 +1508,7 @@ html.dark .success-result .result-icon {
   display: none;
 }
 
+body.payment-phase-active .recharge-reminder,
 body.payment-phase-active .account-card {
   display: none;
 }
