@@ -18,7 +18,12 @@
   <div id="error-view" class="state-view" hidden><h1>无法打开降智检测</h1><p id="error-message"></p><button id="retry-button" class="button primary" type="button"><i data-lucide="refresh-cw"></i>重试</button></div>
   <main id="app-view" class="app-shell p-shell" hidden>
     <header class="page-header">
-      <div class="page-title"><span class="page-mark"><i data-lucide="brain-circuit"></i></span><div><h1>降智检测</h1><p id="page-meta">第三方检测</p></div></div>
+      <div class="page-title">
+        <span class="page-mark"><i data-lucide="brain-circuit"></i></span>
+        <h1>降智检测</h1>
+        <p class="p-detection-notice" role="note">所有检测途径均对接三方平台直连检测，<strong>本站不预置提示词</strong>，仅用分组专用 Key 授权，由第三方平台自行生成提示词、调用模型并返回判定。<span>点击下方平台栏右侧的「检测官网」即可直达。</span></p>
+        <p id="page-meta">第三方检测</p>
+      </div>
       <div class="header-actions"><span class="user-chip"><i data-lucide="circle-user-round"></i><span id="user-name"></span></span><a class="icon-button" href="/legacy-results" title="原有检测历史" aria-label="原有检测历史"><i data-lucide="history"></i></a><a class="icon-button" href="/model-results" title="模型身份检测" aria-label="模型身份检测"><i data-lucide="scan-search"></i></a><button id="refresh-button" class="icon-button" type="button" title="刷新" aria-label="刷新"><i data-lucide="refresh-cw"></i></button></div>
     </header>
     <section id="provider-results">

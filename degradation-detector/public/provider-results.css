@@ -1,5 +1,26 @@
 .p-results-page,.p-results-page body { min-width:0; }
 .p-shell { max-width: 1360px; }
+.p-shell .page-header {
+  display:grid;
+  grid-template-columns:auto auto minmax(0,1fr) auto;
+  grid-template-areas:"mark title notice actions" "mark meta meta actions";
+  align-content:center;
+  gap:0 12px;
+}
+.p-shell .page-title { display:contents; }
+.p-shell .page-mark { grid-area:mark; }
+.p-shell .page-title h1 { grid-area:title; }
+.p-shell #page-meta { grid-area:meta; }
+.p-shell .header-actions { grid-area:actions; }
+.p-detection-notice {
+  grid-area:notice;
+  margin:0;
+  color:var(--muted);
+  font-size:12px;
+  line-height:1.6;
+}
+.p-detection-notice strong { color:var(--text); white-space:nowrap; }
+.p-detection-notice span { display:inline-block; max-width:100%; }
 .p-tabs { display:flex; gap:28px; align-items:stretch; min-height:52px; border-bottom:1px solid var(--border); }
 .p-tabs button { display:flex; align-items:center; gap:9px; border:0; border-bottom:2px solid transparent; padding:0 2px 12px; background:transparent; color:var(--muted); cursor:pointer; font-size:14px; }
 .p-tabs button[aria-selected="true"] { color:var(--text); border-color:var(--teal); font-weight:650; }
@@ -142,10 +163,19 @@
 .dark .p-pill.error,.dark .p-pill.unknown { background:#42391e; color:#e2c078; }
 .dark .p-mark.p-blue,.dark .p-pill.running,.dark .p-pill.queued { background:#28344a; color:#a5bdf0; }
 .dark .p-pill.reference { background:#28344a; color:#a5bdf0; }
-@media (max-width:1050px) { .p-cards { grid-template-columns:repeat(2,minmax(0,1fr)); } .p-stat { padding-inline:14px; gap:8px; } }
+@media (max-width:1050px) {
+  .p-shell .page-header { grid-template-areas:"mark title notice notice" "mark meta meta actions"; row-gap:4px; }
+  .p-cards { grid-template-columns:repeat(2,minmax(0,1fr)); }
+  .p-stat { padding-inline:14px; gap:8px; }
+}
+@media (max-width:720px) {
+  .p-shell .page-header {
+    grid-template-columns:auto minmax(0,1fr) auto;
+    grid-template-areas:"mark title actions" "meta meta meta" "notice notice notice";
+  }
+}
 @media (max-width:650px) {
   .p-shell { padding:18px 14px; }
-  .p-shell .page-header { gap:10px; flex-wrap:wrap; }
   .p-shell .user-chip { display:none; }
   .p-tabs { gap:20px; }
   .p-tabs a { font-size:10px; }
