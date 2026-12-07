@@ -1,5 +1,19 @@
 # 个性化功能维护台账
 
+## 2026-12-07 清理已退役的本地 Demo
+
+按用户确认的清单核对正式页面、服务、打包和测试入口后，共删除 144 个文件。先核对自由创作 Demo 的 Node 启动脚本及监听归属，停止 PID 66824 并确认本机端口 50336 已释放。
+
+- 删除 53 个本地设计稿文件，涉及 `operations-center-demo/`、`usage-leaderboard-demo/`、`crab-bicycle/` 及 `usage-leaderboard/docs/` 下的 `admin-settings-demo*`、`admin-settings-live-*.png`、`admin-settings-verified-*.png`。
+- 删除运营中心、降智检测、供应商监控和充值中心的 41 张 `data-preview/` 截图，以及 `provider-monitor/data/` 的 15 张验收截图。另删除 `degradation-detector/data/demo.{stdout,stderr}.log`、`video-adapter/data/demo/{stdout,stderr}.log`、供应商监控余额预览和 Bark 定时预览的四份标准输出和错误日志。
+- 退役运营中心的 `scripts/conversation-logs-demo/` 和 `scripts/domain-access-demo/`，每套包含 `README.md`、`index.html`、`demo.css`、`demo.js`、`fixture.js` 及同级对应的 `-preview.cjs`、`-browser-check.cjs`。正式对话日志与域名访问页面分别通过 `conversation-logs-live-*` 和 `domain-access-live-*` 预览和验收。
+- 删除 `activity-center/public/demo/compensation-lottery.{html,css,js}` 和 `activity-center/scripts/compensation-demo.cjs`，本地旧演示地址 `/demo/compensation-lottery.html` 随之退役。正式抽奖和补偿管理使用活动中心页面与 `/api/admin/compensation/view`。
+- 删除未跟踪的 `degradation-detector/scripts/provider-creative-demo/` 九个文件（`index.html`、`demo.js`、`demo.css`、`candy-demo.js`、`artwork.html`、`artwork.css`、`artworks.js`、`preview.cjs`、`browser-check.cjs`）。正式自由创作使用检测服务的 `/results`、`/admin/config`、作品接口和 `scripts/provider-preview.cjs`。
+
+本地共通过 548 项测试（降智检测 280、活动中心 71、用量排行榜 81，运营中心专项 84、供应商监控专项 22、充值中心专项 10）。浏览器回归通过正式自由创作与活动中心各四种布局、域名访问五种布局。使用模拟管理员核对活动中心正式补偿页返回 200，旧 Demo 返回 404。
+
+对话日志原版浏览器检查因等待旧文案“归档已达容量上限”超时。用 Git 基线 `d1beb7a` 与工作区的正式前端分别验证，两者都正确显示“对话日志实际占用已达容量上限，已暂停新采集”。仅在内存中对齐该测试预期后，原流程在桌面、手机、窄屏和深色四种布局全部通过。
+
 ## 2026-12-07 新版满血 AI 鹈鹕支持自定义题目和平台出题
 
 - `degradation-detector/admin/provider-config.js`、`provider-config.css` 在满血 AI 公共设置中增加“鹈鹕出题方式”。自定义题目使用多行输入，保存原文和换行。切换到平台出题时收起输入框，保留题面草稿，并提示真实分组 Key 的接收方。管理员通过既有保存按钮提交设置。
