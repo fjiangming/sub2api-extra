@@ -90,6 +90,95 @@
 
 验证通过 88 份 JavaScript 语法检查和全部 251 项测试。Chrome 在 1440px、390px、320px 和深色四套界面流程通过，记录零页面错误和零外部请求。升级沿用数据卷和原凭据密钥，建议首次启动前备份整个数据目录。已有配置、Key 和计划自动兼容。启用自由创作需要在目标 AI 平台启用题型、配置默认模型和思考等级，并为目标分组启用该题型和配置专用 Key。SQLite 自动迁移，无新增环境变量。服务器部署另行安排。
 
+## 2026-12-06：满血 AI 自由创作前后台 Demo（待确认）
+
+按本轮需求从本机归档恢复并调整隔离的自由创作 Demo。重新核对满血 AI 当前公开接口文档（https://manxue.ai/api）：`POST /api/v1/tests` 使用 `benchmark=creative`，须提交上游公网 HTTPS `base_url`、上游 `api_key` 和上游支持的 `model`。生成使用上游 Responses API，可选 `reasoning_effort` 与 `service_tier`（`priority`、`ultrafast`），不提交 HTML。根据返回的任务 ID 查询 `GET /api/v1/tests/{id}`，读取 `status/phase`、`result/assessment`。分类为 `normal`、`degraded` 或 `unknown`，官方分类器按 `gpt-6-astra` 训练，其他模型的评估仅供参考。官方直连的自由创作和鹈鹕列出 `low/medium/high`，糖果列出六档。仅核对公开文档，未提交真实检测任务。现有鹈鹕的本地生成与 HTML 分类路径保留给正式开发时复核。
+
+- `degradation-detector/scripts/provider-creative-demo/index.html`、`demo.js`、`demo.css`：交互式结果和三级配置。满血 AI 题型按自由创作、鹈鹕、糖果排列，按已启用内部平台和题型展示。作品墙按分组横向滚动、最新在前，详情保留预览、提示词及源码，并沿用正式结果弹窗的宽度和视口边距。后台按题型维护共享和分组覆盖的模型、六档思考等级与手动输入，标注官方接口限制。启用且配置演示 Key 的分组显示各题型独立检测按钮。Key 仅模拟配置状态。TestLLM 可独立切换启用的内部平台并操作示例配置。
+- 保留上限设在满血 AI 第三方平台层，默认 20，不预设最大值。按内部平台、分组、题型独立计数。新增只淘汰该行最旧记录，降低上限会先显示待删除数量，确认后从浏览器保存的数据中移除超额作品记录及其源码。糖果历史独立。正式磁盘清理范围拟为作品源码及预览数据，检测摘要独立保留，物理空间回收、真实历史存储与恢复任务的兼容仍待正式验证。
+- 同目录 `candy-demo.js`：保留原糖果卡片结构、正式样式和历史详情渲染器。模拟检测记录保存当次模型和思考等级。在当前页原地切换，未改变正式糖果页。
+- 同目录 `artwork.html`、`artwork.css`、`artworks.js`、`preview.cjs`：恢复 Canvas 示例及隔离 iframe。预览仅监听本机，提供固定资源和健康检查，拒绝写请求，浏览器不连接外部服务。
+- 同目录 `browser-check.cjs`：Chromium 通过 1440px、390px、320px、深色四套流程，覆盖真实鼠标拖动滚动条和触摸横滑、作品 Canvas 像素、历史鹈鹕详情、弹窗自适应、糖果的 24 根柱及绿色通过样式、切换时图标保留和无整页导航。配置测试覆盖独立覆盖、手动思考等级、逐题型演示检测、降低上限前取消、确认清理以及单行淘汰隔离。
+
+本机预览：`http://127.0.0.1:50336/results` 和 `http://127.0.0.1:50336/admin/config`。本轮交付截止 Demo 确认。正式代码、历史迁移及流中断恢复验证、GitHub 提交和服务器部署留到各自的后续阶段。
+
+## 2026-12-06：仅撤销满血 AI 自由创作实现与专用 Demo
+
+用户最终更正范围：只撤销满血 AI 自由创作模式的 Demo 和代码，保留此前已经发布的糖果 / 鹈鹕 / TestLLM 多第三方检测及原有 Demo。本次按该更正恢复刚才临时扩大回退范围涉及的 54 份已跟踪文件，不保留对 `398e751` 的回退。已直接查询 GitHub `refs/heads/main`，其提交与本地 HEAD / origin/main 均为 `5668b9b3b70c1c1359c7fc0405d9d2294566fb57`，备注为 `docs(operations-center): remove v1 from guide base address`。
+
+- `degradation-detector` 的 README、前台 / 后台、配置、调度、检测执行、作品预览 / 维护、恢复逻辑、预览脚本与测试全部恢复到上述 GitHub 版本；本次没有新增实现或测试。自由创作正式实现及新增 `tests/provider-creative.test.js` 已撤销，未进入 GitHub。
+- 仅移出 `degradation-detector/scripts/provider-creative-demo/` 的九份文件（`index.html`、`demo.css`、`demo.js`、`candy-demo.js`、`preview.cjs`、`browser-check.cjs`、`artworks.js`、`artwork.html`、`artwork.css`），并核对身份后停止 loopback 62757 / 62758 两项预览进程。`multi-provider-demo/`、`provider-hierarchy-demo/` 和原有正式预览 / 浏览器检查脚本均已恢复保留。
+- `.github/workflows/docker-publish.yml` 恢复至 GitHub 原值，保留既有检测服务测试 job；模型检测菜单图标与说明保持原样。既有未跟踪 `docs/provider-anomaly-audit-20261120.md` 已恢复，11 月 19 日已跟踪审计报告随远端版本保留。
+
+检测模块最近一次变更仍为 `074016112f5516e0b95f18d797ef70b2f5ba399c`，备注为 `fix(degradation-detector): honor TestLLM test options in result columns`（根据后台生效的检测选项显示 / 隐藏 TestLLM 结果列）。`5668b9b` 之后没有待发布的自由创作代码，也无需提交回退或部署服务器来完成本地撤销。
+
+自由创作正式实现的备份位于 `C:/Users/Apricity/AppData/Local/Temp/sub2api-creative-rollback-3022a38b4f15403997f6a3c159dfe9dd/`；专用 Demo 及操作前文件备份位于 `C:/Users/Apricity/AppData/Local/Temp/sub2api-conversation-rollback-20261206-6b40979022b44009abfb71182e932582/`，均在仓库外。`.env`、数据库、凭据、作品及数据目录未修改；Provider Monitor 测试、运营中心既有未跟踪文件与其他任务台账保留。此前自由创作 / Demo 维护记录作为历史保留，最终状态以本节为准。本轮未提交 / 推送 GitHub，未连接或改动服务器。
+
+验证：检测模块与 GitHub `origin/main` 及模块最近提交 `0740161` 的逐文件 Git 差异均为零，工作流与远端一致；82 份 JavaScript 语法检查、完整 242 项测试（零失败 / 跳过）及差异空白检查通过。确认自由创作 Demo / 新增测试不存在，两个专用预览端口不再监听；两套原有 Demo 存在。12 份无关文件哈希与操作前一致，恢复的未跟踪审计文档与原备份哈希一致。最终降智模块仅保留该既有未跟踪审计文档，没有待提交的源码差异；测试日志位于本机临时目录 `sub2api-creative-only-rollback-tests-20261206.log`。
+
+## 2026-12-06：为 Demo 页面增加左右留白
+
+用户希望整体布局左右稍微留白。本轮只调整隔离 Demo 的横向页边距，移动端断点保持原设置。
+
+- `degradation-detector/scripts/provider-creative-demo/demo.css`：桌面主要布局左右 padding 从 18px 增至 32px。
+- 同目录 `browser-check.cjs`：增加桌面 32px、390px 手机 10px、320px 窄屏 8px 的响应式留白断言。
+
+验证：运行中的 `127.0.0.1:62758` 四布局浏览器回归通过；未修改正式检测功能或服务器配置。
+
+## 2026-12-06：修复预览服务中的糖果结果空白
+
+用户反馈点击糖果检测后结果为空，且上方模型平台 / 检测模式图标消失。本机运行的两个 loopback 预览进程仍使用旧路由表，没有提供页面已引用的 `/candy-demo.js`，浏览器因此在切换题型时对未加载的 `CandyDemo.render` 抛出异常；页面主体已替换但后续 Lucide 图标渲染未执行。
+
+- `degradation-detector/scripts/provider-creative-demo/browser-check.cjs`：增加可选 loopback 预览地址测试，验证演示脚本资源均能加载，并覆盖糖果切换前后平台 / 题型图标仍完整、24 根柱形及原有绿色通过 / 红色未通过样式与尺寸。
+- 重启前先核对 PID、Node 路径、命令行和端口所有权，只重启 `preview.cjs 62757` / `preview.cjs 62758` 两个隔离 Demo 进程；未影响正式检测服务。
+
+验证：在运行中的 `127.0.0.1:62758` 执行四布局浏览器回归通过，`npm run check`、`git diff --check` 通过；当前前台预览已停留在糖果柱状图，确认点击后结果、图标均在原页正确显示。仅更新 Demo 测试和预览进程，无正式源码修改、部署或提交。
+
+## 2026-12-06：修正降智检测结果 Demo 的原地切换与平台 Tab
+
+用户明确要求鹈鹕 / 糖果结果在现有 Demo 页内原地切换，不跳转到旧版预览；启用的 ChatGPT、Claude 等内部 AI 平台仅有一个时隐藏平台 Tab，并移除结果区重复的「满血 AI」/「TestLLM」标题。本轮只改隔离 Demo，正式检测逻辑保持不变。
+
+- `degradation-detector/scripts/provider-creative-demo/demo.js`：移除糖果结果的整页导航，按选中检测题型在同一结果页渲染作品墙或糖果页面；保留平台题型 Tab、同步可直达的结果查询参数；按检测平台启用状态筛选内部 AI 平台，多个平台才显示 Tab；结果只保留内部 AI 平台名，不重复显示第三方平台标题。
+- 同目录 `candy-demo.js`：重建 Demo 的只读虚构糖果结果适配，复用正式糖果页面的结果卡、绿 / 红 24 次检测柱、筛选、分平台标题、详情历史弹窗与基础视觉样式；不连接真实检测接口或保存 Key。
+- 同目录 `index.html`：加载既有正式页面共享样式，使结果卡与分平台标题复用原展示样式。
+- 同目录 `browser-check.cjs`：回归糖果 / 鹈鹕原地切换、鹈鹕直达链接、糖果历史详情、仅一个启用内部平台时隐藏 Tab，以及多个平台恢复 Tab；覆盖桌面、手机、窄屏和深色布局。
+
+验证：`node scripts/provider-creative-demo/browser-check.cjs` 四布局通过，无运行时 / 控制台错误、外部请求或服务端写入；确认鹈鹕画布实际渲染、糖果绿 / 红柱显示、切换后 URL 仍为 Demo `/results`。没有修改正式结果页、检测 API 或服务器配置；未提交或部署。
+
+## 2026-12-06：精简作品墙结果页标题
+
+用户要求移除「检测结果按模型平台归区 · ChatGPT · 8 件作品」这行文案。本轮只修改隔离 Demo，不改正式检测功能。
+
+- `degradation-detector/scripts/provider-creative-demo/demo.js`：移除结果标题下的平台 / 分组数副标题及其仅供该文案使用的计数逻辑。
+- 同目录 `browser-check.cjs`：增加副标题不存在的回归断言。
+
+验证：`npm run check` 及四布局 Demo 浏览器回归通过；仅影响 Demo，未提交或部署。
+
+## 2026-12-05：按反馈调整自由创作作品墙 Demo
+
+用户要求原糖果检测结果展示保持不变；新作品墙每行上方显示分组名，每件作品下方显示模型、思考强度和生成时间，分组名不得在作品卡片重复；后续要求删去作品墙说明文案，并用横向滚动条浏览作品而非翻页。本轮只调整隔离 Demo，不修改正式检测 API、存储、任务或现有糖果检测源码，不部署、提交或推送。
+
+- `degradation-detector/scripts/provider-creative-demo/demo.js`、`demo.css`：将分组名明确置于整行作品墙标题；作品卡片在图像下展示作品标题 / 判定、检测模型、思考强度及时间，不显示分组名。移除说明文字及左右翻页箭头，作品轨道改为可直接横向滚动的列表并显示滚动条。
+- 同目录 `preview.cjs`、`candy-demo.js`：糖果结果预览复用原 `provider-results.html`、`provider-results.js`、`provider-results.css`、模型结果渲染器和正式通用样式，仅以浏览器内虚构数据替代读取 API；写请求拒绝，不连接第三方。保留 `?mode=candy&baseline=1` 用于检查未插入新作品墙 Tab 的原始糖果结果页；常规 Demo 按自由创作、鹈鹕、糖果顺序导航。
+- 同目录 `browser-check.cjs`：覆盖原糖果两 Tab 基线、普通 Demo 三 Tab 顺序、原结果卡与绿 / 红检测柱、作品行标题 / 卡片元数据位置、文案 / 翻页控件移除、横向溢出与滚动位置变化及作品详情；桌面、手机、窄屏和深色模式继续回归。
+
+验证：浏览器回归四种布局全部通过；无 JS / 控制台错误、外部请求或网络写入；检查横向轨道可溢出并实际滚动，CSS 滚动条高度为 10px；糖果页面实际复用正式原页面结构和样式。桌面作品墙 / 糖果结果 / 原糖果页截图保存在 `C:/Users/Apricity/AppData/Local/Temp/sub2api-creative-wall-wfl14I/`。新的隔离预览监听 `127.0.0.1:62758`，结果 `/results`、配置 `/admin/config`；等待用户确认 Demo 后再开发正式功能。
+
+## 2026-12-05：满血 AI 自由创作作品墙 Demo，等待确认
+
+用户要求确认满血 AI 存在自由创作模式，并先制作独立 Demo，确认后再开发正式检测功能。查阅满血 AI 官方接口文档 `https://manxue.ai/api`：确认 `creative` 为 `POST /api/v1/tests` 的 `benchmark` 模式，生成请求统一使用上游 Responses API；支持模型、low / medium / high / xhigh / max / ultra 思考等级及可选服务档位，结果含作品和分类评估。仅查阅公开文档；不发起 API / 模型请求。本轮只做交互原型，不修改正式检测 API、数据库、任务执行、保留清理、配置存储或线上数据；不部署、提交或推送。
+
+- `degradation-detector/scripts/provider-creative-demo/index.html`、`demo.css`、`demo.js`：加入满血 AI / TestLLM 检测平台页签、Sub2API ChatGPT / Claude / Gemini 平台区域、每第三方单次填写接口地址、题型分项共享配置及按题型独立覆盖模型 / 思考等级 / 分组 Key 状态。满血 AI 结果按 AI 平台分区，并依次展示自由创作、鹈鹕、糖果检测 Tab；自由创作和鹈鹕为分组横向作品墙，糖果保留绿 / 红检测柱；详情展示作品、提示词及虚构 HTML 源码。收窄桌面 / 手机页边距。
+- 同目录 `artworks.js`、`artwork.html`、`artwork.css`：以本地 Canvas 绘制多种虚构自由创作平面作品和鹈鹕骑行作品，并隔离于带 `sandbox="allow-scripts"` 的预览 iframe；不加载外部图像或执行真实生成作品。
+- 同目录 `preview.cjs`：只提供固定静态页面 / 资源、健康检查和 loopback 预览；CSP 禁止连接外部服务，所有写请求返回 405。不读取生产 `.env`、数据库或 Key。
+- 同目录 `browser-check.cjs`：增加 Chromium 的桌面 1440px、390px 手机、320px 窄屏与深色四布局回归，覆盖三类 Tab 顺序、画布非空、详情页、分平台分组、题型独立配置及思考等级手动输入、作品保留确认 / 清理及新作品触顶淘汰、第三方与真实凭据隔离。
+
+作品保留原型：后台每个 AI 平台共享上限，默认每分组、每种作品 20 件；新作品超额时仅保留最近生成的上限数量；降低配置需先确认并移除该分组 / 题型最旧作品。正式版的真实文件清理尚未设计或实施，需在用户确认 Demo 后结合当前作品 / 检测存储核定删除范围与恢复边界。
+
+验证：独立浏览器回归四布局全部通过；无浏览器脚本 / 控制台错误、外部请求、真实 Key 写入或网络写操作；验证 Canvas 有真实非空像素，并检查输入内容不进入 localStorage。截图目录为本机临时路径 `C:/Users/Apricity/AppData/Local/Temp/sub2api-creative-wall-PXZYsw/`；不调用模型 / 第三方服务，不重复运行正式服务完整测试，因为没有触及正式源码。
+
+独立静态预览当前监听 `127.0.0.1:62757`，前台 `/results`，后台 `/admin/config`，用于用户确认后再开发。仅新增上述 Demo 文件和本节维护记录；不提交 GitHub、不部署服务器；既有 Provider Monitor 测试、审计文档、Nginx 维护副本、教程图标及其他未提交记录 / 修改均保留。
+
 ## 2026-12-05：移除新手手册接入准备地址的 /v1
 
 用户要求仅将截图所示“接入准备 → 接口地址”一处的 `/v1` 去掉，并提交 GitHub。
@@ -100,6 +189,28 @@
 验证：`npm run check:documents` 和差异空白检查通过；既有浏览器脚本在桌面 1440px、手机 390px / 320px 及深色偏好四套流程通过，实际核对复制内容、目录 / 手册、搜索、图片、链接及 CSP，并查看桌面手册截图；不调用外部或模型服务。此次仅改静态地址及其既有断言，不重复执行全量业务测试。
 
 本轮仅提交上述两份文件及本节台账；既有图标、Nginx 维护副本、生产补价台账、Provider Monitor 测试修改和未跟踪审计文档保持原样，不纳入本次提交。不连接服务器、不部署，由用户后续更新运营中心。
+
+## 2026-12-04：生成与 Sub2API 菜单风格一致的新手教程图标
+
+用户要求参考 Sub2API 图标风格生成新手教程 icon。只读参考本机主站 `frontend/src/components/icons/Icon.vue` 的现有书本路径和默认样式，采用原生矢量方式制作“打开的手册 + 向前箭头”，无需图像生成 API 或新增依赖。
+
+- `operations-center/public/documents/yunhop-guide/assets/tutorial-icon.svg`（新增）：24x24 viewBox、1.5 线宽、圆角端点 / 接合、无填充透明背景，使用 `currentColor` 随 Sub2API 菜单颜色和明暗主题变化；保持与主站原书本图标相同轮廓，增加简短正文线及右向引导箭头，可用于自定义模块 SVG 图标。
+- 同目录 `tutorial-icon.png`（新增）：从该 SVG 导出 512x512 透明底 PNG，作为上传 / 图片引用版本，固定灰色线条；SVG 为可随主题变色的首选文件。
+
+验证：Chromium 实际渲染浅色 / 深色两套背景及 20 / 24 / 32 / 96px 四种尺寸，检查图形边界、继承颜色及无页面错误，并查看预览图；PNG 通过浏览器解码及透明 / 不透明像素检查。仅新增图标文件和本节维护记录，不增加运营中心文档入口、不改主站或现有手册页面、不部署或提交 GitHub，既有 Nginx 维护副本和所有无关修改保持原样。
+
+## 2026-12-04：主站公开文档路径代理到运营中心
+
+用户授权直接修改服务器 Nginx，并明确只改 Nginx，运营中心由用户后续自行更新。本轮仅在生产主站共用的 `aihub.fo2.us.ci yunhop.cc www.yunhop.cc` server 中增加文档代理；不发布静态文件、不拉取镜像、不更新或重启任何应用容器。
+
+- `/etc/nginx/conf.d/migrated-services.conf`：在现有主站 server 中仅增加 `include /etc/nginx/snippets/sub2api-documents.conf;` 一行，其余内容逐字节保留；旧域名迁移提示、直连、维护开关、主站 API、画布及监控配置不改。
+- `/etc/nginx/snippets/sub2api-documents.conf`（新增）、`operations-center/integrations/nginx-documents.conf.example`（本地同内容维护副本）：`/documents` 相对跳转至 `/documents/`；`/documents/` 代理到 `http://127.0.0.1:9872`，不加 URI 尾缀，保留完整文档及附件路径。仅将 `/documents/vendor/lucide.js` 映射到上游 `/vendor/lucide.js`，并通过 HTML `sub_filter` 调整目录页单一绝对图标依赖，不占用主站全局 `/vendor/`。沿用外部 HTTPS 转发头；关闭文档访问日志和缓存，清除误带的 Token 查询参数，不向运营中心转发主站 Cookie / Authorization 或回传 Set-Cookie。
+
+变更前生成 root 私有备份 `/root/sub2api-deploy/backups/documents-nginx-20261204T112843Z.d5qHIs/`（0700），保留 `migrated-services.conf.before`、Nginx `.conf` / MIME 配置哈希清单、27 项既有只读路由签名、所有容器 ID / 启动时间 / 重启计数和 Nginx 主进程状态。候选配置在隔离配置树通过 `nginx -t -c`，安装前核对生产文件和运行状态未并发变化，以原属主 / 0644 原子安装并恢复 SELinux 标签，线上 `nginx -t` 通过后仅执行 `systemctl reload nginx`。
+
+验证：27 项既有路由的状态 / 类型 / 跳转签名与变更前一致，其他 Nginx 文件哈希、全部容器 ID / 启动时间 / 重启计数及 Nginx 主进程 PID 均不变。源站 8443 HTTPS 使用 Cloudflare Origin CA 验证成功；`/documents` 返回相对 302，误带 Token 返回无查询参数的相对 303；图标代理字节与运营中心原资源一致。公网 `https://yunhop.cc/documents/yunhop-guide/` 及 `https://aihub.fo2.us.ci/documents/yunhop-guide/` 已通过 Cloudflare 到达运营中心，返回 `Cache-Control: no-store` / `DYNAMIC`。`www.yunhop.cc` 的源站配置同步覆盖，但当前公网未解析，未改 DNS。
+
+当前线上旧运营中心镜像仍缺少 `public/documents/`，上述手册路径暂时返回旧管理员页面；HTTP 200 仅证明代理接通，不作为手册正文、资源或缺失文件 404 已上线的证据。用户自行更新运营中心至包含 `d7355d0` 文档变更的镜像后，完整手册路径及附件才生效；本轮不代为更新。没有修改应用源码、测试或运营中心文档入口；仅保留本节及配置维护副本为本地变更，未新增 GitHub 提交或推送，既有补价台账、Provider Monitor 测试修改及八份未跟踪审计文档保持原样。
 
 ## 2026-12-04：移除运营中心界面的文档入口
 
@@ -128,6 +239,16 @@
 验证：公开文档 / 服务器 / 导航 / 多域名专项 **21 项通过**；最终源码运营中心串行全量 **1,091 项全部通过，零失败 / 零跳过**（约 1,191 秒），`npm run check`（含前后置检查）和暂存差异空白检查通过。桌面 1440px、390px / 320px 手机及浏览器深色偏好四套真实 Playwright 流程通过，核对搜索、剪贴板、键盘 Tab、移动目录、全部相对链接、图片解码、面包屑返回、严格 CSP 和无页面横向溢出 / 页头控件重叠；已查看桌面、320px 教程 / 软件章节 / 目录截图。仅有 loopback 静态请求，无外部或模型请求；独立本地预览不加载生产配置。原包 17 份文件中 15 份逐字节 SHA-256 一致，仅上述 HTML 面包屑 / 窄屏文字与 CSS 布局作接入调整。
 
 本机 Docker 服务未启动，因此未执行镜像构建，不将静态配置断言等同于已构建镜像。GitHub 提交范围仅本轮 30 份文件，沿用现有 CI / GHCR 流程；镜像构建结果须按完整提交 SHA 单独核对，由用户后续自行更新运营中心。既有 Provider Monitor 测试修改、生产补价台账及八份未跟踪审计文档不纳入本次提交，原样保留；不连接服务器、不部署或修改线上配置。
+
+## 2026-12-03：生产 v4 基础价表补齐 Fable 5.1 缺价
+
+用户明确授权直接修改服务器计费库并完成自动补记。本轮仅修正运营中心归档库的计费元数据，不部署、不重启、不修改源码或测试，不执行主站余额 / 资金写入，不调整采集、上传、清理、配额或推送策略。
+
+- 只读核对确认：v4 是 `s3` 平台的原基础快照 `f5fdda52-f306-4865-9b16-dc49f6707a19`，适用于北京时间 2026-11-29 20:00 之前；全部 4 项缺价均为此时段的 `claude-fable-5.1`，共 34,405 字节。之后的 v3 已含该模型 `30000` 元/TB，保持不变；带连字符的 `claude-fable-5-1` 是独立模型，不覆盖或重命名。
+- 修改前生成 285,709 字节的计费元数据备份，涵盖价表、补记任务、用量、审计和结算表，不复制约 80 GB 正文库。服务器备份为 `/app/data/maintenance-backups/v4-fable-51-3503f0dd-e6c0-4886-b742-b5f525212656/before.json`，目录 / 文件权限为 `0700` / `0600`，另存提交及验证回执，无密钥或口令。
+- 在短写事务内仅为该 v4 增加精确模型名及 `80000` 元/TB 单价，保留原 book ID、v4 标识及全部其他模型；全局价表 CAS 从 3 增至 4，并原子调用现有 `pricing.request({platform:'s3',model:'claude-fable-5.1'})`。未初始化 / 迁移生产库、未手改凭证金额、未同步执行全量重算。后台任务 `3c634367-54b4-49a1-abbb-7a3ce030204d` 冻结完整送达时段价格并由原 worker 自动推进。该基础价段已经结束，新送达仍使用未修改的 v3；历史导入与缺价补记使用原有历史路径及新任务价段快照，不依赖旧基础价的运行时缓存。
+
+验证：北京时间 21:15:35 创建、21:15:53 自动完成，核对 219 份历史文件，补入新凭证 0 份，仅更新 4 份原未定价凭证，按每份整数微元舍入合计新增 `0.002752` 元。21:16:53 只读复核全平台 208 份均已计价，待定价和所有空单价均为 **0**，已送达未入账和重复投递凭证也均为 0。逐字段比对确认其余 204 份凭证、其他模型 / 价段、原审计 / 结算数据及推送策略不变；7 份该模型凭证均按完整送达时间匹配正确价段及金额。主站与运营中心均健康，启动时间 / 重启计数未变。仅更新本台账，不提交 / 推送 GitHub；Provider Monitor 既有测试修改及八份未跟踪说明保持原样。
 
 ## 2026-12-03：避免持续上传使历史计价长期等待
 
