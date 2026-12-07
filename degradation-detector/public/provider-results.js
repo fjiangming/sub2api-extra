@@ -194,12 +194,14 @@
       const iq = current.channel === 'testllm';
       const summary = iq ? levels[run.iq?.level] || '未取得结果' : run.conclusion === 'reference' ? `${assessmentText(run)}（参考）` : labels[run.conclusion];
       target.innerHTML = `<div class="p-card-head"><h3>本次检测结果</h3>${badge(run)}</div><dl class="p-detail-metrics"><div><dt>${iq ? '推理等级' : '检测判定'}</dt><dd>${esc(summary)}</dd></div><div><dt>任务总耗时</dt><dd>${run.duration_ms == null ? '进行中' : seconds(run.duration_ms / 1000)}</dd></div><div><dt>${iq ? '测试缓存' : '输出 Token'}</dt><dd>${iq ? cache(run) : run.output_tokens ?? '未取得'}</dd></div></dl>${run.reason ? `<section><h3>判定说明</h3><p>${esc(run.reason)}</p></section>` : ''}${response?.assessment?.reason ? `<section><h3>第三方判定</h3><p>${esc(response.assessment.reason)}</p></section>` : ''}${iq ? `<section><h3>分项结果</h3><p>推理用时：${seconds(run.iq?.duration)}\nToken 缓存率：${cache(run)}\n请求数缓存率：${percent(run.cache?.request_hit_rate)}\n思考与签名：${special(run)}\n首字耗时：未取得</p>${Object.entries(run.errors || {}).map(([mode, message]) => `<p class="p-history-error">${esc(mode)}：${esc(message)}</p>`).join('')}</section>` : ''}${response?.candy?.answer != null ? `<section><h3>检测回答</h3><pre class="p-code">${esc(response.candy.answer)}</pre></section>` : ''}${run.preview_url ? '<section><h3>作品预览</h3><div id="p-artwork-target"></div></section>' : ''}<details><summary>本次检测参数</summary><pre class="p-code">${esc(JSON.stringify(settings, null, 2))}</pre></details><details><summary>检测提示词</summary><pre class="p-code">${esc(response?.prompt || '第三方未返回本次提示词')}</pre></details>${response?.result?.html ? `<details><summary>作品源码</summary><pre class="p-code">${esc(response.result.html)}</pre></details>` : ''}<details><summary>第三方结果</summary><pre class="p-code">${esc(response ? JSON.stringify(response, null, 2) : '详细响应已清理或尚未返回')}</pre></details><p class="p-muted">${stamp(run.created_at)} · ${esc(run.model)} · 执行时参数</p>`;
-      if (['local_html', 'remote_creative'].includes(run.method)) {
+      const source = settings?.execution_method || run.method;
+      const methodLabels = { local_html: '本地生成 · HTML 源码分类', remote_pelican: '满血 AI 出题 · 鹈鹕检测', remote_creative: '满血 AI 自由创作' };
+      if (Object.hasOwn(methodLabels, source)) {
         const method = document.createElement('p');
-        method.className = 'p-muted'; method.textContent = run.method === 'local_html' ? '本地生成 · HTML 源码分类' : '满血 AI 自由创作';
+        method.className = 'p-muted'; method.textContent = methodLabels[source];
         target.querySelector('.p-card-head').after(method);
         const attempts = response?.generation_attempts;
-        if (Array.isArray(attempts) && attempts.length) {
+        if (source !== 'remote_pelican' && Array.isArray(attempts) && attempts.length) {
           const retries = attempts.filter(attempt => attempt.kind === 'retry').length;
           const recoveries = attempts.filter(attempt => attempt.kind === 'recovery').length;
           const progress = document.createElement('p'); progress.className = 'p-muted p-generation-recovery';
@@ -259,7 +261,7 @@
   function controls() {
     const llm = state.channel === 'testllm';
     const reference = $('p-status').querySelector('[value="reference"]');
-    reference.hidden = reference.disabled = state.channel !== 'creative';
+    reference.hidden = reference.disabled = !['creative', 'pelican'].includes(state.channel);
     if (reference.hidden && state.status === 'reference') { state.status = ''; $('p-status').value = ''; }
     for (const button of document.querySelectorAll('[data-provider]')) { const active = button.dataset.provider === (llm ? 'testllm' : 'manxue'); button.setAttribute('aria-selected', active); button.tabIndex = active ? 0 : -1; }
     for (const button of document.querySelectorAll('[data-channel]')) { const active = button.dataset.channel === state.channel; button.setAttribute('aria-selected', active); button.tabIndex = active ? 0 : -1; }

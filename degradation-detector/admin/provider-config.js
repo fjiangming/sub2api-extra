@@ -33,11 +33,22 @@
   const select = (label, name, value, options) => field(label, `<select name="${name}">${options.map(([id, text]) => `<option value="${esc(id)}" ${value === id ? 'selected' : ''}>${esc(text)}</option>`).join('')}</select>`);
   const check = (label, name, value, extra = '') => `<label class="pc-check"><input type="checkbox" name="${name}" ${value ? 'checked' : ''} ${extra}><span>${esc(label)}</span></label>`;
   const toggle = (label, name, value, extra = '') => `<label class="pc-switch"><input type="checkbox" name="${name}" ${value ? 'checked' : ''} ${extra}><span>${esc(label)}</span></label>`;
-  const mode = (name, value, options) => `<div class="pc-segmented" role="radiogroup" aria-label="${name === 'parameter_mode' ? '分组参数来源' : '计划模式'}">${options.map(([id, text]) => `<label><input type="radio" name="${name}" value="${id}" ${value === id ? 'checked' : ''}>${esc(text)}</label>`).join('')}</div>`;
+  const mode = (name, value, options, label = name === 'parameter_mode' ? '分组参数来源' : '计划模式') => `<div class="pc-segmented" role="radiogroup" aria-label="${label}">${options.map(([id, text]) => `<label><input type="radio" name="${name}" value="${id}" ${value === id ? 'checked' : ''}>${esc(text)}</label>`).join('')}</div>`;
+  function pelicanQuestionFields(value) {
+    const local = value.pelican_mode === 'local_html';
+    const options = [['local_html', '自定义题目'], ['remote_pelican', '满血 AI 出题']];
+    return `<section class="pc-pelican-question"><h4>鹈鹕出题方式</h4>
+      ${mode('pelican_mode', value.pelican_mode, options, '鹈鹕出题方式')}
+      ${local ? `<label class="pc-field"><span>自定义提示词</span><textarea name="pelican_prompt" rows="4" maxlength="100000" required></textarea></label>
+        <p class="pc-note">由分组上游按此题生成 HTML，满血 AI 评估作品源码。</p>`
+        : '<p class="pc-note">分组专用 Key、上游地址及模型参数将发送给满血 AI，由其出题、生成作品并判定。</p>'}
+    </section>`;
+  }
   function effortField(value, token, channel) {
     const custom = !efforts.includes(value);
     const hint = channel === 'creative' ? '满血 AI 官方自由创作支持 low、medium、high，兼容接口以服务方支持为准。'
-      : channel === 'pelican' ? '鹈鹕由上游网关生成作品，实际支持的等级取决于所选模型。' : '';
+      : channel === 'pelican' ? (state.data.providers.manxue.pelican_mode === 'remote_pelican'
+        ? '满血 AI 官方鹈鹕接口支持 low、medium、high。' : '自定义题目的思考等级取决于所选上游模型。') : '';
     return `<div class="pc-field"><label for="pc-effort-${token}">思考等级</label><select id="pc-effort-${token}" name="reasoning_effort_preset" data-pc-effort ${hint ? `aria-describedby="pc-effort-hint-${token}"` : ''}>${[...efforts, 'custom'].map(effort => `<option value="${effort}" ${(custom ? 'custom' : value) === effort ? 'selected' : ''}>${effort === 'custom' ? '手动输入' : effort}</option>`).join('')}</select><input name="reasoning_effort" value="${esc(value)}" maxlength="64" required aria-label="自定义思考等级" ${custom ? '' : 'hidden disabled'}>${hint ? `<small class="p-muted" id="pc-effort-hint-${token}">${hint}</small>` : ''}</div>`;
   }
   function parameterFields(params, token, required = false, withTimeout = false) {
@@ -73,7 +84,15 @@
     if (provider) {
       const value = state.data.providers[state.provider];
       value.enabled = provider.elements.provider_enabled.checked; value.api_url = provider.elements.api_url.value.trim();
-      if (state.provider === 'manxue') value.artwork_retention = Number(provider.elements.artwork_retention.value);
+      if (state.provider === 'manxue') {
+        value.artwork_retention = Number(provider.elements.artwork_retention.value);
+        value.pelican_mode = provider.elements.pelican_mode.value;
+        const prompt = provider.elements.pelican_prompt;
+        if (prompt) {
+          value.pelican_prompt = prompt.value;
+          prompt.setCustomValidity(prompt.value.trim() ? '' : '请填写鹈鹕自定义题目的提示词');
+        }
+      }
     }
     const form = $('pc-platform-form'); if (!form) return;
     const value = scope(); value.enabled = form.elements.platform_enabled.checked;
@@ -114,12 +133,21 @@
     if (!kinds().includes(state.channel)) state.channel = kinds()[0];
     const value = state.data.providers[state.provider];
     $('provider-config').innerHTML = `<header class="pc-heading"><div><h2>第三方降智检测</h2><span class="p-muted">${state.data.demo ? '演示配置 · ' : ''}${state.data.groups.length} 个可管理分组 · ${esc(state.data.timezone)}</span></div><div class="pc-actions"><button id="pc-reload" class="icon-button" type="button" title="重新读取配置" aria-label="重新读取配置">${icon('refresh-cw')}</button><button id="pc-save" class="button primary" type="button" ${state.saving ? 'disabled' : ''}>${icon('save')}<span id="pc-save-label">${state.dirty ? '保存更改' : '保存三方配置'}</span></button></div></header><div class="pc-level"><b>01</b>检测平台</div><nav class="p-tabs pc-provider-tabs" role="tablist" aria-label="检测平台">${Object.keys(providerNames).map(id => `<button type="button" id="pc-provider-${id}" data-pc-provider="${id}" role="tab" aria-controls="pc-provider-panel" aria-selected="${state.provider === id}" tabindex="${state.provider === id ? 0 : -1}">${icon(id === 'manxue' ? 'candy' : 'brain-circuit')}${providerNames[id]}</button>`).join('')}</nav><section id="pc-provider-panel" role="tabpanel" aria-labelledby="pc-provider-${state.provider}"><form id="pc-provider-form" autocomplete="off"><section class="pc-section"><div class="pc-section-head"><h3>${providerNames[state.provider]} 接口设置 <span class="pc-tag">全部 AI 平台共用</span></h3>${toggle('启用', 'provider_enabled', value.enabled)}</div><div class="pc-endpoint"><div class="pc-fields">${input(state.provider === 'manxue' ? '任务接口地址' : '服务地址', 'api_url', value.api_url, 'url', `${value.enabled ? 'required' : ''} maxlength="2048"`)}${state.provider === 'manxue' ? input('作品墙每分组保留上限', 'artwork_retention', value.artwork_retention, 'number', 'required min="1" step="1"') : ''}</div>${state.provider === 'manxue' ? '<p class="pc-note">满血 AI 的所有内部平台共用上限。自由创作和鹈鹕按平台、分组和题型独立保留，默认 20 件。超额时清理最早的作品数据，检测摘要仍保留。</p>' : ''}</div></section></form><div class="pc-level"><b>02</b>AI 模型平台</div><nav class="p-tabs pc-platform-tabs" role="tablist" aria-label="AI 模型平台">${scopes().map(item => `<button type="button" id="pc-platform-${esc(item.id)}" data-pc-platform="${esc(item.id)}" role="tab" aria-controls="pc-platform-panel" aria-selected="${item.id === currentAI()}" tabindex="${item.id === currentAI() ? 0 : -1}">${icon(item.id === 'anthropic' ? 'sparkles' : item.id === 'gemini' ? 'gem' : 'bot')}${esc(platformNames[item.id] || item.id)}<span class="pc-tab-count">${state.data.groups.filter(group => group.platform === item.id).length}</span></button>`).join('')}</nav><section id="pc-platform-panel" role="tabpanel" aria-labelledby="pc-platform-${esc(currentAI())}">${scope() ? sharedView() + groupsView() : '<p class="pc-note">暂无支持此检测的可管理分组。</p>'}</section></section>`;
+    if (state.provider === 'manxue') {
+      const providerForm = $('pc-provider-form');
+      providerForm.querySelector('.pc-endpoint').insertAdjacentHTML('beforeend', pelicanQuestionFields(value));
+      const prompt = providerForm.elements.pelican_prompt;
+      if (prompt) {
+        prompt.value = value.pelican_prompt;
+        prompt.setCustomValidity(prompt.value.trim() ? '' : '请填写鹈鹕自定义题目的提示词');
+      }
+    }
     $('pc-save').onclick = save;
     $('pc-reload').onclick = async () => { if (!state.dirty || confirm('放弃尚未保存的三方配置并重新读取？')) await load().catch(handleError); };
     const advanced = document.querySelector('#pc-platform-form .pc-advanced');
     if (advanced) { const id = `${state.provider}:${currentAI()}`; advanced.ontoggle = () => { if (advanced.open) state.advanced.add(id); else state.advanced.delete(id); }; }
     syncPlanControls($('provider-config')); icons();
-    if (state.saving || state.running) $('provider-config').querySelectorAll('input,select,button').forEach(control => { control.disabled = true; });
+    if (state.saving || state.running) $('provider-config').querySelectorAll('input,select,textarea,button').forEach(control => { control.disabled = true; });
   }
   function payload() {
     capture();
@@ -151,7 +179,7 @@
     const body = payload();
     const oldRetention = state.savedArtworkRetention || 20;
     state.saving = true;
-    $('provider-config').querySelectorAll('input,select,button').forEach(control => { control.disabled = true; });
+    $('provider-config').querySelectorAll('input,select,textarea,button').forEach(control => { control.disabled = true; });
     try {
       const limit = body.providers.manxue.artwork_retention;
       if (limit < oldRetention) {
@@ -306,7 +334,13 @@
         for (const channel of kinds()) { const value = group.configurations[channel]; value.group_enabled = control.checked; if (control.checked && !selected) value.enabled = scope().tests?.[channel] ?? true; }
         dirty(); render();
       } else if (control.id === 'pc-history-channel') state.channel = control.value;
-      else if (control.closest('form')) { capture(); dirty(); if (control.type === 'checkbox' || control.type === 'radio') { render(); syncPlanControls(root); } }
+      else if (control.closest('form')) {
+        capture(); dirty();
+        if (control.type === 'checkbox' || control.type === 'radio') {
+          render();
+          if (control.name === 'pelican_mode') root.querySelector('[name="pelican_mode"]:checked').focus({ preventScroll: true });
+        }
+      }
     });
     const modalBody = $('pc-group-body');
     modalBody.addEventListener('input', syncEffort);

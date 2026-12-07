@@ -5,7 +5,7 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { nextScheduledRunAt } = require('./schedule');
-const { defaultConfiguration, channels, providerFor, digest, keyContext, groupKeyContext, providerParams, providerPlatform, testParams, normalizeConfiguration, PELICAN_METHOD, PELICAN_PROMPT } = require('./provider-config');
+const { defaultConfiguration, channels, providerFor, digest, keyContext, groupKeyContext, providerParams, providerPlatform, testParams, normalizeConfiguration, PELICAN_METHOD, PELICAN_REMOTE_METHOD, PELICAN_PROMPT } = require('./provider-config');
 const { compactResult, conclusion, runSummary } = require('./provider-results');
 
 const works = "(artifact_path IS NOT NULL OR CASE WHEN json_valid(response_json) THEN COALESCE(json_type(response_json,'$.result.html')='text',0) ELSE 0 END)";
@@ -13,6 +13,11 @@ const finished = "status NOT IN ('queued','running')";
 const rowScope = 'group_id=? AND channel=? AND platform=?';
 const newestWork = 'created_at DESC,id DESC';
 const isWorkChannel = channel => channel === 'creative' || channel === 'pelican';
+function pelicanTaskSettings(manxue) {
+  return manxue.pelican_mode === PELICAN_REMOTE_METHOD
+    ? { execution_method: PELICAN_REMOTE_METHOD }
+    : { execution_method: PELICAN_METHOD, prompt: manxue.pelican_prompt };
+}
 const groupWithKey = row => {
   if (!row) return row;
   const { shared_cipher, shared_fingerprint, ...group } = row;
@@ -173,7 +178,15 @@ class ProviderStore {
     }
     return result;
   }
-  revision(group) { return digest([this.effective(group), group.platform, group.key_fingerprint]); }
+  revision(group, configuration = this.configuration()) {
+    const parts = [this.effective(group, configuration), group.platform, group.key_fingerprint];
+    if (group.channel === 'pelican') {
+      const settings = pelicanTaskSettings(configuration.providers.manxue);
+      // Keep the pre-upgrade revision for tasks queued with the original fixed question.
+      if (settings.execution_method !== PELICAN_METHOD || settings.prompt !== PELICAN_PROMPT) parts.push(settings);
+    }
+    return digest(parts);
+  }
   enabled(group, configuration) { return this.effective(group, configuration).enabled && Boolean(group.key_cipher); }
   visible(groups, channel, configuration = this.configuration()) {
     return groups.filter(item => {
@@ -214,10 +227,11 @@ class ProviderStore {
   create(group, trigger = 'manual') {
     const active = this.db.prepare("SELECT * FROM degradation_provider_runs WHERE group_id=? AND channel=? AND status IN ('queued','running')").get(group.group_id, group.channel);
     if (active) return active;
-    const snapshot = { ...this.effective(group), key_cipher: group.key_cipher, key_context: group.key_context,
-      ...(group.channel === 'pelican' ? { execution_method: PELICAN_METHOD, prompt: PELICAN_PROMPT } : {}) };
+    const configuration = this.configuration();
+    const snapshot = { ...this.effective(group, configuration), key_cipher: group.key_cipher, key_context: group.key_context,
+      ...(group.channel === 'pelican' ? pelicanTaskSettings(configuration.providers.manxue) : {}) };
     const result = this.db.prepare(`INSERT INTO degradation_provider_runs (group_id,platform,channel,model,trigger_type,status,conclusion,revision,snapshot_json,created_at,reasoning_effort)
-      VALUES (?,?,?,?,?,'queued','queued',?,?,?,?)`).run(group.group_id, group.platform, group.channel, snapshot.model, trigger, this.revision(group), JSON.stringify(snapshot), Date.now(), snapshot.reasoning_effort || null);
+      VALUES (?,?,?,?,?,'queued','queued',?,?,?,?)`).run(group.group_id, group.platform, group.channel, snapshot.model, trigger, this.revision(group, configuration), JSON.stringify(snapshot), Date.now(), snapshot.reasoning_effort || null);
     return this.run(result.lastInsertRowid);
   }
   run(id) { return this.db.prepare('SELECT * FROM degradation_provider_runs WHERE id=?').get(id); }

@@ -7,6 +7,7 @@ const { publicHttpsUrl, modelScheduleSchema, defaultSchedule } = require('./mode
 const channels = ['creative', 'pelican', 'candy', 'testllm'];
 const names = { creative: '自由创作', candy: '糖果检测', pelican: '鹈鹕检测', testllm: 'TestLLM 推理检测' };
 const PELICAN_METHOD = 'local_html';
+const PELICAN_REMOTE_METHOD = 'remote_pelican';
 // Public Manxue pelican result.prompt, verified on 2026-11-19. Snapshot each run.
 const PELICAN_PROMPT = '请生成可直接运行的单文件HTML，使用内联SVG绘制鹈鹕骑自行车的二维循环动画。画面以鹈鹕和自行车为主体，展示清晰的身体结构、踩踏动作和车轮转动，配合协调的背景、配色与层次。动画应流畅自然、衔接连续，并适配不同屏幕尺寸。禁止依赖外部资源，只输出完整HTML，不要代码围栏或解释文字。';
 const providerFor = channel => channel === 'testllm' ? 'testllm' : 'manxue';
@@ -65,7 +66,11 @@ const scopedGroupSchema = z.discriminatedUnion('channel', channels.map(channel =
 const configurationSchema = z.object({
   revision: z.number().int().nonnegative(),
   providers: z.object({
-    manxue: z.object({ enabled: z.boolean(), api_url: url, artwork_retention: z.number().int().positive().optional() }).strict(),
+    manxue: z.object({
+      enabled: z.boolean(), api_url: url, artwork_retention: z.number().int().positive().optional(),
+      pelican_mode: z.enum([PELICAN_METHOD, PELICAN_REMOTE_METHOD]).optional(),
+      pelican_prompt: z.string().max(100000, '鹈鹕题目最多 100000 个字符').optional()
+    }).strict(),
     testllm: z.object({ enabled: z.boolean(), api_url: url }).strict()
   }).strict(),
   channels: z.object({
@@ -79,7 +84,8 @@ const configurationSchema = z.object({
 function defaultConfiguration() {
   return {
     providers: {
-      manxue: { enabled: false, api_url: 'https://manxue.ai/api/v1/tests', artwork_retention: 20 },
+      manxue: { enabled: false, api_url: 'https://manxue.ai/api/v1/tests', artwork_retention: 20,
+        pelican_mode: PELICAN_METHOD, pelican_prompt: PELICAN_PROMPT },
       testllm: { enabled: false, api_url: 'https://testllm.ai' }
     },
     platforms: [],
@@ -129,4 +135,4 @@ function validateEffective(channel, params) {
 }
 
 module.exports = { channels, names, providerFor, digest, keyContext, groupKeyContext, configurationSchema, defaultConfiguration, validateEffective,
-  providerParams, providerPlatform, testParams, normalizeConfiguration, PELICAN_METHOD, PELICAN_PROMPT };
+  providerParams, providerPlatform, testParams, normalizeConfiguration, PELICAN_METHOD, PELICAN_REMOTE_METHOD, PELICAN_PROMPT };

@@ -8,7 +8,7 @@ const { Store } = require('../src/store');
 const { ProviderStore } = require('../src/provider-store');
 const { ProviderDetection } = require('../src/provider-detection');
 const { CredentialVault } = require('../src/credential-vault');
-const { defaultConfiguration } = require('../src/provider-config');
+const { defaultConfiguration, PELICAN_REMOTE_METHOD } = require('../src/provider-config');
 const { cleanManxue } = require('../src/provider-results');
 const { generatePelican, PELICAN_METHOD, PELICAN_PROMPT } = require('../src/provider-pelican');
 const { requestReviewEvents, ReviewError } = require('../src/review-http');
@@ -149,6 +149,109 @@ test('pelican saves the exact prompt and full artwork before classification, kee
   assert(!storeContainsKey(providers, key));
 });
 function storeContainsKey(providers, value) { return providers.db.serialize().includes(Buffer.from(value)); }
+
+function saveQuestion(providers, service, fields) {
+  const config = providers.configuration();
+  Object.assign(config.providers.manxue, fields);
+  const prepared = service.prepareConfiguration({ ...config, groups: [] }, [{ id: '1', name: 'Pelican fixture', platform: 'openai' }]);
+  assert(providers.save(prepared.input, prepared.groups));
+}
+
+test('custom pelican sends the exact configured user message to the upstream and only the generated work for classification', async t => {
+  const { providers, service, calls, enqueue } = setup(t);
+  const prompt = '  A custom animation\nReturn the complete HTML.\n';
+  saveQuestion(providers, service, { pelican_prompt: prompt });
+  const transport = streamTransport([Buffer.from(frame(complete()))]);
+  service.generate = options => generatePelican(options, (url, request, onEvent) => requestReviewEvents(url, request, onEvent, {
+    lookup: async () => [{ address: '8.8.8.8', family: 4 }], request: transport.request
+  }));
+  const run = enqueue();
+  await service.execute(providers.run(run.id));
+  assert.equal(providers.run(run.id).conclusion, 'passed');
+  assert.deepEqual(transport.calls[0].body.input, [{ role: 'user', content: [{ type: 'input_text', text: prompt }] }]);
+  assert.equal(transport.calls[0].options.headers.authorization, 'Bearer ' + key);
+  assert.equal(calls[0].body.benchmark, 'html');
+  assert.equal(calls[0].body.html, html);
+  assert.equal(calls[0].body.api_key, 'not-used-for-html-classification');
+  assert.equal(JSON.parse(providers.run(run.id).response_json).prompt, prompt);
+  saveQuestion(providers, service, { pelican_prompt: 'Next question' });
+  assert.equal(JSON.parse(providers.run(run.id).snapshot_json).prompt, prompt);
+});
+
+test('direct pelican sends only the platform contract, persists its own prompt, artwork and reference verdict', async t => {
+  const { providers, service, generations } = setup(t);
+  const privateDraft = 'Local prompt which must never be sent to Manxue';
+  saveQuestion(providers, service, { pelican_mode: PELICAN_REMOTE_METHOD, pelican_prompt: privateDraft });
+  const run = service.enqueue('1', 'pelican', 'scheduled');
+  const settings = JSON.parse(providers.run(run.id).snapshot_json);
+  assert.equal(settings.execution_method, PELICAN_REMOTE_METHOD);
+  assert(!Object.hasOwn(settings, 'prompt'));
+  assert(!JSON.stringify(settings).includes(privateDraft));
+  saveQuestion(providers, service, { pelican_prompt: 'Another inactive draft' });
+  assert(providers.current(providers.run(run.id)));
+  const calls = [];
+  service.request = async (url, options) => {
+    calls.push([url, options.method]);
+    if (options.method === 'POST') {
+      assert.deepEqual(options.body, { benchmark: 'pelican', base_url: snapshot.target_url, api_key: key,
+        model: snapshot.model, reasoning_effort: snapshot.reasoning_effort, service_tier: snapshot.service_tier });
+      return { id: 'platform-pelican', status: 'running', benchmark: 'pelican' };
+    }
+    return { id: 'platform-pelican', status: 'succeeded', benchmark: 'pelican', method: 'local_html',
+      assessment: { quality: 'normal', label: '正常' }, result: { html, prompt: 'Question returned by Manxue' } };
+  };
+  await service.execute(providers.run(run.id));
+  const saved = providers.run(run.id), result = JSON.parse(saved.response_json);
+  assert.deepEqual(calls, [['https://manxue.ai/api/v1/tests', 'POST'], ['https://manxue.ai/api/v1/tests/platform-pelican', 'GET']]);
+  assert.equal(generations.length, 0);
+  assert.equal(saved.conclusion, 'reference');
+  assert.equal(result.method, PELICAN_REMOTE_METHOD);
+  assert.equal(result.prompt, 'Question returned by Manxue');
+  assert.equal(result.result.html, null);
+  assert.equal(await providers.readArtwork(saved), html);
+  assert.equal(providers.artworkHistory('1', 'pelican')[0].id, run.id);
+  assert(!storeContainsKey(providers, key));
+});
+
+test('direct pelican resumes a known job with GET only and never substitutes a local question or guesses a missing prompt', async t => {
+  const { providers, service, generations, enqueue, store } = setup(t);
+  saveQuestion(providers, service, { pelican_mode: PELICAN_REMOTE_METHOD });
+  const run = enqueue();
+  providers.markRunning(run.id);
+  providers.part(run.id, 'pelican', { state: 'submitted', remote_id: 'saved-pelican' });
+  new ProviderStore(store);
+  let reads = 0;
+  service.request = async (url, options) => {
+    reads++;
+    assert.equal(options.method, 'GET'); assert.match(url, /\/saved-pelican$/);
+    return { id: 'saved-pelican', status: 'succeeded', benchmark: 'pelican', assessment: { quality: 'unknown' }, result: { html } };
+  };
+  await service.execute(providers.run(run.id));
+  assert.equal(reads, 1); assert.equal(generations.length, 0);
+  const saved = providers.run(run.id);
+  assert.equal(saved.conclusion, 'unknown');
+  assert.equal(JSON.parse(saved.response_json).prompt, null);
+  assert.equal(await providers.readArtwork(saved), html);
+});
+
+test('official pelican rejects unsupported effort before submitting and never replays a POST with an uncertain outcome', async t => {
+  const { providers, service, calls, generations, enqueue } = setup(t);
+  const input = providers.configuration();
+  input.providers.manxue.pelican_mode = PELICAN_REMOTE_METHOD;
+  input.channels.pelican.defaults.reasoning_effort = 'ultra';
+  providers.save(input, []);
+  const invalid = enqueue();
+  await service.execute(providers.run(invalid.id));
+  assert.equal(providers.run(invalid.id).error_code, 'PROVIDER_PELICAN_EFFORT_UNSUPPORTED');
+  const valid = providers.configuration();
+  valid.channels.pelican.defaults.reasoning_effort = 'low';
+  providers.save(valid, []);
+  const uncertain = enqueue();
+  providers.markRunning(uncertain.id); providers.part(uncertain.id, 'pelican', { state: 'submitting' });
+  await service.execute(providers.run(uncertain.id));
+  assert.equal(providers.run(uncertain.id).error_code, 'PROVIDER_SUBMISSION_UNKNOWN');
+  assert.equal(calls.length, 0); assert.equal(generations.length, 0);
+});
 
 test('pelican persists recovery progress before waiting and classifies only the final complete artwork once', async t => {
   const { providers, service, calls, enqueue } = setup(t);

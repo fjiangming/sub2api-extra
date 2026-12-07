@@ -20,7 +20,11 @@
 .pc-question-parameters h4 { margin:0; font-size:13px; }
 .pc-field { display:flex; flex-direction:column; gap:7px; min-width:0; font-size:12px; }
 .pc-field > span,.pc-field > label { color:var(--muted); }
-.pc-field input,.pc-field select { width:100%; min-width:0; max-width:100%; min-height:38px; font:inherit; color:var(--text); border:1px solid var(--border); border-radius:6px; background:var(--surface); padding:8px 10px; }
+.pc-field input,.pc-field select,.pc-field textarea { width:100%; min-width:0; max-width:100%; min-height:38px; font:inherit; color:var(--text); border:1px solid var(--border); border-radius:6px; background:var(--surface); padding:8px 10px; }
+.pc-pelican-question { margin-top:18px; }
+.pc-pelican-question h4 { font-size:13px; margin:0 0 8px; }
+.pc-pelican-question .pc-field { margin-top:12px; }
+.pc-pelican-question textarea { resize:vertical; line-height:1.6; }
 .pc-check,.pc-switch { display:flex; align-items:center; gap:8px; font-size:12px; cursor:pointer; }
 .pc-check input { width:16px; height:16px; accent-color:var(--teal); flex-shrink:0; }
 .pc-checks { display:flex; gap:22px; flex-wrap:wrap; margin-top:18px; }

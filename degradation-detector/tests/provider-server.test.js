@@ -80,6 +80,53 @@ test('provider configuration and task writes enforce admin role, CSRF, scope, st
   assert.equal((await send('/api/admin/provider/groups/1/candy/runs', {})).status, 403);
 });
 
+test('Manxue pelican question settings round-trip through the admin API, preserve old clients and stay out of public configuration', async t => {
+  const { input, admin, send, get, runtime } = await setup(t);
+  const configPath = '/api/admin/provider-config';
+  const store = runtime.providerStore;
+  const save = body => send(configPath, body, admin, true, 'PUT');
+  delete input.providers.manxue.pelican_mode;
+  delete input.providers.manxue.pelican_prompt;
+  assert.equal((await save(input)).status, 200);
+  store.db.prepare("UPDATE degradation_provider_settings SET config_json=json_remove(config_json,'$.providers.manxue.pelican_mode','$.providers.manxue.pelican_prompt')").run();
+  const raw = () => store.db.prepare('SELECT config_json FROM degradation_provider_settings').get().config_json;
+  const beforeRead = raw();
+  const defaults = (await (await get(configPath, admin)).json()).providers.manxue;
+  assert.equal(defaults.pelican_mode, PELICAN_METHOD); assert.equal(defaults.pelican_prompt, PELICAN_PROMPT);
+  assert.equal(raw(), beforeRead);
+  const local = store.create(store.group('1', 'pelican')), other = store.create(store.group('1', 'candy'));
+  const unchangedKey = store.group('1', 'pelican').key_cipher;
+  const oldRevision = require('../src/provider-config').digest([store.effective(store.group('1', 'pelican')), 'openai', store.group('1', 'pelican').key_fingerprint]);
+  assert.equal(local.revision, oldRevision);
+  input.groups = []; input.revision = 1;
+  for (const fields of [{ pelican_prompt: ' \n ' }, { pelican_mode: 'unsupported' }, { pelican_prompt: 'a'.repeat(100001) }]) {
+    const invalid = structuredClone(input);
+    Object.assign(invalid.providers.manxue, fields);
+    assert.equal((await save(invalid)).status, 400);
+  }
+  assert.equal(raw(), beforeRead);
+  const draft = 'Only for locally generated tasks';
+  Object.assign(input.providers.manxue, { pelican_mode: 'remote_pelican', pelican_prompt: draft });
+  const updated = await save(input); assert.equal(updated.status, 200);
+  assert.equal((await updated.json()).providers.manxue.pelican_prompt, draft);
+  assert.equal(store.current(local), false); assert.equal(store.current(other), true);
+  assert.equal(store.run(local.id).snapshot_json, local.snapshot_json);
+  store.finish(local.id, 'error', 'fixture ended');
+  const remote = store.create(store.group('1', 'pelican'));
+  assert.equal(JSON.parse(remote.snapshot_json).prompt, undefined);
+  const publicResults = await (await get('/api/provider-results?channel=pelican')).text();
+  assert(!publicResults.includes(draft) && !publicResults.includes('pelican_prompt'));
+  const detail = await (await get('/api/provider-results/' + remote.id)).json();
+  assert.equal(detail.settings.execution_method, 'remote_pelican');
+  assert(!JSON.stringify(detail).includes(draft));
+  input.revision = 2;
+  delete input.providers.manxue.pelican_mode; delete input.providers.manxue.pelican_prompt;
+  const legacySave = await save(input); assert.equal(legacySave.status, 200);
+  const retained = (await legacySave.json()).providers.manxue;
+  assert.equal(retained.pelican_mode, 'remote_pelican'); assert.equal(retained.pelican_prompt, draft);
+  assert(store.current(remote)); assert.equal(store.group('1', 'pelican').key_cipher, unchangedKey);
+});
+
 test('TestLLM list exposes only effective test switches across legacy defaults, platform inheritance and group overrides', async t => {
   const { get, send, runtime, input, admin, groups } = await setup(t);
   groups.push({ id: '3', name: 'Three', platform: 'openai' });

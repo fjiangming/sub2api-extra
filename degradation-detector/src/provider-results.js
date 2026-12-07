@@ -5,6 +5,7 @@ const number = value => typeof value === 'number' && Number.isFinite(value) && v
 const percentage = value => number(value) != null && value <= 100 ? value : null;
 const text = (value, max = 4000) => typeof value === 'string' ? value.slice(0, max) : null;
 const { sanitizeReviewDiagnostic } = require('./review-http');
+const { PELICAN_REMOTE_METHOD } = require('./provider-config');
 
 function cleanGenerationAttempts(value, secrets = []) {
   if (!Array.isArray(value)) return [];
@@ -62,7 +63,8 @@ function cleanReport(data, mode) {
 
 function conclusion(channel, response) {
   if (channel === 'candy') return ({ passed: 'passed', incorrect: 'failed', error: 'error' })[response?.candy?.status] || 'unknown';
-  if (channel === 'creative' && response?.assessment?.label === '参考') return 'reference';
+  if ((channel === 'creative' || channel === 'pelican' && response?.method === PELICAN_REMOTE_METHOD && response.assessment?.quality !== 'unknown')
+      && response?.assessment?.label === '参考') return 'reference';
   if (channel === 'pelican' || channel === 'creative') return ({ normal: 'passed', degraded: 'failed', suspicious: 'failed', unknown: 'unknown' })[response?.assessment?.quality] || 'unknown';
   return ({ excellent: 'passed', high: 'passed', normal: 'failed', failed: 'error', timeout: 'error' })[response?.iq?.level] || 'unknown';
 }
@@ -84,7 +86,7 @@ function runSummary(row) {
 function compactResult(channel, response) {
   if (channel === 'testllm') return { iq: response?.iq || null, cache: response?.cache || null, think: response?.think || null, errors: response?.errors || {} };
   return { answer: text(response?.candy?.answer, 500), assessment: response?.assessment || null,
-    ...(['local_html', 'remote_creative'].includes(response?.method) ? { method: response.method } : {}),
+    ...(['local_html', 'remote_creative', PELICAN_REMOTE_METHOD].includes(response?.method) ? { method: response.method } : {}),
     input_tokens: response?.candy?.input_tokens ?? response?.result?.input_tokens ?? null,
     output_tokens: response?.candy?.output_tokens ?? response?.result?.output_tokens ?? null };
 }

@@ -388,6 +388,7 @@ async function main() {
       await fit(page); await shot(page, `${layout.name}-pelican-classification-failed`);
       await page.locator(`.p-history-list [data-run-id="${legacyArtifact.id}"]`).click(); await page.frameLocator('.p-artwork').locator('svg').waitFor();
       assert.doesNotMatch(await page.locator('.p-history-detail').innerText(), /本地生成 · HTML 源码分类/);
+      assert.match(await page.locator('.p-history-detail').innerText(), /满血 AI 出题 · 鹈鹕检测/);
       await page.locator('.p-history-detail summary').filter({ hasText: '检测提示词' }).click();
       assert.equal(await page.locator('.p-history-detail summary').filter({ hasText: '检测提示词' }).locator('..').locator('pre').innerText(), '旧任务原始提示词');
       await page.locator('[data-history-close]').click();
@@ -469,7 +470,21 @@ async function main() {
       const sharedCreative = form.locator('[data-pc-test-params="creative"]'), sharedCandy = form.locator('[data-pc-test-params="candy"]'), sharedPelican = form.locator('[data-pc-test-params="pelican"]');
       assert.equal(await form.locator('[name="protocol"]').count(), 0); assert.equal(await form.locator('[name="cache_test"]').count(), 0);
       const originalKeys = store.db.prepare('SELECT * FROM degradation_provider_group_keys ORDER BY group_id,platform').all();
+      const questionPanel = admin.locator('.pc-pelican-question');
+      const prompt = questionPanel.getByRole('textbox', { name: '自定义提示词' });
+      const customPrompt = `检测题 ${layout.name}\n生成包含 <svg> 的 HTML。\n`;
+      assert.equal(await prompt.inputValue(), PELICAN_PROMPT);
+      await prompt.fill('   ');
+      assert.equal(await prompt.evaluate(control => control.checkValidity()), false);
+      await prompt.fill(customPrompt);
+      await questionPanel.getByText('满血 AI 出题', { exact: true }).click();
+      assert.equal(await prompt.count(), 0); assert.match(await questionPanel.innerText(), /分组专用 Key/);
+      await fit(admin); await shot(admin, `${layout.name}-admin-pelican-platform-question`);
       let result = await save(admin);
+      assert.equal(result.providers.manxue.pelican_mode, 'remote_pelican');
+      assert.equal(result.providers.manxue.pelican_prompt, customPrompt);
+      await admin.reload(); await questionPanel.getByRole('radio', { name: '满血 AI 出题' }).waitFor();
+      assert(await questionPanel.getByRole('radio', { name: '满血 AI 出题' }).isChecked());
       assert.equal(result.provider_platforms.length, 6);
       assert.deepEqual(store.db.prepare('SELECT * FROM degradation_provider_group_keys WHERE key_cipher IS NOT NULL ORDER BY group_id,platform').all(), originalKeys);
       const candyButton = admin.locator('[data-pc-run="8"][data-pc-channel="candy"]');
@@ -487,6 +502,8 @@ async function main() {
       await fit(admin); await shot(admin, `${layout.name}-admin-manxue`);
       const claudeKey = store.group('2', 'candy').key_cipher;
       const historical = store.history('8', 'candy')[0]; const oldSnapshot = store.run(historical.id).snapshot_json;
+      await questionPanel.getByText('自定义题目', { exact: true }).click();
+      assert.equal(await prompt.inputValue(), customPrompt);
       await sharedCreative.locator('[name="model"]').fill(`shared-creative-${layout.name}`);
       await sharedCandy.locator('[name="model"]').fill(`shared-gpt-${layout.name}`);
       await sharedPelican.locator('[name="model"]').fill(`shared-pelican-${layout.name}`);
@@ -524,6 +541,8 @@ async function main() {
       assert(await modal.locator('[name="key"]').evaluate(input => { const bounds = input.getBoundingClientRect(); const body = input.closest('.pc-modal-body').getBoundingClientRect(); const footer = input.closest('form').querySelector('footer').getBoundingClientRect(); return bounds.top >= body.top && bounds.bottom <= Math.min(body.bottom, footer.top); }));
       await fit(admin); await shot(admin, `${layout.name}-admin-group`); await modal.getByRole('button', { name: '应用配置' }).click();
       result = await save(admin);
+      assert.equal(result.providers.manxue.pelican_mode, 'local_html');
+      assert.equal(result.providers.manxue.pelican_prompt, customPrompt);
       assert.deepEqual(scope(result, 'manxue', 'openai').test_params, {
         creative: { model: `shared-creative-${layout.name}`, reasoning_effort: 'max' },
         candy: { model: `shared-gpt-${layout.name}`, reasoning_effort: 'ultra' },
@@ -579,6 +598,7 @@ async function main() {
         const candyBefore = store.counts('8', 'candy').total;
         const pelicanRuns = await run(admin, 'manxue', 'openai', '8', 'pelican');
         assert.deepEqual(pelicanRuns.map(value => value.channel), ['pelican']);
+        assert.equal(JSON.parse(store.run(pelicanRuns[0].id).snapshot_json).prompt, customPrompt);
         assert.equal(store.counts('8', 'candy').total, candyBefore, 'pelican must not enqueue candy');
         assert.equal(await candyButton.isDisabled(), true); assert.equal(await pelicanButton.isDisabled(), true);
         store.markRunning(pelicanRuns[0].id);

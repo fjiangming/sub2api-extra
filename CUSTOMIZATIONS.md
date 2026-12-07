@@ -1,5 +1,15 @@
 # 个性化功能维护台账
 
+## 2026-12-07 新版满血 AI 鹈鹕支持自定义题目和平台出题
+
+- `degradation-detector/admin/provider-config.js`、`provider-config.css` 在满血 AI 公共设置中增加“鹈鹕出题方式”。自定义题目使用多行输入，保存原文和换行。切换到平台出题时收起输入框，保留题面草稿，并提示真实分组 Key 的接收方。管理员通过既有保存按钮提交设置。
+- `src/provider-config.js`、`src/provider-store.js` 在已有配置 JSON 中保存模式和题目。旧设置读取为原本的本地生成模式和原题面，沿用原任务版本判断。仅鹈鹕的生效模式或题面参与配置变更检查。直连任务快照仅记录出题方式及执行所需的已有参数。
+- `src/provider-detection.js` 复用 Responses 生成与 HTML 分类流程执行自定义题目。满血 AI 出题复用已有的远端作品任务提交、编号续查、结果过滤和作品文件存储，提交 `benchmark=pelican`、上游地址、分组 Key、模型、思考等级及可选档位。已对照满血 AI 公开 API 文档核对入参。旧远程任务沿用原快照，自由创作保留其既有超时补测策略。
+- `src/provider-results.js`、`public/provider-results.js` 记录并展示两种模式的实际来源，直连任务展示平台返回的题面、作品及相应的参考判定。`degradation-detector/README.md` 同步设置入口、凭据流向、官方支持的思考等级与升级行为。
+- `tests/provider-pelican.test.js`、`tests/provider-server.test.js` 与 `scripts/provider-browser-check.cjs` 覆盖提示词原样发送、直连请求字段白名单、作品和题面来源、旧配置及任务版本、Key 保留、历史详情、切换保存及窄屏布局。
+
+验证通过 89 份 JavaScript 语法检查、降智服务全量 280 项测试及桌面、手机、320px 窄屏、深色四套浏览器流程。检测请求使用模拟上游与临时 SQLite。两种模式的管理控件已在本地预览中复核。
+
 ## 2026-12-07 充值页增加付款金额提醒
 
 - 在 `recharge-center/public/index.html` 的充值账户信息上方加入已确认的“充值提醒”，加粗同额订单可能上调的金额范围和按页面应付金额付款的要求。
