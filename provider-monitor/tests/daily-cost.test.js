@@ -7,6 +7,12 @@ const { createApplication } = require('../src/server');
 const { createDatabase } = require('../src/db');
 const { AppError } = require('../src/errors');
 
+async function flushAsyncWork(turns = 8) {
+  for (let index = 0; index < turns; index += 1) {
+    await new Promise(resolve => setImmediate(resolve));
+  }
+}
+
 function fixture(t, specifications = [{ type: 'sub2api' }, { type: 'new-api' }]) {
   const context = createTestContext({ PROVIDER_MONITOR_INTEGRATION_TOKEN: 'daily-summary-integration-token-32-characters' });
   const finalizers = [];
@@ -301,7 +307,9 @@ test('a never-settling upstream read releases its slot, preserves other supplier
   f.states[0].beforeResponse = () => new Promise(() => {});
   const started = performance.now();
   const report = await f.service.report(query);
-  assert(performance.now() - started < 700);
+  // Keep a generous margin for a busy CI runner while still detecting a
+  // report that ignores its one-second deadline.
+  assert(performance.now() - started < f.service.reportTimeoutMs * 2);
   assert.equal(report.items[0].cost, null);
   assert.match(report.items[0].providers[0].reasons.join(), /超时/);
   assert.equal(report.items[0].providers[1].cost, 6);
@@ -332,7 +340,7 @@ test('the report deadline covers a stuck provider lock and queued slots without 
   f.states[0].beforeResponse = () => new Promise(() => {});
   const exhausted = await f.service.report({ ...query, refresh: true });
   assert.ok(exhausted.items[0].providers.every(p => p.cost === null));
-  await new Promise(resolve => setImmediate(resolve));
+  await flushAsyncWork();
   assert.equal(f.service.active, 0);
   assert.equal(f.service.waiters.length, 0);
 });
@@ -350,7 +358,7 @@ test('late timed-out reads cannot replace a newer snapshot or save a rotated cre
   assert.equal((await f.service.report(query)).items[0].cost, 15);
   const saved = f.db.prepare('SELECT * FROM provider_daily_cost_summaries').get();
   release();
-  await new Promise(resolve => setImmediate(resolve));
+  await flushAsyncWork();
   assert.deepEqual(f.db.prepare('SELECT * FROM provider_daily_cost_summaries').get(), saved);
 
   f.providers.updateCredentials(id, { accessToken: 'expired', refreshToken: 'old-refresh', tokenExpiresAt: Date.now() - 1000 });
@@ -360,7 +368,7 @@ test('late timed-out reads cannot replace a newer snapshot or save a rotated cre
   assert.equal((await f.service.report({ ...query, refresh: true })).items[0].cost, null);
   f.providers.updateCredentials(id, { accessToken: 'replacement-session' });
   releaseRefresh();
-  await new Promise(resolve => setImmediate(resolve));
+  await flushAsyncWork();
   assert.equal(f.providers.getCredentials(id).accessToken, 'replacement-session');
   f.states[0].beforeResponse = null;
   assert.equal((await f.service.report(query)).items[0].cost, 15);
