@@ -158,7 +158,7 @@ function installProviderRoutes(app, runtime, { requireAuth, requireAdmin, requir
       || await store.readArtwork(run);
     if (!html) throw missing();
     previewHeaders(res, previewAncestors(req, `provider-${run.id}`));
-    res.type('html').send(req.query.fit === '1' ? fittedArtwork(html) : html);
+    res.type('html').send(req.query.fit === '1' ? fittedArtwork(html, req.query.wall === '1' ? run.id : undefined) : html);
   };
   app.get('/api/provider-results/:id', requireAuth, handler(detail));
   app.get('/api/admin/provider-results/:id', requireAuth, requireAdmin, handler((req, res) => detail(req, res, true)));

@@ -15,6 +15,14 @@
 
 验证：`npm run check:documents`、`node --test tests/public-documents.test.js`（5 项全部通过）、`git diff --check` 及 Chromium 四视口（桌面 1440px、手机 390px、窄屏 320px、深色 1440px）全流程回归通过，零页面错误与零外部请求，并逐张核对渲染截图。既有未提交改动完整保留，未部署服务器。
 
+## 2026-12-08 作品墙滚动时复用已显示的画面
+
+- `degradation-detector/src/artwork-preview.js`、`src/provider-routes.js` 为自由创作和鹈鹕的作品墙预览增加静帧。作品进入视口并完成绘制后，预览在原沙箱内生成最大 320 × 200 像素的画面，向结果页传递像素。复杂作品或浏览器限制读取像素时沿用实时预览。
+- `degradation-detector/public/provider-results.js`、`public/provider-results.css` 将静帧保存在对应作品卡中，校验消息来源和尺寸。拖动滚动条及作品重新进入视口时用静帧覆盖重绘间隙，停稳后继续显示同一个实时预览。作品卡移除时一同释放画面。
+- `degradation-detector/scripts/provider-browser-check.cjs` 覆盖两种作品墙滑到行尾再返回、静帧像素、轮询后画面和动画状态、删除后的清理，以及包含 Canvas、CSS 和图片的长作品底部。`tests/provider-server.test.js` 校验作品墙和详情预览各自的响应以及沙箱和缓存策略。
+
+降智检测 280 项测试、84 份 JavaScript 语法检查及 Chrome 桌面、手机、320px 窄屏和深色四套浏览器回归通过。两种作品墙在各视口往返滚动时，对已访问作品的重复预览请求均为零。
+
 ## 2026-12-07 降智检测结果页增加第三方直连说明
 
 - `degradation-detector/public/provider-results.html` 在「降智检测」标题旁展示确认的文案，加粗「本站不预置提示词」，并指向平台栏已有的「检测官网」入口。文案描述第三方直连流程，对应鹈鹕的「满血 AI 出题」设置。

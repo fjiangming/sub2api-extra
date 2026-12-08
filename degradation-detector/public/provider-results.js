@@ -249,6 +249,34 @@
   const state = { channel: params.get('provider') === 'testllm' ? 'testllm' : ['creative', 'pelican', 'candy'].includes(requestedChannel) ? requestedChannel : 'candy',
     data: null, query: '', aiPlatform: params.get('platform') || '', status: '', request: 0, channels: null, preferFirst: !requestedChannel };
   const artworkSnapshots = new WeakMap();
+  const artworkScrollTimers = new WeakMap();
+  window.addEventListener('message', ({ origin, source, data }) => {
+    if (origin !== 'null' || data?.type !== 'artwork-wall-poster' || !Number.isSafeInteger(data.runId)) return;
+    const frame = $(`p-work-frame-${data.runId}`);
+    if (!frame || frame.contentWindow !== source) return;
+    let poster = frame.parentElement.querySelector('.p-work-poster');
+    if (!poster) {
+      const pixels = data.pixels;
+      if (!(pixels instanceof ImageData) || !(pixels.data instanceof Uint8ClampedArray) || pixels.width > 320 || pixels.height > 200) return;
+      poster = document.createElement('canvas');
+      poster.className = 'p-work-poster';
+      poster.setAttribute('aria-hidden', 'true');
+      poster.width = pixels.width;
+      poster.height = pixels.height;
+      const context = poster.getContext('2d');
+      if (!context) return;
+      context.putImageData(pixels, 0, 0);
+      frame.after(poster);
+    }
+    if (typeof data.visible === 'boolean') poster.classList.toggle('p-work-offscreen', !data.visible);
+  });
+  document.addEventListener('scroll', event => {
+    const track = event.target === document ? $('p-results-content') : event.target;
+    if (!track.matches?.('.p-work-track') && !(event.target === document && track.querySelector('.p-work-wall'))) return;
+    track.classList.add('p-work-scrolling');
+    clearTimeout(artworkScrollTimers.get(track));
+    artworkScrollTimers.set(track, setTimeout(() => track.classList.remove('p-work-scrolling'), 140));
+  }, { capture: true, passive: true });
   let platformTabsMarkup;
   function availableModes(platform = state.aiPlatform) {
     return manxueModes.filter(mode => state.channels?.[mode]?.includes(platform));
@@ -332,8 +360,8 @@
   function artworkCard(group, run) {
     const title = run.conclusion === 'reference' ? assessmentText(run) : run.assessment?.label || assessmentText(run);
     const preview = run.preview_url ? new URL(run.preview_url, location.href) : null;
-    if (preview) preview.searchParams.set('fit', '1');
-    return `<article class="p-work-card" data-work-id="${run.id}"><button type="button" class="p-work-preview" data-group="${esc(group.id)}" data-run="${run.id}" aria-label="查看作品：${esc(title)}">${preview ? `<iframe title="${esc(group.name)} · ${esc(run.model)}" loading="lazy" sandbox="allow-scripts" referrerpolicy="no-referrer" scrolling="no" src="${esc(preview.href)}"></iframe>` : '<span class="p-work-unavailable">作品已清理</span>'}<span class="p-work-open">${icon('maximize-2')}查看详情</span></button><div class="p-work-meta"><div class="p-work-heading"><strong>${esc(title)}</strong>${badge(run)}</div><p>${esc(run.model)}</p><div><span>思考强度 ${esc(run.reasoning_effort || '未取得')}</span><time>${stamp(run.created_at)}</time></div></div></article>`;
+    if (preview) { preview.searchParams.set('fit', '1'); preview.searchParams.set('wall', '1'); }
+    return `<article class="p-work-card" data-work-id="${run.id}"><button type="button" class="p-work-preview" data-group="${esc(group.id)}" data-run="${run.id}" aria-label="查看作品：${esc(title)}">${preview ? `<iframe id="p-work-frame-${run.id}" title="${esc(group.name)} · ${esc(run.model)}" loading="lazy" sandbox="allow-scripts" referrerpolicy="no-referrer" scrolling="no" src="${esc(preview.href)}"></iframe>` : '<span class="p-work-unavailable">作品已清理</span>'}<span class="p-work-open">${icon('maximize-2')}查看详情</span></button><div class="p-work-meta"><div class="p-work-heading"><strong>${esc(title)}</strong>${badge(run)}</div><p>${esc(run.model)}</p><div><span>思考强度 ${esc(run.reasoning_effort || '未取得')}</span><time>${stamp(run.created_at)}</time></div></div></article>`;
   }
   function placeArtwork(parent, child, index) {
     const before = parent.children[index] || null;

@@ -68,13 +68,34 @@ async function main() {
     const node = await first.elementHandle();
     const frameNode = await first.locator('iframe').elementHandle();
     const frame = await frameNode.contentFrame();
+    await track.scrollIntoViewIfNeeded();
     await frame.locator('svg').waitFor();
     await frame.evaluate(() => { window.pollingPreviewMarker = 'preserved-document'; });
-    await track.evaluate(element => { element.scrollLeft = 280; });
-    const left = await track.evaluate(element => element.scrollLeft);
     let reloads = 0;
     const countReload = request => { if (new URL(request.url()).pathname === `/api/provider-results/${id}/preview`) reloads++; };
     page.on('request', countReload);
+    const poster = await first.locator('.p-work-poster').elementHandle();
+    assert(await poster.evaluate(canvas => {
+      const { data } = canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height);
+      for (let i = 0; i < data.length; i += 4) {
+        if (Math.abs(data[i] - 49) < 10 && Math.abs(data[i + 1] - 149) < 10 && Math.abs(data[i + 2] - 120) < 10 && data[i + 3] > 200) return true;
+      }
+      return false;
+    }), 'scroll poster must contain the green illustration from the loaded work');
+    for (let pass = 0; pass < 2; pass++) {
+      await track.evaluate(element => { element.scrollLeft = element.scrollWidth; });
+      await track.locator('iframe').last().contentFrame().locator('svg').waitFor();
+      await page.waitForFunction(canvas => canvas.classList.contains('p-work-offscreen'), poster);
+      assert(await track.evaluate(element => new Promise(resolve => {
+        element.addEventListener('scroll', () => resolve(getComputedStyle(element.querySelector('.p-work-poster')).opacity === '1'), { once: true });
+        element.scrollLeft = 0;
+      })), 'the cached painting must cover the first frame when scrolling back');
+      await page.waitForFunction(canvas => getComputedStyle(canvas).opacity === '0', poster);
+      assert.equal(await frame.evaluate(() => window.pollingPreviewMarker), 'preserved-document');
+      assert.equal(reloads, 0, 'scrolling away and back must not request the visited work again');
+    }
+    await track.evaluate(element => { element.scrollLeft = 280; });
+    const left = await track.evaluate(element => element.scrollLeft);
     const refreshWall = async (automatic = false) => {
       const completed = page.evaluate(() => new Promise(resolve => {
         const observer = new MutationObserver(() => { observer.disconnect(); resolve(); });
@@ -84,6 +105,7 @@ async function main() {
       await completed;
       assert(await node.evaluate(element => element.isConnected), `${channel} must retain existing artwork nodes`);
       assert(await frameNode.evaluate(element => element.isConnected), `${channel} must retain existing preview frames`);
+      assert(await poster.evaluate(element => element.isConnected), `${channel} must retain its painted scroll poster`);
       assert.equal(await frame.evaluate(() => window.pollingPreviewMarker), 'preserved-document', `${channel} preview document must keep its state`);
       assert.equal(await track.evaluate(element => element.scrollLeft), left, `${channel} must keep the horizontal scroll position`);
       assert.equal(reloads, 0, `${channel} must not request an unchanged preview again`);
@@ -137,6 +159,32 @@ async function main() {
       assert.equal(await track.locator('.p-work-card').count(), 19);
       await track.evaluate(element => { element.scrollLeft = 0; });
     } finally { await page.unroute(resultsUrl, groupMetadata); page.off('request', countReload); }
+  };
+  const mixedArtworkPoster = async page => {
+    const store = preview.runtime.providerStore;
+    const run = store.create(store.group('8', 'creative'), 'demo');
+    const source = `<!doctype html><style>
+      html,body { margin:0 } main { display:grid; width:258px; height:480px; grid-template-rows:repeat(3, 1fr) }
+      canvas,img { width:100%; height:100%; min-height:0 } aside { background:#3463ab }
+      </style><main><canvas></canvas><aside></aside><img></main><script>
+      const canvas = document.querySelector('canvas'), ctx = canvas.getContext('2d');
+      ctx.fillStyle = '#dd3066'; ctx.fillRect(0, 0, canvas.width, canvas.height);
+      const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="2" height="2"><rect width="2" height="2" fill="#178256"/></svg>';
+      document.querySelector('img').src = URL.createObjectURL(new Blob([svg], { type:'image/svg+xml' }));
+      </script>`;
+    await store.saveArtwork(run.id, source);
+    store.finish(run.id, 'completed');
+    try {
+      await page.goto(`${preview.baseUrl}/results?demo=readonly&test=creative`);
+      const poster = await page.locator(`[data-work-id="${run.id}"] .p-work-poster`).elementHandle();
+      const colors = await poster.evaluate(canvas => [0.15, 0.5, 0.85].map(y =>
+        [...canvas.getContext('2d').getImageData(Math.floor(canvas.width / 2), Math.floor(canvas.height * y), 1, 1).data]));
+      assert.deepEqual(colors, [[221, 48, 102, 255], [52, 99, 171, 255], [23, 130, 86, 255]],
+        'a fitted tall poster must include the canvas, CSS background and bottom image');
+      store.deleteHistory('8', 'creative', [run.id]);
+      await page.locator('#refresh-button').click();
+      await page.waitForFunction(canvas => !canvas.isConnected, poster);
+    } finally { if (store.run(run.id)) store.deleteHistory('8', 'creative', [run.id]); }
   };
   const creativeVerdictAndFailure = async (page, layout) => {
     const store = preview.runtime.providerStore;
@@ -259,6 +307,7 @@ async function main() {
       if (layout.name !== 'desktop') { await preview.close(); preview = await createPreview(0); }
       const options = { viewport: { width: layout.width, height: 900 }, colorScheme: layout.dark ? 'dark' : 'light', locale: 'zh-CN', hasTouch: layout.width < 650 };
       const reader = await browser.newContext(options); const page = await reader.newPage(); watch(page);
+      if (layout.name === 'desktop') await mixedArtworkPoster(page);
       await page.goto(`${preview.baseUrl}/results?demo=readonly&test=candy`); await page.locator('.p-card').first().waitFor();
       assert.equal(await page.locator('.p-card').count(), 1); assert.equal(await page.locator('.p-card').first().locator('.p-bar').count(), 24);
       assert.equal(await page.locator('#p-ai-platforms[hidden]').count(), 0);
