@@ -1,5 +1,20 @@
 # 个性化功能维护台账
 
+## 2026-12-08 重构运营中心公开文档与新手手册 UI 及布局
+
+在保持新手手册与公开文档中心全部正文文案、链接、DOM 锚点、AI 随包附件及严格 CSP 策略不变的前提下，围绕 YunHop 午夜蓝 × 清冽青碧品牌色系与工作台式交互结构完成了整体 UI 与布局重构（先通过独立本地 Demo 多轮确认布局与配图后同步至正式目录）：
+
+- `operations-center/public/documents/yunhop-guide/index.html`、`style.css`、`guide.js`、`assets/lucide.css`：
+  - 顶栏重构为单行毛玻璃居中搜索栏（支持 `Ctrl K` / `⌘K` / `/` 快捷键）、原生 `<progress>` 阅读进度条、明暗双主题切换（跟随系统 `prefers-color-scheme`、`?theme=dark|light` 与 `localStorage` 记忆）及控制台入口；保留左侧 4 组轻盈分组目录与全视口正文面包屑。
+  - 首屏 Hero 与三项接入准备重构为开放式双栏视觉与三联 Bento 卡片，所有复制按钮具备即时对勾高亮状态与胶囊提示双重反馈。
+  - 01–03 章节重构为**交互式三步向导工作台**（支持与左侧目录双向联动、步骤推进按钮及“分步向导 / 展开全部”模式切换），第 02 步采用左操作步骤 + 右字段对照卡片双栏同屏对照。
+  - 04 CC Switch 章节采用上方 2×2 步骤卡片网格 + 全宽通栏高清界面图（支持原地 `<dialog>` 灯箱放大）+ 下方双标签补充卡；05 AI 读取对接重构为 Prompt 编辑器卡片与右侧资料下载卡片栈；06 常用 AI 软件设置重构为 **Master-Detail 主从分栏工作台**（左分组软件列表 + 右宽敞详情区，窄屏自动切为横滑胶囊）。
+  - 接口速查重构为左端点表 + 右侧 Bash / PowerShell 双 Tab 暗色终端窗口；图片与视频升级为三栏视觉卡片；常见问题重构为顶部错误码筛选胶囊 + 2 列直出排错卡片网格。搜索弹窗支持 `↑` / `↓` 键盘循环导航、所属板块标签、匹配词高亮及跨工作台自动定位展开。补充同源 Lucide Base64 图标，零外部请求、零内联样式。
+- `operations-center/public/documents/index.html`、`documents.css`、`documents.js`：同步升级公开文档目录页的视觉语言、悬浮入口卡片与跨页共享明暗主题切换，保留 `/vendor/lucide.js` 脚本契约以兼容线上 Nginx `sub_filter`。
+- `operations-center/scripts/documents-browser-check.cjs`：覆盖四视口布局、顶栏零重叠、明暗切换、三步向导与左侧目录联动、客户端 Tabs、CC Switch 宽图灯箱与双标签、Master-Detail 软件切换、搜索弹窗键盘导航与定位、双 Tab 终端切换、FAQ 错误码筛选、移动抽屉目录、全部链接 200、全图解码与严格 CSP 回归。
+
+验证：`npm run check:documents`、`node --test tests/public-documents.test.js`（5 项全部通过）、`git diff --check` 及 Chromium 四视口（桌面 1440px、手机 390px、窄屏 320px、深色 1440px）全流程回归通过，零页面错误与零外部请求，并逐张核对渲染截图。既有未提交改动完整保留，未部署服务器。
+
 ## 2026-12-07 降智检测结果页增加第三方直连说明
 
 - `degradation-detector/public/provider-results.html` 在「降智检测」标题旁展示确认的文案，加粗「本站不预置提示词」，并指向平台栏已有的「检测官网」入口。文案描述第三方直连流程，对应鹈鹕的「满血 AI 出题」设置。

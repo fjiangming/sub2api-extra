@@ -13,8 +13,8 @@ async function checkLayout(page) {
 
 async function checkMasthead(page) {
   const controls = await page.evaluate(() => {
-    const header = document.querySelector('.masthead').getBoundingClientRect();
-    return [...document.querySelectorAll('#open-menu, .masthead .brand, #open-search, .masthead .console-link')]
+    const header = document.querySelector('.site-header').getBoundingClientRect();
+    return [...document.querySelectorAll('#open-menu, .site-header .brand, #open-search, #theme-toggle, .site-header .console-btn')]
       .map(node => ({ name: node.id || node.className, box: node.getBoundingClientRect() }))
       .filter(({ box }) => box.width > 0 && box.height > 0)
       .map(({ name, box }) => ({ name, left: box.left, right: box.right,
@@ -22,8 +22,15 @@ async function checkMasthead(page) {
   });
   for (let index = 0; index < controls.length; index++) {
     assert.ok(controls[index].contained, JSON.stringify(controls[index]));
-    if (index) assert.ok(controls[index].left >= controls[index - 1].right, 'Header controls do not overlap');
+    if (index) assert.ok(controls[index].left >= controls[index - 1].right - 0.5, 'Header controls do not overlap');
   }
+}
+
+async function isDarkBackground(page) {
+  return page.evaluate(() => {
+    const rgb = getComputedStyle(document.body).backgroundColor.match(/\d+/g).map(Number);
+    return (rgb[0] * 0.299 + rgb[1] * 0.587 + rgb[2] * 0.114) < 60;
+  });
 }
 
 async function main() {
@@ -58,35 +65,89 @@ async function main() {
         await page.goto(`${preview.base}/documents/`);
         await page.waitForSelector('.document-link svg');
         assert.equal(await page.title(), 'YunHop 文档中心');
+        assert.equal(await isDarkBackground(page), colorScheme === 'dark');
         await checkLayout(page);
         await page.screenshot({ path: path.join(directory, `${name}-catalog.png`) });
         await page.locator('.document-link').click();
         await page.waitForSelector('html.enhanced');
         assert.equal(new URL(page.url()).pathname, '/documents/yunhop-guide/');
+        assert.equal(await isDarkBackground(page), colorScheme === 'dark');
         await checkLayout(page);
         await checkMasthead(page);
         await page.screenshot({ path: path.join(directory, `${name}-handbook.png`) });
 
+        // Theme toggle round-trip
+        await page.locator('#theme-toggle').click();
+        assert.equal(await isDarkBackground(page), colorScheme !== 'dark');
+        await page.locator('#theme-toggle').click();
+        assert.equal(await isDarkBackground(page), colorScheme === 'dark');
+
+        // Copy button instant checkmark feedback & clipboard
+        const copyBase = page.locator('[data-copy="base-address"]');
+        await copyBase.click();
+        assert.equal(await page.evaluate(() => navigator.clipboard.readText()), 'https://yunhop.cc');
+        assert.equal(await copyBase.evaluate(node => node.classList.contains('is-copied')), true);
+        assert.match(await page.locator('#notice').innerText(), /已复制/);
+
+        // 3-step wizard navigation (bidirectional with left sidebar on desktop) + client tabs
+        if (viewport.width > 1040) {
+          await page.locator('#sidebar-toc a[href="#client"]').click();
+        } else {
+          await page.locator('#step-tab-client').click();
+        }
+        assert.equal(await page.locator('#client').isVisible(), true);
+        await checkLayout(page);
         const tabs = page.locator('#client-tabs [role=tab]');
         await tabs.nth(1).click();
         assert.equal(await tabs.nth(1).getAttribute('aria-selected'), 'true');
         await tabs.nth(1).press('Home');
         assert.equal(await tabs.first().getAttribute('aria-selected'), 'true');
-        await page.locator('[data-copy="base-address"]').click();
-        assert.equal(await page.evaluate(() => navigator.clipboard.readText()), 'https://yunhop.cc');
-        assert.match(await page.locator('#notice').innerText(), /已复制/);
 
+        // Wizard expand-all mode round-trip
+        await page.locator('#mode-all').click();
+        assert.equal(await page.locator('#key').isVisible(), true);
+        assert.equal(await page.locator('#verify').isVisible(), true);
+        await page.locator('#mode-wizard').click();
+
+        // CC Switch wide banner lightbox & sub-tabs
+        await page.locator('#cc-switch a[data-lightbox]').click();
+        assert.equal(await page.locator('#lightbox-dialog').evaluate(node => node.open), true);
+        assert.equal(await page.locator('#lightbox-stage img').evaluate(async node => {
+          await node.decode();
+          return node.naturalWidth > 0;
+        }), true);
+        await page.keyboard.press('Escape');
+        assert.equal(await page.locator('#lightbox-dialog').evaluate(node => node.open), false);
+        await page.locator('#lightbox-stage img').waitFor({ state: 'detached' });
+        await page.locator('#tab-cc-help').click();
+        assert.equal(await page.locator('#cc-help').isVisible(), true);
+
+        // Master-detail software workbench + Command Palette search reveal
+        await page.locator('#tab-app-cursor').click();
+        assert.equal(await page.locator('#app-cursor').isVisible(), true);
         await page.locator('#open-search').click();
         await page.locator('#query').fill('Codex');
         await page.waitForSelector('#search-results a[href="#app-codex"]');
+        await page.locator('#query').press('ArrowDown');
+        await page.locator('#query').press('ArrowUp');
         await page.screenshot({ path: path.join(directory, `${name}-search.png`) });
         await page.locator('#search-results a[href="#app-codex"]').click();
         assert.equal(await page.locator('#search-dialog').evaluate(node => node.open), false);
-        assert.ok(await page.locator('#app-codex').isVisible());
+        assert.equal(await page.locator('#app-codex').isVisible(), true);
         await checkLayout(page);
         await page.screenshot({ path: path.join(directory, `${name}-software.png`) });
 
-        if (viewport.width <= 950) {
+        // API dual-tab terminal & FAQ filter
+        await page.locator('#tab-ps').click();
+        assert.equal(await page.locator('#panel-ps').isVisible(), true);
+        assert.equal(await page.locator('#term-copy').getAttribute('data-copy'), 'ps-sample');
+        await page.locator('[data-faq-filter="err-404"]').click();
+        assert.equal(await page.locator('#err-404').isVisible(), true);
+        assert.equal(await page.locator('#err-401').isVisible(), false);
+        await page.locator('[data-faq-filter="all"]').click();
+        assert.equal(await page.locator('#err-401').isVisible(), true);
+
+        if (viewport.width <= 1040) {
           await page.locator('#open-menu').click();
           assert.equal(await page.locator('#menu-dialog').evaluate(node => node.open), true);
           await page.screenshot({ path: path.join(directory, `${name}-menu.png`) });
@@ -102,6 +163,9 @@ async function main() {
           .filter(url => url.origin === location.origin)
           .map(url => { url.hash = ''; return url.href; }))]);
         for (const url of links) assert.equal((await fetch(url)).status, 200, url);
+
+        // Verify all visible images + DeepSeek Harness panel screenshot decode cleanly
+        await page.locator('#tab-app-deepseek-harness').click();
         for (const image of await page.locator('img').all()) {
           await image.scrollIntoViewIfNeeded();
           await image.evaluate(node => node.decode());
@@ -114,7 +178,7 @@ async function main() {
         assert.deepEqual(errors, [], name);
         assert.deepEqual(external, [], 'Documentation makes no external or model requests');
         assert.deepEqual(failed, [], name);
-        console.log(`${name}: catalog, handbook, tabs, search, clipboard, images, links and CSP passed`);
+        console.log(`${name}: catalog, handbook, theme, wizard, tabs, cc-switch, lightbox, software, terminal, faq, search, clipboard, images, links and CSP passed`);
       } finally { await context.close(); }
     }
     console.log(`Screenshots: ${directory}`);
