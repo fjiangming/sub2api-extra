@@ -47,7 +47,8 @@ class ConversationPushService {
     this.invalidate();this.wake();return result;
   }
   invalidate() { this.active?.controller.abort();this.testController?.abort();this.jsonl.invalidate(); }
-  status(query) { return {...this.store.list(query),automatic:this.store.automaticStatus(),jsonl:this.jsonl.store.list(),cleanup:{...this.store.cleanup.status(),error:this.cleanupError},lastError:this.jsonl.lastError||this.lastError,lastRun:this.jsonl.lastRun||this.lastRun,enabled:this.store.policy().enabled}; }
+  status(query) { return {...this.store.list(query),automatic:this.store.automaticStatus(),jsonl:this.jsonl.store.list(),jsonlReplay:this.jsonl.replayStatus(),
+    cleanup:{...this.store.cleanup.status(),error:this.cleanupError},lastError:this.jsonl.lastError||this.lastError,lastRun:this.jsonl.lastRun||this.lastRun,enabled:this.store.policy().enabled}; }
   wakeMaintenance() {
     if (this.stopping || this.maintenanceWake) return;
     this.maintenanceWake=setTimeout(()=>{

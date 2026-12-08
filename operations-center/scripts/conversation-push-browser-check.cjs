@@ -264,10 +264,15 @@ async function main() {
         await page.locator('#clp-backlog').filter({hasText:'待上传 2 个文件'}).waitFor();
         await layout();await shot('jsonl-configuration');
         const stateRoute='**/api/conversation-logs/push/jobs?*';
-        let pauseReason='archive_busy';
+        let pauseReason='archive_busy', backgroundPause='', verifiedParts=null;
         await page.route(stateRoute,async route=>{
           const response=await route.fetch(),body=await response.json(),value=body.data||body;
           const file=value.jsonl.files[0];file.status='running';file.bytes=10000000000;file.uploaded_bytes=8388608;file.uploaded_parts=1;file.pause_reason=pauseReason;
+          value.backgroundPause=backgroundPause;
+          if(verifiedParts!==null) {
+            file.uploaded_parts=2;file.uploaded_bytes=16777216;
+            value.jsonlReplay={fileId:file.id,verifiedParts,totalParts:2};
+          }
           file.model='<img src=x onerror=alert(1)>';file.object_key='2026-06-25/Opus5/'+ 'Opus5-'.repeat(12)+'.jsonl';
           Object.assign(value.jsonl.backlog,{atRisk:true,expiryAt:Date.now()+3600000});
           await route.fulfill({response,json:body});
@@ -277,8 +282,16 @@ async function main() {
           await page.locator('#clp-backlog.amber').filter({hasText:'到期风险'}).waitFor();
           assert.equal(await page.locator('#clp-files img').count(),0);assert.equal(await page.locator('#clp-files progress').first().getAttribute('value'),'8388608');
           await layout();await shot('jsonl-progress-paused');
-          pauseReason='memory_wait';await page.locator('[data-clp-action=refresh]').click();
+          backgroundPause='io_pressure';verifiedParts=0;await page.locator('[data-clp-action=refresh]').click();
+          await page.locator('#clp-files').filter({hasText:'磁盘 I/O 繁忙，上传暂缓'}).waitFor();
+          await page.locator('#clp-files').filter({hasText:'校验已传分片 0 / 2'}).waitFor();
+          backgroundPause='';pauseReason='';verifiedParts=1;await page.locator('[data-clp-action=refresh]').click();
+          await page.locator('#clp-files').filter({hasText:'校验已传分片 1 / 2'}).waitFor();
+          assert.equal(await page.locator('#clp-files progress').first().getAttribute('value'),'16777216');
+          await layout();
+          pauseReason='memory_wait';verifiedParts=null;await page.locator('[data-clp-action=refresh]').click();
           await page.locator('#clp-files').filter({hasText:'等待内存恢复，上传进度保留'}).waitFor();
+          assert.equal(await page.locator('#clp-files').filter({hasText:'校验已传分片'}).count(),0);
           assert.equal(await page.locator('#clp-files progress').first().getAttribute('value'),'8388608');
           await layout();await shot('jsonl-memory-wait');
         } finally {await page.unroute(stateRoute);}

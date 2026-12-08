@@ -15,6 +15,15 @@
 
 验证：`npm run check:documents`、`node --test tests/public-documents.test.js`（5 项全部通过）、`git diff --check` 及 Chromium 四视口（桌面 1440px、手机 390px、窄屏 320px、深色 1440px）全流程回归通过，零页面错误与零外部请求，并逐张核对渲染截图。既有未提交改动完整保留，未部署服务器。
 
+## 2026-12-08 对话推送大卷续传减少重复读盘
+
+- `operations-center/src/conversation-jsonl-store.js`、`src/services/conversation-jsonl-service.js` 与 `conversation-jsonl-transport.js` 按已校验的分片数调度冷续传。同一推送进程一次只校验一个卷的已传前缀，其他槽位可领取没有前缀的就绪卷。最后一个旧分片通过字节数和 SHA-256 校验就释放读盘机会。旧卷继续使用原成员、对象 key、UploadId 和分片回执。
+- `src/services/conversation-jsonl-flow.js` 和 JSONL 服务只将可以工作的尾部轮询计入流式空闲时间。压力暂停后保留读取位置，有空槽时保留热卷，满槽才为其他就绪任务让位。I/O 等待达到 15% 时暂停，低于 8% 且其他指标连续两次健康时恢复。
+- `src/services/conversation-push-worker.js`、`conversation-push-supervisor.js`、`conversation-push-service.js` 通过现有心跳与任务状态接口提供当前校验卷及分片计数，计数只保存在进程内存中。`public/conversation-push-ui.js` 分别展示本轮校验进度、远端已确认字节和主机繁忙原因。`operations-center/docs/conversation-jsonl-push.md` 同步后台调度说明。
+- `operations-center/tests/conversation-jsonl-throughput.test.js` 用真实临时 SQLite 和本机 S3 接收器复现并验证并行冷读、空槽误让位、长时间 I/O 暂停耗尽尾部等待三种情况。`scripts/conversation-push-browser-check.cjs` 验证 I/O 暂缓、校验计数及远端已确认进度的独立显示。
+
+本地通过 295 项专项测试，其中 JSONL、压力、计费及清理 234 项，推送与自动调度 61 项。覆盖 v1 至 v4 旧卷恢复、逐分片核验、一次计费和完整送达后清理。`npm run check:conversation-push` 和推送页桌面、手机、320px 窄屏与深色四套浏览器检查通过。
+
 ## 2026-12-08 作品墙滚动时复用已显示的画面
 
 - `degradation-detector/src/artwork-preview.js`、`src/provider-routes.js` 为自由创作和鹈鹕的作品墙预览增加静帧。作品进入视口并完成绘制后，预览在原沙箱内生成最大 320 × 200 像素的画面，向结果页传递像素。复杂作品或浏览器限制读取像素时沿用实时预览。

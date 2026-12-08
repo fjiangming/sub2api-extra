@@ -25,7 +25,8 @@ class ConversationPushSupervisor extends ConversationPushService {
   }
   wake() { this.send({ type: 'wake' }); }
   invalidate() { this.send({ type: 'invalidate' }); }
-  status(query) { return { ...super.status(query), workerReady: this.ready, backgroundPause: this.backgroundPause || '' }; }
+  status(query) { return { ...super.status(query), workerReady: this.ready, backgroundPause: this.ready && this.backgroundPause || '',
+    jsonlReplay: this.ready && this.workerReplay || null }; }
   restartWorker() {
     if (!this.child || this.retiring || this.stopping) return;
     this.retiring = true; this.ready = false; this.lastError = 'UPLOAD_STALLED';
@@ -46,6 +47,7 @@ class ConversationPushSupervisor extends ConversationPushService {
       if (this.child !== child || this.retiring) return;
       if (message?.type === 'ready') {
         clearTimeout(startupTimer); this.ready = true; this.lastError = ''; this.lastHeartbeatAt = performance.now();
+        this.workerReplay = null; this.backgroundPause = '';
         const priority = () => {
           this.checkHeartbeat(); if (!this.ready) return;
           this.refreshPriority();
@@ -60,6 +62,7 @@ class ConversationPushSupervisor extends ConversationPushService {
         this.cleanupError = message.cleanupError || '';
         this.pricingError = message.pricingError || ''; this.pricingPause = message.pricingPause || '';
         this.backgroundPause = message.backgroundPause || '';
+        this.workerReplay = message.jsonlReplay || null;
       }
       if (message?.type === 'test-result') { const pending = this.pending.get(message.id); if (pending) { this.pending.delete(message.id); pending.resolve(message.result); } }
     });

@@ -69,7 +69,7 @@ async function session(transport, policy, outerSignal, guard, operation) {
 
 async function sendJsonl(transport, policy, file, envelopes, signal, {
   guard = () => {}, onCreated = () => {}, beforeComplete = () => {}, checkpoint = async () => {},
-  restoredParts = [], onPart = () => {}, streaming = false, getFile = () => file
+  restoredParts = [], onReplayPart = () => {}, onPart = () => {}, streaming = false, getFile = () => file
 } = {}) {
   const rate = (policy.s3.jsonl?.uploadMiBPerSecond ?? 2) * 1024 ** 2;
   return session(transport, policy, signal, guard, async request => {
@@ -99,6 +99,7 @@ async function sendJsonl(transport, policy, file, envelopes, signal, {
       if (saved) {
         if (saved.bytes !== body.length || saved.sha256 !== checksum) throw failure('JSONL_CONTENT_CHANGED');
         etag = saved.etag;
+        onReplayPart(number);
       } else {
         // Retain this bounded buffer across transient failures instead of
         // rereading and decrypting the entire confirmed prefix for each retry.

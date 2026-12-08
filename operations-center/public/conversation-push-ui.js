@@ -9,6 +9,7 @@
     Object.assign(errors,{MASKED_READ_FAILED:'脱敏副本读取失败',EXPORT_REQUEST_ID:'归档请求 ID 缺失或无效，请检查对应日志'});
     Object.assign(errors,{ARCHIVE_BUSY:'归档暂忙，正文与进度保留，将自动重试',UPLOAD_STALLED:'上传后台失去响应，保留进度并自动恢复',JSONL_RECOVERY_RETRY:'上传恢复暂缓，将自动重试'});
     const fileStates={open:'汇总中',streaming:'边汇总边上传',pending:'待上传',running:'上传中',sent:'已送达',failed:'失败',cancelled:'已取消'};
+    const pressureLabels={io_pressure:'磁盘 I/O 繁忙，上传暂缓',cpu_pressure:'处理器繁忙，上传暂缓',memory_pressure:'可用内存偏低，上传暂缓',resource_unavailable:'等待读取主机资源状态'};
     const $=id=>container.querySelector('#clp-'+id),base='/api/conversation-logs/push/';
     let policy=null,dirty=false,busy=false,mounted=false,epoch=0,controller=null,jobsController=null,jobsSeq=0,timer=null,page=1,preview=null,batchBody=null,jobsError='';
     let platforms=null,view='platforms',billingPage=1,billingView='summary',billingController=null,billingSeq=0,jobsTableKey='';
@@ -150,10 +151,11 @@
       viewport.querySelector('tbody').innerHTML=rows;
       viewport.scrollTop=top;viewport.scrollLeft=left;
     }
-    function renderFile(file) {
+    function renderFile(file, backgroundPause, replay) {
       const uploaded=file.status==='sent'?file.bytes:Math.min(file.bytes,file.uploaded_bytes||0);
-      const paused=file.pause_reason==='archive_busy'?'采集优先，上传暂缓':file.pause_reason==='memory_wait'?'等待内存恢复，上传进度保留':!policy.enabled?'推送已暂停':'';
-      return `<tr><td><strong>${esc(file.model||'未提供模型')}</strong><small>${esc(targetName(file.destination||'s3'))} · ${esc(file.day)}</small></td><td><code class="clp-object-key">${esc(file.object_key)}</code></td><td>${number(file.records)} 条<small>${esc(size(file.bytes))}</small><progress class="clp-progress" max="${file.bytes||1}" value="${uploaded}" aria-label="已确认上传进度"></progress><small>${esc(size(uploaded))} / ${esc(size(file.bytes))} · ${number(file.uploaded_parts)} 个分片</small></td><td><span class="cl-badge ${file.status==='sent'?'green':['failed','cancelled'].includes(file.status)?'amber':''}">${fileStates[file.status]||esc(file.status)}</span><small>${esc(['sent','cancelled'].includes(file.status)?'':paused)}</small><small>${esc(errors[file.error_code]||file.error_code||'')}</small></td><td>${file.status==='failed'?tool('rotate-cw','继续上传此 JSONL 文件',`data-clp-file-retry="${esc(file.id)}"`):''}</td></tr>`;
+      const paused=file.pause_reason==='archive_busy'?(pressureLabels[backgroundPause]||'采集优先，上传暂缓'):file.pause_reason==='memory_wait'?'等待内存恢复，上传进度保留':!policy.enabled?'推送已暂停':'';
+      const verifying=replay && replay.fileId===file.id && replay.totalParts===file.uploaded_parts && ['running','streaming'].includes(file.status);
+      return `<tr><td><strong>${esc(file.model||'未提供模型')}</strong><small>${esc(targetName(file.destination||'s3'))} · ${esc(file.day)}</small></td><td><code class="clp-object-key">${esc(file.object_key)}</code></td><td>${number(file.records)} 条<small>${esc(size(file.bytes))}</small><progress class="clp-progress" max="${file.bytes||1}" value="${uploaded}" aria-label="已确认上传进度"></progress><small>${esc(size(uploaded))} / ${esc(size(file.bytes))} · ${number(file.uploaded_parts)} 个分片</small>${verifying?`<small>校验已传分片 ${number(replay.verifiedParts)} / ${number(replay.totalParts)}</small>`:''}</td><td><span class="cl-badge ${file.status==='sent'?'green':['failed','cancelled'].includes(file.status)?'amber':''}">${fileStates[file.status]||esc(file.status)}</span><small>${esc(['sent','cancelled'].includes(file.status)?'':paused)}</small><small>${esc(errors[file.error_code]||file.error_code||'')}</small></td><td>${file.status==='failed'?tool('rotate-cw','继续上传此 JSONL 文件',`data-clp-file-retry="${esc(file.id)}"`):''}</td></tr>`;
     }
     function renderJobs(value) {
       const automatic=value.automatic;
@@ -173,7 +175,7 @@
       const backlog=value.jsonl?.backlog;
       $('backlog').textContent=backlog?.files?`待上传 ${number(backlog.files)} 个文件 · ${number(backlog.records)} 条 · ${size(backlog.bytes)}${backlog.expiryAt?' · 最早归档到期 '+time(backlog.expiryAt):''}${backlog.atRisk?' · 6 小时内有归档到期风险':''}`:'暂无待上传积压';
       $('backlog').classList.toggle('amber',Boolean(backlog?.atRisk));
-      renderTable('files',['模型 / 日期','文件','日志 / 上传进度','状态',''],files.map(renderFile).join(''),'暂无 JSONL 文件');
+      renderTable('files',['模型 / 日期','文件','日志 / 上传进度','状态',''],files.map(file=>renderFile(file,value.backgroundPause,value.jsonlReplay)).join(''),'暂无 JSONL 文件');
       const skipped=reasons(Object.fromEntries((value.skipped||[]).map(row=>[row.code,row.count])));
       const fallbacks=reasons(Object.fromEntries((value.fallbacks||[]).map(row=>[row.code,row.count])));
       $('skipped').textContent=[fallbacks?'本策略自动入队已回退原文（可能含敏感信息）：'+fallbacks:'',skipped?'本策略自动扫描已跳过：'+skipped:''].filter(Boolean).join('；');

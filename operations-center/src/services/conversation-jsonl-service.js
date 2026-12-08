@@ -54,6 +54,12 @@ class ConversationJsonlService {
     if (!values.length && this.active) values.push(this.active);
     return values;
   }
+  replayStatus() {
+    for (const { file, verifiedParts } of this.activeUploads.values()) {
+      if (verifiedParts < file.uploaded_parts) return { fileId: file.id, verifiedParts, totalParts: file.uploaded_parts };
+    }
+    return null;
+  }
   _acquireBusyTimeout() {
     if (this.busyUsers++ === 0) { this.busyTimeout = this.store.db.pragma('busy_timeout', { simple: true }); this.store.db.pragma('busy_timeout = 1'); }
   }
@@ -166,14 +172,14 @@ class ConversationJsonlService {
     if (await this.cleanup()) worked = true;
     if (this.stopping || !this.canWork()) return worked;
     if (this._activeCount() >= this.uploadConcurrency) return worked;
-    const file = this.store.claim(); if (!file) return worked;
+    const file = this.store.claim({ allowReplay: !this.replayStatus() }); if (!file) return worked;
     const task = this._start(file);
     if (!wait) return true;
     await task;
     return true;
   }
   _start(file) {
-    const controller = new AbortController(), active = { file, controller, lastCheckpointAt: performance.now(), abortAt: null, managed: true };
+    const controller = new AbortController(), active = { file, controller, verifiedParts: 0, lastCheckpointAt: performance.now(), abortAt: null, managed: true };
     this.activeUploads.set(file.id, active); this._syncActive(); this._acquireBusyTimeout();
     const task = this._run(active);
     active.promise = task;
@@ -204,28 +210,33 @@ class ConversationJsonlService {
       const streaming = Boolean(file.streaming);
       const idleMs = this.streamingIdleMs ?? (this.timer ? STREAMING_WARM_IDLE_MS : STREAMING_IDLE_MS);
       let observedRecords = file.records;
-      let idleSince = null;
       const waitForMembers = async () => {
         if (!streaming) return false;
         await checkpoint();
         let current = await local(() => store.get(file.id));
         if (!current || current.status !== 'streaming' || current.lease_token !== file.lease_token) throw failure('DELIVERY_INVALIDATED', true);
         const shouldYield = () => local(() => {
-          const ready = store.readyFile();
-          return ready && (ready.status === 'pending' || current.records <= observedRecords && this._activeCount() >= this.uploadConcurrency);
+          // Keep the live cursor if a slot is free or another tail is already leaving.
+          if (this._activeCount() < this.uploadConcurrency || this._activeValues().some(item => item.yielding)) return false;
+          const ready = store.readyFile(undefined, { allowReplay: !this.replayStatus() });
+          if (!ready || ready.status !== 'pending' && current.records > observedRecords) return false;
+          active.yielding = true;
+          return true;
         });
         if (!current.sealed_at && await shouldYield()) return false;
-        if (current.records > observedRecords) { observedRecords = current.records; idleSince = null; return true; }
+        if (current.records > observedRecords) { observedRecords = current.records; return true; }
         if (current.sealed_at > 0) return false;
-        // Inactivity starts at the tail, not while a large confirmed prefix is being verified.
-        idleSince ??= performance.now();
-        while (performance.now() - idleSince < idleMs) {
-          await delay(STREAMING_POLL_MS, controller.signal);
-          await checkpoint();
+        // Collection cannot append while paused. Count only available polls at the tail.
+        let idleRemaining = idleMs;
+        while (idleRemaining > 0) {
+          const pollMs = Math.min(STREAMING_POLL_MS, idleRemaining);
+          await delay(pollMs, controller.signal);
+          const wasPaused = await checkpoint();
+          if (!wasPaused) idleRemaining -= pollMs;
           current = await local(() => store.get(file.id));
           if (!current || current.status !== 'streaming' || current.lease_token !== file.lease_token) throw failure('DELIVERY_INVALIDATED', true);
           if (!current.sealed_at && await shouldYield()) return false;
-          if (current.records > observedRecords) { observedRecords = current.records; idleSince = null; return true; }
+          if (current.records > observedRecords) { observedRecords = current.records; return true; }
           if (current.sealed_at > 0) return false;
         }
         // Release the upload slot while the open file is idle. Its multipart
@@ -240,6 +251,7 @@ class ConversationJsonlService {
       const result = await this.transport.sendJsonl(policy, file, envelopes(), controller.signal, {
         guard, checkpoint, restoredParts: await local(() => this.store.parts(file)),
         streaming, getFile: () => store.get(file.id),
+        onReplayPart: number => { active.verifiedParts = number; },
         onCreated: id => { createdUploadId = id; return local(() => { if (!this.store.uploadId(file, id)) throw failure('DELIVERY_INVALIDATED', true); }); },
         onPart: (part, id) => local(() => { if (!this.store.savePart(file, id, part)) throw failure('DELIVERY_INVALIDATED', true); }),
         beforeComplete: () => local(() => { const current = this.store.get(file.id); if (!current || this.store.invalidReason(current, { full: true })) throw failure('DELIVERY_INVALIDATED', true); })

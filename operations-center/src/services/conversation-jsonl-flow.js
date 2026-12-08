@@ -30,12 +30,13 @@ function delay(ms, signal) {
 
 async function waitForTurn({ canWork, guard, signal, onPause = () => {} }) {
   await guard();
-  if (canWork()) return;
+  if (canWork()) return false;
   await onPause('archive_busy');
   try {
     while (!canWork()) { await guard(); await delay(100, signal); }
     await guard();
   } finally { await onPause(''); }
+  return true;
 }
 
 async function withArchiveRetry(action, { guard = () => {}, signal, timeoutMs = 5000, now = () => performance.now(), wait = delay } = {}) {

@@ -295,19 +295,21 @@ class ConversationJsonlStore {
       return files.length + streaming.length;
     }).immediate();
   }
-  readyFile(policy = this.push.policy()) {
+  readyFile(policy = this.push.policy(), { allowReplay = true } = {}) {
     if (!this.enabled(policy)) return null;
     const ids=targets(policy).filter(item=>item.type==='s3'&&item.format==='jsonl').map(item=>item.id);
-    const file = this.db.prepare(`SELECT * FROM cl_push_jsonl_files WHERE destination IN (${ids.map(()=>'?').join(',')}) AND status='pending' AND (upload_id='' OR upload_version=1) AND next_at<=? ORDER BY sealed_at,id LIMIT 1`).get(...ids,this.now());
+    const replayFilter = allowReplay ? '' : 'AND uploaded_parts=0 AND uploaded_bytes=0';
+    const file = this.db.prepare(`SELECT * FROM cl_push_jsonl_files WHERE destination IN (${ids.map(()=>'?').join(',')}) AND status='pending'
+      AND (upload_id='' OR upload_version=1) AND next_at<=? ${replayFilter} ORDER BY sealed_at,id LIMIT 1`).get(...ids,this.now());
     if (file) return file;
     const openFiles = this.db.prepare(`SELECT * FROM cl_push_jsonl_files WHERE destination IN (${ids.map(()=>'?').join(',')}) AND status='open' AND sealed_at=0
-      AND (upload_id='' OR upload_version=1) AND next_at<=? AND bytes-uploaded_bytes>=?
+      AND (upload_id='' OR upload_version=1) AND next_at<=? AND bytes-uploaded_bytes>=? ${replayFilter}
       ORDER BY CASE WHEN upload_id!='' THEN 0 ELSE 1 END,created_at,id`)
       .all(...ids, this.now(), PART_BYTES);
     return openFiles.find(row => target(policy, row.destination)?.type === 's3' && target(policy, row.destination)?.format === 'jsonl' &&
       target(policy, row.destination)?.jsonl?.streamingUpload && row.bytes - row.uploaded_bytes >= replayIncrementBytes(row.uploaded_bytes)) || null;
   }
-  claim() {
+  claim(options) {
     const policy = this.push.policy(); if (!this.enabled(policy)) return null;
     return this.db.transaction(() => {
       const ids=targets(policy).filter(item=>item.type==='s3'&&item.format==='jsonl').map(item=>item.id);
@@ -319,7 +321,7 @@ class ConversationJsonlStore {
         if (destination?.type === 's3' && destination.format === 'jsonl' && !destination.jsonl.streamingUpload &&
           (file.status === 'open' || !file.lease_token || file.lease_until <= this.now())) this.seal(file.id, { forcePending: true });
       }
-      const file = this.readyFile(policy);
+      const file = this.readyFile(policy, options);
       if (!file) return null;
       if (file.status === 'pending') {
         const token = crypto.randomUUID();

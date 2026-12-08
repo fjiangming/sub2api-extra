@@ -8,10 +8,11 @@ const { s3Receiver } = require('./conversation-s3-fixture');
 const { ConversationLogStore } = require('../src/conversation-log-store');
 const { ConversationPushStore } = require('../src/conversation-push-store');
 const { ConversationPushService } = require('../src/services/conversation-push-service');
+const { ConversationPushPressure } = require('../src/services/conversation-push-pressure');
 const { PART_BYTES, validCheckpoint, replayIncrementBytes } = require('../src/services/conversation-jsonl-checkpoint');
 
-function setup(t, receiver, { automatic = false, streaming = false, maxAttempts = 5, jsonlOptions } = {}) {
-  let now = Date.now();
+function setup(t, receiver, { automatic = false, streaming = false, maxAttempts = 5, jsonlOptions, startAt = Date.now() } = {}) {
+  let now = startAt;
   const f = fixture({ now: () => now });
   f.store.configure({ ...f.store.policy(), mode: 'original', retention: 0 });
   const open = () => {
@@ -508,6 +509,160 @@ test('ready-file inspection is read-only and shares sealed priority, retry and c
   assert.equal(claimed.upload_id, snapshot.upload_id); assert.equal(claimed.uploaded_bytes, snapshot.uploaded_bytes);
   f.jsonl.finish(claimed, { status: 'failed', errorCode: 'ABORTED', retryable: true });
   assert.equal(receiver.requests.length, 0);
+});
+
+function gate() {
+  let release;
+  const wait = new Promise(resolve => { release = resolve; });
+  return { wait, release };
+}
+
+async function until(check) {
+  const deadline = Date.now() + 10000;
+  while (!check() && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 10));
+  assert(check(), 'expected upload phase was not reached');
+}
+
+test('a cold replay admits fresh work but defers another confirmed prefix until the last saved part is verified', async t => {
+  const replay = gate(), network = gate();
+  let heldKey, atNetwork = false, atReplay = false;
+  const receiver = await s3Receiver({ beforeRequest: async entry => {
+    if (heldKey && entry.path.endsWith(heldKey) && entry.query.get('partNumber') === '3') {
+      atNetwork = true; await network.wait;
+    }
+  } }); t.after(() => receiver.close());
+  const f = setup(t, receiver, { automatic: true, streaming: true, startAt: Date.UTC(2026, 11, 7, 4), jsonlOptions: { streamingIdleMs: 0 } });
+  for (const seed of ['cold-first', 'cold-second']) { f.add(seed); assert(f.jsonl.assignOne()); }
+  await f.service.jsonl.tick();
+  const main = f.jsonl.get(f.jsonl.list().files[0].id);
+  assert.equal(main.uploaded_parts, 2);
+  const other = f.add('cold-open', 9 * 1024 ** 2, 'other');
+  await f.service.jsonl.tick();
+  const next = f.jsonl.get(f.jsonl.list().files.find(file => file.model === 'other').id);
+  assert.equal(next.uploaded_parts, 1);
+  f.add('cold-append', 9 * 1024 ** 2, 'other'); assert(f.jsonl.assignOne());
+  f.advance(); f.jsonl.seal(main.id);
+  await f.restart();
+  heldKey = main.object_key;
+  const envelopes = f.jsonl.envelopes.bind(f.jsonl);
+  f.jsonl.envelopes = async function* (file, ...args) {
+    let records = 0;
+    for await (const envelope of envelopes(file, ...args)) {
+      if (file.id === main.id && ++records === 2) { atReplay = true; await replay.wait; }
+      yield envelope;
+    }
+  };
+  const reads = new Map(), delivery = f.push.delivery.bind(f.push);
+  f.push.delivery = (job, ...args) => { reads.set(job.record_id, (reads.get(job.record_id) || 0) + 1); return delivery(job, ...args); };
+  try {
+    const worker = f.service.jsonl;
+    assert(await worker.tick({ wait: false })); await until(() => atReplay);
+    const mainTask = worker.activeUploads.get(main.id).promise;
+    const before = f.jsonl.get(next.id);
+    assert.equal(before.status, 'open');
+    assert.equal(await worker.tick({ wait: false }), false, 'a second cold reader must stay queued');
+    assert.deepEqual(f.jsonl.get(next.id), before);
+    assert.deepEqual(worker.replayStatus(), { fileId: main.id, verifiedParts: 1, totalParts: 2 });
+    f.jsonl.seal(next.id);
+    f.advance(); f.add('cold-fresh', 1000, 'fresh'); assert(f.jsonl.assignOne());
+    const fresh = f.jsonl.list().files.find(file => file.model === 'fresh'); f.jsonl.seal(fresh.id);
+    const pending = f.jsonl.get(next.id);
+    await worker.tick();
+    assert.equal(f.jsonl.get(fresh.id).status, 'sent', 'a deferred sealed replay must not hide fresh work');
+    assert.deepEqual(f.jsonl.get(next.id), pending); assert.equal(reads.get(other.id) || 0, 0);
+    assert.equal(f.push.billing.report().summary.files, 1); assert(original(f, other));
+    replay.release(); await until(() => atNetwork);
+    assert.equal(worker.replayStatus(), null);
+    await worker.tick();
+    assert.equal(f.jsonl.get(next.id).status, 'sent'); assert.equal(f.jsonl.get(main.id).status, 'running');
+    network.release(); await mainTask;
+    for (const file of [main, next]) {
+      const done = f.jsonl.get(file.id), received = receiver.completed.find(entry => entry.path.endsWith(file.object_key));
+      assert.equal(done.status, 'sent'); assert.equal(received.body.length, done.bytes);
+      assert.equal(done.sha256, crypto.createHash('sha256').update(received.body).digest('hex'));
+      const requests = puts(receiver).filter(entry => entry.path.endsWith(file.object_key));
+      assert(requests.every(entry => entry.query.get('uploadId') === file.upload_id));
+      assert.equal(new Set(requests.map(entry => entry.query.get('partNumber'))).size, requests.length);
+    }
+    assert.equal(f.push.billing.report().summary.files, 3); assert.equal(creates(receiver).length, 3);
+  } finally { replay.release(); network.release(); await f.service.stop(); }
+});
+
+test('a warm stream keeps its verified prefix when a sealed file can take the spare upload slot', async t => {
+  const part = gate(); let atPart = false;
+  const receiver = await s3Receiver({ beforeRequest: async entry => {
+    if (!atPart && entry.query.get('partNumber') === '1') { atPart = true; await part.wait; }
+  } }); t.after(() => receiver.close());
+  const f = setup(t, receiver, { automatic: true, streaming: true, jsonlOptions: { streamingIdleMs: 30000 } });
+  const first = f.add('warm-spare'), worker = f.service.jsonl;
+  assert(f.jsonl.assignOne());
+  const delivery = f.push.delivery.bind(f.push); let firstReads = 0, atTail = false;
+  f.push.delivery = (job, ...args) => { if (job.record_id === first.id) firstReads++; return delivery(job, ...args); };
+  const envelopes = f.jsonl.envelopes.bind(f.jsonl);
+  f.jsonl.envelopes = (file, guard, checkpoint, local, options) => envelopes(file, guard, checkpoint, local, {
+    waitForMembers: options.waitForMembers && (() => { atTail = true; return options.waitForMembers(); })
+  });
+  try {
+    assert(await worker.tick({ wait: false })); await until(() => atPart);
+    const open = f.jsonl.get(f.jsonl.list().files[0].id), task = worker.activeUploads.get(open.id).promise;
+    f.add('spare-sealed', 1000, 'sealed'); assert(f.jsonl.assignOne());
+    const sealed = f.jsonl.list().files.find(file => file.model === 'sealed'); f.jsonl.seal(sealed.id);
+    part.release(); await until(() => atTail);
+    await worker.tick(); assert.equal(f.jsonl.get(sealed.id).status, 'sent');
+    assert.equal(f.jsonl.get(open.id).status, 'streaming', 'the first stream can keep its live cursor');
+    const tail = f.add('warm-spare-tail', 1000); assert(f.jsonl.assignOne()); f.jsonl.seal(open.id);
+    await task;
+    assert.equal(f.jsonl.get(open.id).status, 'sent'); assert.equal(firstReads, 1);
+    const body = receiver.completed.find(entry => entry.path.endsWith(open.object_key)).body;
+    assert.deepEqual(body.toString().trimEnd().split('\n').map(line => JSON.parse(line).request_id), [first.request_id, tail.request_id]);
+    assert.equal(f.push.billing.report().summary.files, 2);
+  } finally { part.release(); await f.service.stop(); }
+});
+
+test('I/O pressure longer than the tail idle window resumes the same warm stream after two healthy samples', async t => {
+  const receiver = await s3Receiver(); t.after(() => receiver.close());
+  const idleMs = 750;
+  const f = setup(t, receiver, { automatic: true, streaming: true, jsonlOptions: { streamingIdleMs: idleMs } });
+  let probeAt = 0, idle = 0, io = 0;
+  const pressure = new ConversationPushPressure({ platform: 'linux', now: () => probeAt, readFile: path => {
+    if (path === '/proc/stat') return `cpu 0 0 0 ${idle} ${io} 0 0 0\n`;
+    if (path === '/proc/meminfo') return 'MemTotal: 16777216 kB\nMemAvailable: 12582912 kB\n';
+    throw new Error('ENOENT');
+  } });
+  const sample = wait => { probeAt += 1000; idle += 100 - wait; io += wait; return pressure.status(); };
+  const worker = f.service.jsonl;
+  assert(pressure.canWork()); worker.canWork = () => pressure.canWork();
+  const first = f.add('pressure-tail'); assert(f.jsonl.assignOne());
+  const id = f.jsonl.list().files[0].id, delivery = f.push.delivery.bind(f.push);
+  let firstReads = 0, atTail = false;
+  f.push.delivery = (job, ...args) => { if (job.record_id === first.id) firstReads++; return delivery(job, ...args); };
+  const envelopes = f.jsonl.envelopes.bind(f.jsonl);
+  f.jsonl.envelopes = (file, guard, checkpoint, local, options) => envelopes(file, guard, checkpoint, local, {
+    waitForMembers: () => {
+      if (!atTail) { atTail = true; setImmediate(() => sample(15)); }
+      return options.waitForMembers();
+    }
+  });
+  try {
+    assert(await worker.tick({ wait: false })); const task = worker.activeUploads.get(id).promise;
+    await until(() => f.jsonl.get(id).pause_reason === 'archive_busy');
+    const snapshot = f.jsonl.get(id), parts = f.jsonl.parts(snapshot);
+    assert.equal(pressure.status(), 'io_pressure'); assert.equal(snapshot.uploaded_parts, 1);
+    await new Promise(resolve => setTimeout(resolve, idleMs + 100));
+    assert.equal(f.push.billing.report().summary.files, 0); assert.equal(f.push.cleanup.step().deleted, false);
+    assert.equal(sample(8), 'io_pressure'); assert.equal(sample(7), 'io_pressure'); assert.equal(sample(7), '');
+    await until(() => !f.jsonl.get(id).pause_reason);
+    const resumed = f.jsonl.get(id);
+    assert.equal(resumed.status, 'streaming'); assert.equal(resumed.lease_token, snapshot.lease_token);
+    assert.equal(resumed.upload_id, snapshot.upload_id); assert.deepEqual(f.jsonl.parts(resumed), parts);
+    const tail = f.add('pressure-tail-append', 1000); assert(f.jsonl.assignOne()); f.jsonl.seal(id);
+    await task;
+    assert.equal(f.jsonl.get(id).status, 'sent'); assert.equal(firstReads, 1);
+    const body = receiver.completed[0].body;
+    assert.deepEqual(body.toString().trimEnd().split('\n').map(line => JSON.parse(line).request_id), [first.request_id, tail.request_id]);
+    assert.equal(f.jsonl.get(id).sha256, crypto.createHash('sha256').update(body).digest('hex'));
+    assert.equal(f.push.billing.report().summary.files, 1); assert.equal(creates(receiver).length, 1);
+  } finally { await f.service.stop(); }
 });
 
 test('adaptive collection preserves every body across two occupied uploads, pause, restart and final completion', async t => {

@@ -30,7 +30,7 @@ process.once('message', settings => {
       canJsonlWork: priorityAvailable,
       canCleanup: () => Date.now() < cleanupUntil && pressure.canWork() });
     const report = () => { if (process.connected) process.send({ type: 'status', lastError: service.lastError, lastRun: service.lastRun,
-      jsonlError: service.jsonl.lastError, jsonlRun: service.jsonl.lastRun,cleanupError:service.cleanupError,
+      jsonlError: service.jsonl.lastError, jsonlRun: service.jsonl.lastRun, jsonlReplay: service.jsonl.replayStatus(), cleanupError:service.cleanupError,
       pricingError:service.pricingError,pricingPause:service.pricingPause,backgroundPause:pressure.status(),jsonlRestartRequired:service.jsonl.needsRestart() }, () => {}); };
     process.on('message', async message => {
       if (message?.type === 'priority') {
