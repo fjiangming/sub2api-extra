@@ -22,7 +22,7 @@ function setup(t, { cost = 40 } = {}) {
   jsonl.timer = setInterval(() => {}, 60000); jsonl.timer.unref();
   jsonl._scheduleCollection = delay => { if (!jsonl.stopping) delays.push(delay); };
   const assign = jsonl.store.assignOne.bind(jsonl.store);
-  jsonl.store.assignOne = () => { const result = assign(); if (result) now += cost; return result; };
+  jsonl.store.assignOne = options => { const result = assign(options); if (result) now += cost; return result; };
   // Occupied network slots must not throttle manifest collection to one turn per second.
   for (const id of ['held-a', 'held-b']) jsonl.activeUploads.set(id,
     { file: { id }, controller: new AbortController(), promise: Promise.resolve(), managed: true });
@@ -121,6 +121,26 @@ test('host pressure pauses real aggregation and recovers without altering the ca
   for (let n = 0; n < 2; n++) { probeNow += 1000; pressure.status(); }
   f.next(); await f.jsonl.collect(); assert.equal(f.buffered(), 2);
   assert.deepEqual([f.store.policy(), f.push.policy()], policies);
+});
+
+test('soft I/O pressure paces manifest reads with both upload slots occupied, then restores the normal turn', async t => {
+  const f = setup(t, { cost: 0 }); f.add();
+  let idle = 0, wait = 0;
+  const pressure = new ConversationPushPressure({ platform: 'linux', now: f.time, readFile: path => {
+    if (path === '/proc/stat') return `cpu 0 0 0 ${idle} ${wait} 0 0 0\n`;
+    if (path === '/proc/meminfo') return 'MemTotal: 16777216 kB\nMemAvailable: 12582912 kB\n';
+    throw new Error('ENOENT');
+  } });
+  f.jsonl.canWork = () => pressure.canWork(); f.jsonl.readDelay = () => pressure.readDelay();
+  assert(pressure.canWork()); f.advance(1000); idle += 85; wait += 15;
+  await f.jsonl.collect(); assert.equal(f.buffered(), 1); assert.equal(f.delays.at(-1), 100);
+  for (let n = 0; n < 20; n++) f.jsonl.wake();
+  assert.equal(f.delays.length, 1); assert.equal(f.jsonl.activeUploads.size, 2);
+  f.next(); assert.equal(pressure.readDelay(), 0, 'an uploader takes the shared slot');
+  await f.jsonl.collect(); assert.equal(f.buffered(), 1); assert.equal(f.delays.at(-1), 100);
+  f.next(); await f.jsonl.collect(); assert.equal(f.buffered(), 2);
+  f.advance(1000); idle += 100;
+  await f.jsonl.collect(); assert.equal(f.buffered(), 22); assert.equal(f.delays.at(-1), 25);
 });
 
 test('stopping during a yielded collection turn leaves no timer and never schedules more body work', async t => {

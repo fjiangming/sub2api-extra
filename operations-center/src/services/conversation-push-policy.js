@@ -19,6 +19,19 @@ const billingDefaults = () => ({enabled:false,version:1,rates:defaultStorageRate
 const CLEANUP_BATCH_MIN_MIB = 32;
 const CLEANUP_BATCH_MAX_MIB = 64;
 const CLEANUP_BATCH_DEFAULT_MIB = 48;
+const ioPressureDefaults = Object.freeze({version:1, slowPercent:15, pauseSamples:2, criticalPercent:25, resumePercent:8});
+const ioPressureSchema = z.object({
+  version: z.number().int().positive().safe(),
+  slowPercent: z.number().int().min(2).max(100),
+  pauseSamples: z.number().int().min(1).max(5),
+  criticalPercent: z.number().int().min(2).max(100),
+  resumePercent: z.number().int().min(1).max(99)
+}).strict().refine(rules => rules.resumePercent < rules.slowPercent && rules.slowPercent <= rules.criticalPercent);
+function parseIoPressure(input) {
+  const result = ioPressureSchema.safeParse(input);
+  if (!result.success) throw invalid('I/O 阈值须为整数，恢复线须低于降速线，立即暂停线须大于等于降速线，连续采样为 1 至 5 次', 'CONVERSATION_IO_INVALID');
+  return result.data;
+}
 const jsonlDefaults = { maxFileBytes: 10000000000, timezone: 'Asia/Shanghai', flushMinutes: 0, uploadMiBPerSecond: 2,
   cleanupBatchMiB: CLEANUP_BATCH_DEFAULT_MIB, streamingUpload: false };
 const jsonlSchema = z.object({
@@ -138,4 +151,4 @@ function targetHash(policy, destination) {
   if (value.type === 's3' && value.format === 'jsonl') Object.assign(identity,{format:'jsonl',timezone:value.jsonl.timezone});
   return crypto.createHash('sha256').update(JSON.stringify(identity)).digest('hex');
 }
-module.exports = {defaults,jsonlDefaults,CLEANUP_BATCH_MIN_MIB,CLEANUP_BATCH_MAX_MIB,CLEANUP_BATCH_DEFAULT_MIB,defaultStorageRates,storageRatesSchema,normalizePolicy,policySchema,parsePolicy,publicPolicy,targetHash,targets,target,targetPolicy,platformIdSchema,invalid};
+module.exports = {defaults,jsonlDefaults,ioPressureDefaults,parseIoPressure,CLEANUP_BATCH_MIN_MIB,CLEANUP_BATCH_MAX_MIB,CLEANUP_BATCH_DEFAULT_MIB,defaultStorageRates,storageRatesSchema,normalizePolicy,policySchema,parsePolicy,publicPolicy,targetHash,targets,target,targetPolicy,platformIdSchema,invalid};

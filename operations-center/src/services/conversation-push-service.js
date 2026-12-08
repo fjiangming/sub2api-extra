@@ -3,7 +3,7 @@
 const crypto = require('node:crypto');
 const { performance } = require('node:perf_hooks');
 const { setTimeout: delay } = require('node:timers/promises');
-const { publicPolicy,target,targetPolicy,invalid,CLEANUP_BATCH_MIN_MIB,CLEANUP_BATCH_MAX_MIB } = require('./conversation-push-policy');
+const { publicPolicy,target,targetPolicy,invalid,CLEANUP_BATCH_MIN_MIB,CLEANUP_BATCH_MAX_MIB,ioPressureDefaults } = require('./conversation-push-policy');
 const { ConversationPushTransport } = require('./conversation-push-transport');
 const { ConversationJsonlService } = require('./conversation-jsonl-service');
 const { dayAt, objectKey, jsonlBytes } = require('./conversation-jsonl-format');
@@ -23,14 +23,20 @@ function cleanupBatchBytes(policy) {
 }
 
 class ConversationPushService {
-  constructor(store,{transport=new ConversationPushTransport(),jsonlOptions,canWork=() => true,canJsonlWork=canWork,canCleanup=() => true,memoryBudget=processingBudgets}={}) {
+  constructor(store,{transport=new ConversationPushTransport(),jsonlOptions,canWork=() => true,canJsonlWork=canWork,canCleanup=() => true,
+    readDelay=() => 0,memoryBudget=processingBudgets}={}) {
     this.store=store;this.transport=transport;this.stopping=false;this.active=null;this.lastError='';this.lastRun=null;this.testing=false;
     this.canWork=canWork;this.canJsonlWork=canJsonlWork;this.canCleanup=canCleanup;this.memoryBudget=memoryBudget;this.cleanupError='';this.nextCleanup=0;this.nextMaintenance=0;this.nextPrune=0;this.nextReclaim=0;
     this.pricingPause='';this.pricingError='';this.reclaimIdleSince=null;
     this.nextAutomaticScanAt=0;
-    this.jsonl=new ConversationJsonlService(store,transport,{memoryBudget,...jsonlOptions,canWork:()=>canJsonlWork()&&!this.active&&!this.testing});
+    this.readDelay=readDelay;
+    this.jsonl=new ConversationJsonlService(store,transport,{memoryBudget,readDelay,...jsonlOptions,canWork:()=>canJsonlWork()&&!this.active&&!this.testing});
   }
   policy() { return publicPolicy(this.store.policy()); }
+  ioPressureSettings() { return {rules:this.store.ioPressureRules(), defaults:ioPressureDefaults}; }
+  configureIoPressure(input) {
+    return this.write(() => this.store.configureIoPressure(input), 'CONVERSATION_IO_BUSY', '归档正在写入，请稍后重试');
+  }
   async write(action,code,message) {
     const deadline=performance.now()+1500;
     for (;;) {
@@ -183,7 +189,7 @@ class ConversationPushService {
       return false;
     }
     this.store.scanAutomatic();
-    const job=this.store.claim({single:true});if(!job)return false;
+    const job=this.store.claim({single:true,canRead:()=>this.readDelay()===0});if(!job)return false;
     this.reclaimIdleSince=null;
     const controller=new AbortController();this.active={job,controller};
     const guard=()=>{

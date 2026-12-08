@@ -10,6 +10,61 @@ const { startPreview } = require('./conversation-logs-live-preview.cjs');
 const { event } = require('../tests/conversation-logs-fixture');
 const { s3Receiver } = require('../tests/conversation-s3-fixture');
 
+async function checkIoSettings(page, preview, name, directory, layout) {
+  const field = key => page.locator(`#clp-io-form [name="${key}"]`);
+  const policyField = page.locator('#clp-form [name=maxAttempts]');
+  const policy = preview.push.store.policy(), defaults = preview.push.ioPressureSettings().defaults;
+  await page.waitForFunction(() => !document.querySelector('#clp-io-fields').disabled);
+  assert.equal(await field('slowPercent').inputValue(), '15');
+  assert(await page.locator('#clp-io-save').isDisabled());
+  await policyField.fill('9');
+  await field('resumePercent').fill('15'); await field('criticalPercent').fill('14');
+  assert(await field('resumePercent').evaluate(node => !node.checkValidity()));
+  assert(await field('criticalPercent').evaluate(node => !node.checkValidity()));
+  await page.locator('#clp-io-save').click();
+  assert.deepEqual(preview.push.store.ioPressureRules(), defaults);
+  await field('slowPercent').fill('18'); await field('pauseSamples').fill('3');
+  await field('criticalPercent').fill('28'); await field('resumePercent').fill('10');
+  await page.locator('#clp-io-save').click(); await page.locator('#clp-io-notice').filter({hasText:'已保存 v2'}).waitFor();
+  const saved = preview.push.store.ioPressureRules();
+  assert.deepEqual(saved, {version:2, slowPercent:18, pauseSamples:3, criticalPercent:28, resumePercent:10});
+  assert.deepEqual(preview.push.store.policy(), policy); assert.equal(await policyField.inputValue(), '9');
+  await page.locator('#clp-io-defaults').click(); assert.equal(await field('slowPercent').inputValue(), '15');
+  assert.deepEqual(preview.push.store.ioPressureRules(), saved);
+  await page.locator('#clp-io-reload').click();
+  await page.waitForFunction(() => document.querySelector('#clp-io-fields [name=slowPercent]').value === '18');
+  assert.equal(await policyField.inputValue(), '9');
+  await page.locator('#clp-io-form').screenshot({path:path.join(directory,name+'-io-settings.png')}); await layout();
+  await page.locator('#cl-tab-requests').click(); await page.locator('#cl-tab-push').click();
+  await page.waitForFunction(() => document.querySelector('#clp-io-fields [name=resumePercent]')?.value === '10');
+  assert.equal(await policyField.inputValue(), String(policy.maxAttempts));
+  // A second administrator wins the revision while this form still holds v2.
+  await preview.push.configureIoPressure({...saved, criticalPercent:30});
+  await field('slowPercent').fill('19'); await page.locator('#clp-io-save').click();
+  await page.locator('#clp-io-notice').filter({hasText:'重新载入'}).waitFor();
+  assert.equal(await field('slowPercent').inputValue(), '19'); assert.equal(preview.push.store.ioPressureRules().criticalPercent,30);
+  await page.locator('#clp-io-reload').click();
+  await page.waitForFunction(() => document.querySelector('#clp-io-fields [name=criticalPercent]').value === '30');
+  const routePattern = '**/api/conversation-logs/push/jobs?*';
+  let mode = 'throttled';
+  await page.route(routePattern,async route => {
+    const response = await route.fetch(), value = await response.json();
+    value.ioPressure = {mode,waitPercent:mode === 'paused' ? 30 : 18,version:3};
+    value.backgroundPause = mode === 'paused' ? 'io_pressure' : '';
+    await route.fulfill({response,json:value});
+  });
+  try {
+    await page.locator('[data-clp-view=jobs]').click(); await page.locator('[data-clp-action=refresh]').click();
+    await page.locator('#clp-io-jobs').filter({hasText:'后台读盘降速 · I/O 等待 18% · 生效 v3'}).waitFor();
+    mode = 'paused'; await page.locator('[data-clp-action=refresh]').click();
+    await page.locator('#clp-io-jobs').filter({hasText:'磁盘 I/O 繁忙，上传暂缓 · I/O 等待 30% · 生效 v3'}).waitFor();
+    await page.locator('[data-clp-view=platforms]').click();
+    await page.locator('#clp-io-live').filter({hasText:'生效 v3'}).waitFor();
+    await layout();
+  } finally { await page.unroute(routePattern); }
+  console.log(name+': I/O thresholds, conflict/reload, independent drafts, live pressure and layout passed');
+}
+
 async function checkTableScrolling(page,name,directory) {
   const routePattern='**/api/conversation-logs/push/jobs?*';
   let revision=0,fileCount=30;
@@ -31,7 +86,8 @@ async function checkTableScrolling(page,name,directory) {
   const refresh=async()=>{
     const previous=await page.evaluate(()=>document.querySelector('#clp-files progress')?.getAttribute('value')??null);
     await page.locator('[data-clp-action=refresh]').click();
-    if(fileCount)await page.waitForFunction(old=>document.querySelector('#clp-files progress')?.getAttribute('value')!==old,previous);
+    if(fileCount)await page.waitForFunction(old=>document.querySelector('#clp-jobs .clp-table')&&
+      (document.querySelector('#clp-files progress')?.getAttribute('value')??null)!==old,previous);
     else await page.locator('#clp-files .cl-empty').waitFor();
   };
   try {
@@ -119,6 +175,7 @@ async function main() {
         const field=name=>page.locator(`#clp-form [name="${names[name]||name}"]`);
         const view=async name=>page.locator(`[data-clp-view="${name}"]`).click();
         const startPricing=async()=>{
+          await writeBudget(1);
           const pending=page.waitForResponse(response=>response.url().endsWith('/api/conversation-logs/push/billing/price')&&response.request().method()==='POST');
           await page.locator('[data-clp-action=bill-price]').click();const response=await pending;assert.equal(response.status(),202);return (await response.json()).job;
         };
@@ -143,6 +200,9 @@ async function main() {
           await view('jobs');await refresh();
         };
         await page.goto(`http://127.0.0.1:${preview.port}/preview`);await page.locator('#cl-tab-push').click();await field('enabled').waitFor();
+        if (process.argv.includes('--io-only')) {
+          await checkIoSettings(page,preview,name,directory,layout); assert.deepEqual(errors,[]); assert.deepEqual(external,[]); continue;
+        }
         await checkTableScrolling(page,name,directory);
         if(process.argv.includes('--scroll-only')){assert.deepEqual(errors,[]);assert.deepEqual(external,[]);continue;}
         assert.equal(await field('enabled').isChecked(),false);assert.equal(await page.locator('#clp-preview').isDisabled(),true);
@@ -439,6 +499,7 @@ async function main() {
         assert.equal(preview.push.store.list({status:'cancelled'}).total,49);await layout();await shot('buttons-cancel-retry');
         const safe=await page.evaluate(async()=>JSON.stringify(await(await fetch('/api/conversation-logs/push/policy')).json()));assert(!safe.includes('fictional-webhook-token'));assert(!safe.includes('fictional-secret'));
         await layout();await shot('delivered');
+        await writeBudget(2);await view('platforms');await checkIoSettings(page,preview,name,directory,layout);
         await page.locator('#logout-button').click();await page.locator('#login-view').waitFor({state:'visible'});assert.equal(await page.locator('#clp-form').count(),0);
         assert.deepEqual(errors,[]);assert.deepEqual(external,[]);
         console.log(name+': platform enable/disable/close/discard/remove, rate add/remove, pagination, batch cancel/retry, multi-platform S3/JSONL/Webhook, drafts, independent rates, failed replica/retry/cleanup, immutable billing, automatic batches/cancel/background progress, schedule/resume/privacy/layout/logout passed');

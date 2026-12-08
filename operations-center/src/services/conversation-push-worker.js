@@ -15,9 +15,10 @@ process.once('message', settings => {
     archive.db.pragma('busy_timeout = 250');
     const budget = () => processingBudgets(settings.memoryBudgetBytes, { activeFileCacheCredit: true });
     let priorityUntil = 0, cleanupUntil = 0;
-    const pressure = new ConversationPushPressure();
+    const store = new ConversationPushStore(archive).initialize();
+    const pressure = new ConversationPushPressure({readSettings: () => store.ioPressureRules()});
     const priorityAvailable = () => Date.now() < priorityUntil && pressure.canWork();
-    service = new ConversationPushService(new ConversationPushStore(archive).initialize(), { memoryBudget: budget,
+    service = new ConversationPushService(store, { memoryBudget: budget, readDelay: () => pressure.readDelay(),
       // Raw delivery does not need a redaction result. Keep it moving while the
       // optional inspection queue is paused or draining; masked delivery and
       // pricing still yield to records waiting for processing. A JSONL file has
@@ -28,10 +29,15 @@ process.once('message', settings => {
         catch { return false; }
       },
       canJsonlWork: priorityAvailable,
-      canCleanup: () => Date.now() < cleanupUntil && pressure.canWork() });
-    const report = () => { if (process.connected) process.send({ type: 'status', lastError: service.lastError, lastRun: service.lastRun,
-      jsonlError: service.jsonl.lastError, jsonlRun: service.jsonl.lastRun, jsonlReplay: service.jsonl.replayStatus(), cleanupError:service.cleanupError,
-      pricingError:service.pricingError,pricingPause:service.pricingPause,backgroundPause:pressure.status(),jsonlRestartRequired:service.jsonl.needsRestart() }, () => {}); };
+      canCleanup: () => Date.now() < cleanupUntil && pressure.canWork() && !pressure.throttled });
+    const report = () => {
+      if (!process.connected) return;
+      const ioPressure = pressure.snapshot();
+      process.send({ type: 'status', lastError: service.lastError, lastRun: service.lastRun,
+        jsonlError: service.jsonl.lastError, jsonlRun: service.jsonl.lastRun, jsonlReplay: service.jsonl.replayStatus(), cleanupError:service.cleanupError,
+        pricingError:service.pricingError, pricingPause:service.pricingPause, backgroundPause:pressure.reason, ioPressure,
+        jsonlRestartRequired:service.jsonl.needsRestart() }, () => {});
+    };
     process.on('message', async message => {
       if (message?.type === 'priority') {
         const wasCleanupAllowed = Date.now() < cleanupUntil;

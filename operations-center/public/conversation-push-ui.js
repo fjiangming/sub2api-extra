@@ -14,6 +14,8 @@
     let policy=null,dirty=false,busy=false,mounted=false,epoch=0,controller=null,jobsController=null,jobsSeq=0,timer=null,page=1,preview=null,batchBody=null,jobsError='';
     let platforms=null,view='platforms',billingPage=1,billingView='summary',billingController=null,billingSeq=0,jobsTableKey='';
     let pricing=null,pricingController=null,pricingSeq=0,lastBillingRefresh=0,settlements=null,ratePlans=null;
+    let ioRules=null,ioDefaults=null,ioBusy=false,ioController=null;
+    const ioKeys=['slowPercent','pauseSamples','criticalPercent','resumePercent'];
     const pricingActive=()=>pricing?.job&&['pending','running'].includes(pricing.job.status);
     const targets=()=>root.ConversationPlatformsUi.all(policy);
     const targetName=id=>targets().find(row=>row.id===id)?.name||id;
@@ -55,7 +57,59 @@
       $('history').addEventListener('submit',event=>{event.preventDefault();run(previewBatch);});
       $('history').addEventListener('input',clearPreview);$('history').addEventListener('change',clearPreview);
       $('job-status').addEventListener('change',()=>{page=1;run(refreshJobs);});
+      const ioForm=document.createElement('form');
+      ioForm.id='clp-io-form';ioForm.className='cl-policy-form';
+      ioForm.innerHTML=`<fieldset id="clp-io-fields" disabled><legend>后台磁盘 I/O 保护</legend><div class="cl-policy-grid">
+        ${field('slowPercent','I/O 等待降速线（%）','','number','required min="2" max="100"')}
+        ${field('pauseSamples','暂停所需连续采样数（每秒一次）','','number','required min="1" max="5"')}
+        ${field('criticalPercent','立即暂停线（%）','','number','required min="2" max="100"')}
+        ${field('resumePercent','连续两次低于此值恢复（%）','','number','required min="1" max="99"')}</div></fieldset>
+        <div id="clp-io-live" class="cl-muted"></div><footer>
+        <button id="clp-io-save" type="submit" class="button" disabled>${icon('save')}保存 I/O 保护</button>
+        ${tool('rotate-ccw','填入推荐阈值','id="clp-io-defaults" disabled')}${tool('refresh-cw','重新载入 I/O 设置','id="clp-io-reload"')}
+        <span id="clp-io-notice" class="cl-muted" role="status"></span></footer>`;
+      $('config').after(ioForm);
+      $('files-section').querySelector('.cl-section-heading').insertAdjacentHTML('afterend','<div id="clp-io-jobs" class="cl-notice"></div>');
+      ioForm.addEventListener('input',()=>{updateIoControls();$('io-notice').textContent='';});
+      ioForm.addEventListener('submit',event=>{event.preventDefault();void editIoRules(true);});
+      $('io-defaults').addEventListener('click',()=>{fillIoRules(ioDefaults);$('io-notice').textContent='已填入推荐值';});
+      $('io-reload').addEventListener('click',()=>void editIoRules(false));
       mounted=true;showView(view);refreshIcons();
+    }
+    function fillIoRules(rules) {
+      const inputs=$('io-form').elements;
+      for(const key of ioKeys)inputs[key].value=rules[key];
+      updateIoControls();
+    }
+    function updateIoControls() {
+      const f=$('io-form').elements;
+      $('io-fields').disabled=ioBusy||!ioRules;
+      $('io-defaults').disabled=ioBusy||!ioDefaults;$('io-reload').disabled=ioBusy;
+      f.resumePercent.setCustomValidity(f.resumePercent.valueAsNumber>=f.slowPercent.valueAsNumber?'恢复线须低于降速线':'');
+      f.criticalPercent.setCustomValidity(f.criticalPercent.valueAsNumber<f.slowPercent.valueAsNumber?'立即暂停线须大于等于降速线':'');
+      const changed=ioRules&&ioKeys.some(key=>f[key].valueAsNumber!==ioRules[key]);
+      $('io-save').disabled=ioBusy||!changed;
+    }
+    async function editIoRules(save) {
+      if(ioBusy||save&&!$('io-form').reportValidity())return;
+      const current=epoch,options={signal:ioController.signal};
+      if(save) {
+        const inputs=$('io-form').elements,input={version:ioRules.version};
+        for(const key of ioKeys)input[key]=inputs[key].valueAsNumber;
+        Object.assign(options,{method:'PUT',body:JSON.stringify(input)});
+      }
+      ioBusy=true;updateIoControls();
+      try {
+        const value=await api(base+'io-pressure',options);
+        if(current!==epoch||!isActive())return;
+        if(!save)ioDefaults=value.defaults;
+        ioRules=save?value:value.rules;fillIoRules(ioRules);
+        $('io-notice').textContent=save?`已保存 v${ioRules.version}`:'';
+      } catch(error) {
+        if(current===epoch&&error.name!=='AbortError')$('io-notice').textContent=errorText(error);
+      } finally {
+        if(current===epoch){ioBusy=false;updateIoControls();}
+      }
     }
     function renderPolicy(value) {
       policy=value;
@@ -158,6 +212,11 @@
       return `<tr><td><strong>${esc(file.model||'未提供模型')}</strong><small>${esc(targetName(file.destination||'s3'))} · ${esc(file.day)}</small></td><td><code class="clp-object-key">${esc(file.object_key)}</code></td><td>${number(file.records)} 条<small>${esc(size(file.bytes))}</small><progress class="clp-progress" max="${file.bytes||1}" value="${uploaded}" aria-label="已确认上传进度"></progress><small>${esc(size(uploaded))} / ${esc(size(file.bytes))} · ${number(file.uploaded_parts)} 个分片</small>${verifying?`<small>校验已传分片 ${number(replay.verifiedParts)} / ${number(replay.totalParts)}</small>`:''}</td><td><span class="cl-badge ${file.status==='sent'?'green':['failed','cancelled'].includes(file.status)?'amber':''}">${fileStates[file.status]||esc(file.status)}</span><small>${esc(['sent','cancelled'].includes(file.status)?'':paused)}</small><small>${esc(errors[file.error_code]||file.error_code||'')}</small></td><td>${file.status==='failed'?tool('rotate-cw','继续上传此 JSONL 文件',`data-clp-file-retry="${esc(file.id)}"`):''}</td></tr>`;
     }
     function renderJobs(value) {
+      const io=value.ioPressure;
+      const ioText=io?.mode==='unsupported'?'当前系统不提供 Linux I/O 采样':io?
+        [io.mode==='throttled'?'后台读盘降速':io.mode==='paused'?(pressureLabels[value.backgroundPause]||'后台暂缓'):'后台 I/O 正常',
+          Number.isFinite(io.waitPercent)?`I/O 等待 ${io.waitPercent}%`:'',io.version?`生效 v${io.version}`:''].filter(Boolean).join(' · '):'等待后台资源采样';
+      $('io-live').textContent=ioText;$('io-jobs').textContent=ioText;
       const automatic=value.automatic;
       const schedule=automatic?.mode==='previous_day'?`次日 00:00 起 · ${automatic.timezone}`:'实时安排 · JSONL 沿用汇总及定时设置';
       $('automatic-status').hidden=!policy.automatic&&!automatic?.waiting;
@@ -314,6 +373,8 @@
     async function load() {
       if(!isActive())return;if(!mounted)shell();
       if(busy)return;
+      if(!ioController)ioController=new AbortController();
+      if(!ioRules&&!ioBusy)void editIoRules(false);
       const current=epoch;controller?.abort();controller=new AbortController();
       const value=await api(base+'policy',{signal:controller.signal});
       if(current!==epoch||!isActive())return;
@@ -327,6 +388,7 @@
       ratePlans?.leave();ratePlans=null;
       policy=null;dirty=false;busy=false;mounted=false;preview=null;batchBody=null;jobsError='';actions.clear();container.innerHTML='';page=1;jobsTableKey='';
       pricing=null;lastBillingRefresh=0;
+      ioController?.abort();ioController=null;ioRules=null;ioDefaults=null;ioBusy=false;
     }
     container.addEventListener('click',click);
     return {load,leave};

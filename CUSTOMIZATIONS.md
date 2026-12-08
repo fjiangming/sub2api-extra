@@ -1,5 +1,16 @@
 # 个性化功能维护台账
 
+## 2026-12-09 运营中心后台磁盘 I/O 保护支持在线调整
+
+- `operations-center/src/services/conversation-push-policy.js`、`src/conversation-push-store.js`、`src/services/conversation-push-service.js`、`src/app.js` 新增独立的 I/O 配置。归档 SQLite 保存一行规则和版本号。管理员使用会话和 CSRF 令牌保存，写锁竞争时异步退避，并发旧版本返回 409。升级时自动建立默认配置。
+- `src/services/conversation-push-pressure.js`、`conversation-push-worker.js` 和 `conversation-push-supervisor.js` 每秒采样时读取规则。默认 I/O 等待首次达到 15% 降速，连续两次达到 15% 或一次达到 25% 暂停，连续两次低于 8% 且 CPU、steal 和内存均健康时恢复。工作进程通过心跳报告当前读盘状态、I/O 等待占比及生效版本。
+- `src/conversation-jsonl-store.js` 和 `src/services/conversation-jsonl-service.js` 在汇总和读取上传正文前检查读盘额度。降速时，汇总、两路 JSONL 上传和逐条推送合计每 100 毫秒最多开始一次本地正文读取。暂停或改阈值后沿用原上传租约、UploadId 和已确认分片。
+- `public/conversation-push-ui.js` 和 `public/conversation-logs.css` 在推送平台页提供独立保存、填入推荐值和重新载入，推送任务页显示当前采样状态。`operations-center/docs/conversation-jsonl-push.md` 记录配置入口、参数、采样及恢复条件。
+- `tests/conversation-push-pressure.test.js`、`conversation-jsonl-scheduling.test.js`、`conversation-jsonl-throughput.test.js`、`conversation-push.test.js` 覆盖阈值边界、连续采样、跨连接热更新、读盘间隔、权限、写入冲突和完整送达后的计费清理。`scripts/conversation-push-browser-check.cjs` 覆盖四种视口和主题组合下的设置、草稿、冲突、任务状态及刷新。
+- `tests/conversation-jsonl-resume.test.js` 从实际取得竞争写锁时开始计算两秒退出期限，单独约束前置分片传输时间，使忙锁退出测试能在并行运行时核验同一行为。
+
+本地通过 349 项推送、JSONL、清理、计费和传输回归，其中 151 项 JSONL 测试另经并行复测全部通过。使用临时归档库与本机 S3 接收器确认，大卷暂停期间修改恢复线后，后台沿用原分片完成上传，校验 SHA-256，通过完整送达回执计费一次。SQLite 锁忙重试会重新检查读盘额度。`npm run check:conversation-push`、管理 API 语法检查，以及桌面、390px 手机、320px 窄屏与系统深色偏好四套 Chromium 推送页回归均通过。
+
 ## 2026-12-08 重构运营中心公开文档与新手手册 UI 及布局
 
 在保持新手手册与公开文档中心全部正文文案、链接、DOM 锚点、AI 随包附件及严格 CSP 策略不变的前提下，围绕 YunHop 午夜蓝 × 清冽青碧品牌色系与工作台式交互结构完成了整体 UI 与布局重构（先通过独立本地 Demo 多轮确认布局与配图后同步至正式目录）：

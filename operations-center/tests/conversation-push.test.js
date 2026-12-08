@@ -617,6 +617,38 @@ test('worker rechecks exclusion after asynchronous DNS and cancellation aborts i
   const work=worker.tick();await ready;worker.cancelBatch(f.push.list().batches[0].id);await work;assert(aborted);assert.equal(f.push.list().items[0].status,'cancelled');await worker.stop();
 });
 
+test('I/O revisions survive reopen and reject a stale writer independently of the delivery policy and cursor', t => {
+  const f = concurrentSetup(t), other = new ConversationPushStore(f.other);
+  configure(f, { automatic: true }); assert(f.store.ingest(event('io-cursor')).accepted);
+  f.push.scanAutomatic();
+  const policy = f.push.policy(), cursor = () => f.push.db.prepare('SELECT * FROM cl_push_cursor').get();
+  const beforeCursor = cursor(), rules = other.ioPressureRules();
+  const saved = other.configureIoPressure({ ...rules, pauseSamples: 3, criticalPercent: 40 });
+  assert.equal(saved.version, rules.version + 1);
+  assert.deepEqual(f.push.ioPressureRules(), saved);
+  assert.throws(() => f.push.configureIoPressure({ ...rules, pauseSamples: 4 }), { code: 'CONVERSATION_IO_CONFLICT' });
+  assert.deepEqual(f.push.configureIoPressure(saved), saved);
+  assert.deepEqual(f.push.policy(), policy); assert.deepEqual(cursor(), beforeCursor);
+  const reopened = new ConversationLogStore(f.directory).initialize();
+  try { assert.deepEqual(new ConversationPushStore(reopened).initialize().ioPressureRules(), saved); }
+  finally { reopened.close(); }
+});
+
+test('single deliveries yield before taking a lease and empty queues consume no read slots', async t => {
+  const f = setup(t); configure(f); let blocked = true, requested = 0, sent = 0;
+  const worker = new ConversationPushService(f.push, {
+    readDelay: () => { requested++; return blocked ? 100 : 0; },
+    transport: { send: async () => { sent++; return {status:'sent',httpStatus:204}; } }
+  });
+  assert.equal(await worker.tick(), false); assert.equal(requested, 0);
+  assert(f.store.ingest(event('paced-single')).accepted); batch(f);
+  assert.equal(await worker.tick(), false); assert.equal(sent, 0); assert.equal(requested, 1);
+  assert.deepEqual(f.push.db.prepare('SELECT status,attempts,lease_token FROM cl_push_jobs').get(),
+    {status:'pending',attempts:0,lease_token:''});
+  blocked = false; await worker.tick(); assert.equal(sent, 1); assert.equal(f.push.list().items[0].status, 'sent');
+  await worker.stop();
+});
+
 test('push admin endpoints enforce authentication, CSRF and collector separation, and test uses synthetic data',async t=>{
   const f=setup(t),sent=[];
   const worker=new ConversationPushService(f.push,{transport:{send:async(_policy,_destination,envelope)=>{sent.push(envelope);return {status:'sent',httpStatus:204};}}});
@@ -630,6 +662,22 @@ test('push admin endpoints enforce authentication, CSRF and collector separation
   assert.equal((await request('conversation-logs/push/policy','GET',{authorization:'Bearer '+f.token})).status,401);
   const login=await request('auth/login','POST',{}, {username:'admin',password:f.config.adminPassword}),session=await login.json();
   const headers={authorization:'Session '+session.sessionToken},writes={...headers,'x-csrf-token':session.csrfToken};
+  const ioPath = 'conversation-logs/push/io-pressure';
+  assert.equal((await request(ioPath)).status,401);
+  assert.equal((await request(ioPath,'GET',{authorization:'Bearer '+f.token})).status,401);
+  const io = await request(ioPath,'GET',headers);
+  assert.equal(io.headers.get('cache-control'),'no-store');
+  const {rules,defaults} = await io.json();
+  assert.deepEqual(rules,{version:1,slowPercent:15,pauseSamples:2,criticalPercent:25,resumePercent:8});
+  assert.deepEqual(defaults,rules);
+  assert.equal((await request(ioPath,'PUT',headers,rules)).status,403);
+  for(const change of [{slowPercent:8},{criticalPercent:10},{slowPercent:15.5},{resumePercent:0},{pauseSamples:6},{pauseSamples:'2'},{unknown:1},{version:0}])
+    assert.equal((await request(ioPath,'PUT',writes,{...rules,...change})).status,400);
+  const deliveredPolicy=f.push.policy(), update=await request(ioPath,'PUT',writes,{...rules,pauseSamples:1});
+  assert.equal(update.status,200); const changed=await update.json();assert.equal(changed.version,2);
+  assert.deepEqual(await (await request(ioPath,'PUT',writes,changed)).json(),changed);
+  assert.equal((await request(ioPath,'PUT',writes,rules)).status,409);
+  assert.deepEqual(f.push.policy(),deliveredPolicy);
   const response=await request('conversation-logs/push/policy','GET',headers);assert.equal(response.headers.get('cache-control'),'no-store');assert(!JSON.stringify(await response.json()).includes('test-private-token'));
   assert.equal((await request('conversation-logs/push/policy','PUT',headers,f.push.policy())).status,403);
   const other=new ConversationLogStore(f.directory).openReader(),policy=f.push.policy();

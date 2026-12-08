@@ -76,6 +76,8 @@
 .cl-model-list textarea { box-sizing: border-box; width: 100%; min-width: 0; max-width: 100%; resize: vertical; min-height: 100px; padding: 9px; border: 1px solid var(--line); border-radius: 5px; color: var(--text); background: var(--surface); font: 12px/1.7 ui-monospace, Consolas, monospace; }
 .clp-section { border-top: 1px solid var(--line); padding-block: 6px 24px; min-width: 0; }
 #cl-push .cl-policy-form { max-width: none; }
+#clp-io-fields .cl-policy-grid { grid-template-columns: repeat(auto-fit,minmax(min(100%,140px),1fr)); }
+#clp-io-fields label,#clp-io-fields input { min-width: 0; }
 .clp-toggle { display: flex; align-items: center; justify-content: space-between; gap: 16px; font-size: 13px; padding: 12px 0; }
 .clp-options { display: flex; align-items: center; flex-wrap: wrap; gap: 16px 40px; margin-bottom: 18px; }
 .clp-options > label:not(.clp-toggle) { display: flex; align-items: center; gap: 10px; font-size: 12px; white-space: nowrap; }

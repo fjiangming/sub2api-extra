@@ -331,16 +331,22 @@ for (const cancel of [false, true]) test(`a ${cancel ? 'cancelled' : 'prolonged'
   f.push.configure({ ...f.push.policy(), maxAttempts: 1, deleteAfterPush: true });
   const row = large(f, 'bounded-lock-' + cancel), other = new ConversationLogStore(f.directory).openReader();
   const save = f.jsonl.savePart.bind(f.jsonl), busyTimeout = f.jsonl.db.pragma('busy_timeout', { simple: true });
-  f.jsonl.db.pragma('busy_timeout = 1'); let competed = false, release, cancellation;
+  f.jsonl.db.pragma('busy_timeout = 1'); let competed = false, release, cancellation, signalLock;
+  const lockReached = new Promise(resolve => { signalLock = resolve; });
   f.jsonl.savePart = (...args) => {
     if (!competed && args[2].number === 2) {
-      competed = true; other.db.exec('BEGIN IMMEDIATE');
+      competed = true; other.db.exec('BEGIN IMMEDIATE'); signalLock();
       release = setTimeout(() => other.db.exec('ROLLBACK'), 150);
       if (cancel) cancellation = setTimeout(() => f.service.jsonl.invalidate(), 20);
     }
     return save(...args);
   };
-  try { await within(f.service.jsonl.tick()); }
+  const upload = f.service.jsonl.tick();
+  try {
+    // Start the shutdown deadline at contention, after preparing and sending the two parts.
+    await within(Promise.race([lockReached, upload]), 10000);
+    await within(upload);
+  }
   finally {
     clearTimeout(release); clearTimeout(cancellation); if (other.db.inTransaction) other.db.exec('ROLLBACK');
     f.jsonl.savePart = save; f.jsonl.db.pragma(`busy_timeout = ${busyTimeout}`); other.close();

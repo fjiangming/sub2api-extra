@@ -600,6 +600,7 @@ test('a warm stream keeps its verified prefix when a sealed file can take the sp
   f.push.delivery = (job, ...args) => { if (job.record_id === first.id) firstReads++; return delivery(job, ...args); };
   const envelopes = f.jsonl.envelopes.bind(f.jsonl);
   f.jsonl.envelopes = (file, guard, checkpoint, local, options) => envelopes(file, guard, checkpoint, local, {
+    ...options,
     waitForMembers: options.waitForMembers && (() => { atTail = true; return options.waitForMembers(); })
   });
   try {
@@ -619,38 +620,49 @@ test('a warm stream keeps its verified prefix when a sealed file can take the sp
   } finally { part.release(); await f.service.stop(); }
 });
 
-test('I/O pressure longer than the tail idle window resumes the same warm stream after two healthy samples', async t => {
+test('hot I/O settings resume a paused warm stream with its original lease, multipart receipts and billing proof', async t => {
   const receiver = await s3Receiver(); t.after(() => receiver.close());
   const idleMs = 750;
   const f = setup(t, receiver, { automatic: true, streaming: true, jsonlOptions: { streamingIdleMs: idleMs } });
+  const workerArchive = new ConversationLogStore(f.directory).openReader(), workerStore = new ConversationPushStore(workerArchive);
   let probeAt = 0, idle = 0, io = 0;
-  const pressure = new ConversationPushPressure({ platform: 'linux', now: () => probeAt, readFile: path => {
+  const pressure = new ConversationPushPressure({ platform: 'linux', now: () => probeAt, readSettings: () => workerStore.ioPressureRules(), readFile: path => {
     if (path === '/proc/stat') return `cpu 0 0 0 ${idle} ${io} 0 0 0\n`;
     if (path === '/proc/meminfo') return 'MemTotal: 16777216 kB\nMemAvailable: 12582912 kB\n';
     throw new Error('ENOENT');
   } });
   const sample = wait => { probeAt += 1000; idle += 100 - wait; io += wait; return pressure.status(); };
   const worker = f.service.jsonl;
-  assert(pressure.canWork()); worker.canWork = () => pressure.canWork();
+  assert(pressure.canWork()); worker.canWork = () => pressure.canWork(); worker.readDelay = () => pressure.readDelay();
   const first = f.add('pressure-tail'); assert(f.jsonl.assignOne());
   const id = f.jsonl.list().files[0].id, delivery = f.push.delivery.bind(f.push);
   let firstReads = 0, atTail = false;
   f.push.delivery = (job, ...args) => { if (job.record_id === first.id) firstReads++; return delivery(job, ...args); };
   const envelopes = f.jsonl.envelopes.bind(f.jsonl);
   f.jsonl.envelopes = (file, guard, checkpoint, local, options) => envelopes(file, guard, checkpoint, local, {
+    ...options,
     waitForMembers: () => {
-      if (!atTail) { atTail = true; setImmediate(() => sample(15)); }
+      atTail = true;
       return options.waitForMembers();
     }
   });
   try {
     assert(await worker.tick({ wait: false })); const task = worker.activeUploads.get(id).promise;
+    await until(() => atTail);
+    assert.equal(sample(15), ''); assert.equal(pressure.snapshot().mode, 'throttled');
+    assert.equal(sample(15), 'io_pressure');
     await until(() => f.jsonl.get(id).pause_reason === 'archive_busy');
     const snapshot = f.jsonl.get(id), parts = f.jsonl.parts(snapshot);
     assert.equal(pressure.status(), 'io_pressure'); assert.equal(snapshot.uploaded_parts, 1);
     await new Promise(resolve => setTimeout(resolve, idleMs + 100));
     assert.equal(f.push.billing.report().summary.files, 0); assert.equal(f.push.cleanup.step().deleted, false);
-    assert.equal(sample(8), 'io_pressure'); assert.equal(sample(7), 'io_pressure'); assert.equal(sample(7), '');
+    const originalPolicy = f.push.policy(), cursor = () => f.push.db.prepare('SELECT * FROM cl_push_cursor').get();
+    const beforeCursor = cursor(), rules = f.push.ioPressureRules();
+    const saved = await f.service.configureIoPressure({ ...rules, resumePercent: 12 });
+    assert.equal(saved.version, rules.version + 1); assert.equal(pressure.snapshot().version, rules.version);
+    assert.deepEqual(f.push.policy(), originalPolicy); assert.deepEqual(cursor(), beforeCursor);
+    assert.equal(sample(12), 'io_pressure'); assert.equal(pressure.snapshot().version, saved.version);
+    assert.equal(sample(11), 'io_pressure'); assert.equal(sample(11), '');
     await until(() => !f.jsonl.get(id).pause_reason);
     const resumed = f.jsonl.get(id);
     assert.equal(resumed.status, 'streaming'); assert.equal(resumed.lease_token, snapshot.lease_token);
@@ -662,6 +674,36 @@ test('I/O pressure longer than the tail idle window resumes the same warm stream
     assert.deepEqual(body.toString().trimEnd().split('\n').map(line => JSON.parse(line).request_id), [first.request_id, tail.request_id]);
     assert.equal(f.jsonl.get(id).sha256, crypto.createHash('sha256').update(body).digest('hex'));
     assert.equal(f.push.billing.report().summary.files, 1); assert.equal(creates(receiver).length, 1);
+    assert(puts(receiver).every(entry => entry.query.get('uploadId') === snapshot.upload_id));
+    assert.equal(f.push.cleanup.step().deleted, true); assert.equal(f.push.cleanup.step().deleted, true);
+    assert.equal(original(f, first), undefined); assert.equal(original(f, tail), undefined);
+  } finally { await f.service.stop(); workerArchive.close(); }
+});
+
+test('sealed uploads obtain a read slot for each payload and SQLite retry within the same multipart session', async t => {
+  const receiver = await s3Receiver(); t.after(() => receiver.close());
+  const f = setup(t, receiver, { automatic: true });
+  for (let index = 0; index < 3; index++) { f.add('paced-' + index, 1000); assert(f.jsonl.assignOne()); }
+  const file = f.jsonl.list().files[0]; f.jsonl.seal(file.id);
+  const worker = f.service.jsonl, delivery = f.push.delivery.bind(f.push);
+  let attempts = 0, permits = 0, waitingFor = -1;
+  worker.readDelay = () => {
+    if (permits > 0) { permits--; return 0; }
+    waitingFor = attempts; return 10;
+  };
+  f.push.delivery = (...args) => {
+    if (++attempts === 1) throw Object.assign(new Error('busy'), { code: 'SQLITE_BUSY' });
+    return delivery(...args);
+  };
+  try {
+    assert(await worker.tick({ wait: false })); const task = worker.activeUploads.get(file.id).promise;
+    for (let n = 0; n < 4; n++) {
+      await until(() => waitingFor === n);
+      assert.equal(attempts, n); assert.equal(f.push.billing.report().summary.files, 0);
+      permits++;
+    }
+    await task; assert.equal(attempts, 4); assert.equal(creates(receiver).length, 1);
+    assert.equal(f.jsonl.get(file.id).status, 'sent'); assert.equal(f.push.billing.report().summary.files, 1);
   } finally { await f.service.stop(); }
 });
 

@@ -86,7 +86,7 @@ class ConversationJsonlStore {
     this.db.prepare(`UPDATE cl_push_jobs SET status=?,attempts=?,error_code=?,next_at=?,updated_at=? WHERE id=? AND status='pending'`)
       .run(memory || retryable && attempts < policy.maxAttempts ? 'pending' : 'failed', attempts, code, this.now() + policy.retrySeconds * 1000, this.now(), job.id);
   }
-  assignOne() {
+  assignOne({ canRead = () => true } = {}) {
     const currentPolicy = this.push.policy(); if (!this.enabled(currentPolicy)) return false;
     const ids=targets(currentPolicy).filter(item=>item.type==='s3'&&item.format==='jsonl').map(item=>item.id);
     const job = this.db.prepare(`SELECT * FROM cl_push_jobs INDEXED BY cl_push_jsonl_pending WHERE destination IN (${ids.map(()=>'?').join(',')}) AND status='pending' AND next_at<=? ORDER BY created_at,id LIMIT 1`).get(...ids,this.now());
@@ -98,6 +98,7 @@ class ConversationJsonlStore {
       this.db.prepare("UPDATE cl_push_jobs SET status='cancelled',error_code=?,updated_at=? WHERE id=? AND status='pending'").run(valid.cancel, this.now(), job.id);
       return true;
     }
+    if (!canRead()) return false;
     let envelope, bytes;
     try { envelope = this.push.delivery(job,undefined,this.memoryBudget,{compactMetadata:true}); bytes = jsonlBytes(deliveryBody(envelope)); }
     catch (error) {
@@ -395,7 +396,8 @@ class ConversationJsonlStore {
     this.db.prepare("UPDATE cl_push_jsonl_files SET pause_reason=?,updated_at=? WHERE id=? AND status=? AND lease_token=? AND pause_reason!=?")
       .run(reason, this.now(), file.id, activeStatus, file.lease_token, reason);
   }
-  async *envelopes(file, guard, checkpoint = async () => {}, local = action => withArchiveRetry(action, { guard }), { waitForMembers } = {}) {
+  async *envelopes(file, guard, checkpoint = async () => {}, local = action => withArchiveRetry(action, { guard }),
+    { waitForMembers, readPayload = local } = {}) {
     let ordinal = -1;
     while (true) {
       const members = await local(() => this.db.prepare(`SELECT m.job_id,m.ordinal,m.metadata,m.payload_source,m.fallback_reason,j.* FROM cl_push_jsonl_members m
@@ -406,7 +408,7 @@ class ConversationJsonlStore {
       }
       for (const member of members) {
         const copy = {source:member.payload_source || member.source,fallbackReason:member.fallback_reason};
-        let envelope = await prepareWithMemoryWait(() => local(() => {
+        let envelope = await prepareWithMemoryWait(() => readPayload(() => {
           if (!member.id || member.envelope_version !== file.envelope_version) throw new Error('DELIVERY_INVALIDATED');
           const valid = this.push.validJob(member);
           if (valid.paused || valid.cancel) throw new Error('DELIVERY_INVALIDATED');

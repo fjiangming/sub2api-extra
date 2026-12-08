@@ -33,6 +33,7 @@ class ConversationJsonlService {
     const requestedConcurrency = Number(options?.uploadConcurrency ?? DEFAULT_UPLOAD_CONCURRENCY);
     this.uploadConcurrency = Number.isSafeInteger(requestedConcurrency) ? Math.max(1, Math.min(MAX_UPLOAD_CONCURRENCY, requestedConcurrency)) : DEFAULT_UPLOAD_CONCURRENCY;
     this.canWork = options?.canWork || (() => true);
+    this.readDelay = options?.readDelay || (() => 0);
     this.abortGraceMs = options?.abortGraceMs ?? 5000;
     this.archiveRetryMs = options?.archiveRetryMs ?? 5000;
     this.settlementRetryMs = options?.settlementRetryMs ?? 15000;
@@ -129,7 +130,11 @@ class ConversationJsonlService {
       this.nextCollectionAt = started + COLLECTION_IDLE_MS; this._scheduleCollection(COLLECTION_IDLE_MS);
       return Promise.resolve(false);
     }
-    let steps = 0, drained = false, failed = false, busy = false;
+    let steps = 0, drained = false, failed = false, busy = false, readDelayMs = 0;
+    const canRead = () => {
+      readDelayMs = this.readDelay();
+      return readDelayMs === 0;
+    };
     this.collecting = (async () => {
       this._acquireBusyTimeout();
       try {
@@ -145,7 +150,7 @@ class ConversationJsonlService {
         // share a bounded duty cycle instead of waiting a full second per batch.
         for (; steps < 20 && !this.stopping && this.canWork() &&
           (!managed && !duringUpload || steps === 0 || this.collectionNow() - started < COLLECTION_BUDGET_MS); steps++) {
-          if (!this.store.assignOne()) { drained = true; break; }
+          if (!this.store.assignOne({ canRead })) { drained = readDelayMs === 0; break; }
           worked = true; await new Promise(resolve => setImmediate(resolve));
         }
         if (!this.stopping && this.canWork() && (!managed || drained || started >= this.nextSealAt)) {
@@ -158,7 +163,8 @@ class ConversationJsonlService {
       this.collecting = null;
       const elapsed = Math.max(0, this.collectionNow() - started);
       const dutyDelay = Math.max(25, Math.ceil(elapsed * (1 / COLLECTION_SHARE - 1)));
-      const delayMs = busy ? Math.max(this.collectionBusyMs, dutyDelay) : !failed && steps && !drained ? dutyDelay : COLLECTION_IDLE_MS;
+      const delayMs = busy ? Math.max(this.collectionBusyMs, dutyDelay) : readDelayMs > 0 ? Math.max(readDelayMs, dutyDelay)
+        : !failed && steps && !drained ? dutyDelay : COLLECTION_IDLE_MS;
       this.collectionBusyMs = busy ? Math.min(COLLECTION_BUSY_MAX_MS, this.collectionBusyMs * 2) : COLLECTION_BUSY_MIN_MS;
       this.nextCollectionAt = this.collectionNow() + delayMs;
       this._scheduleCollection(delayMs);
@@ -201,6 +207,17 @@ class ConversationJsonlService {
     const guard = () => local(() => {});
     const checkpoint = () => waitForTurn({ canWork: this.canWork, guard, signal: controller.signal,
       onPause: reason => local(() => this.store.pause(file, reason)) });
+    // Acquire the read slot inside each SQLite retry, immediately before preparing the record.
+    const readPayload = action => local(async () => {
+      for (;;) {
+        if (this.canWork()) {
+          const waitMs = this.readDelay();
+          if (waitMs === 0) return action();
+          await delay(waitMs, controller.signal);
+        }
+        await checkpoint();
+      }
+    });
     try {
       ({ policy, archiveVersion } = await retry(() => ({ policy: targetPolicy(this.store.push.policy(),file.destination),
         archiveVersion: this.store.archive.policy().version }), { signal: controller.signal }));
@@ -245,7 +262,7 @@ class ConversationJsonlService {
         return false;
       };
       async function* envelopes() {
-        try { yield* store.envelopes(file, guard, checkpoint, local, { waitForMembers: streaming ? waitForMembers : undefined }); }
+        try { yield* store.envelopes(file, guard, checkpoint, local, { readPayload, waitForMembers: streaming ? waitForMembers : undefined }); }
         catch (error) { throw localFailure(error); }
       }
       const result = await this.transport.sendJsonl(policy, file, envelopes(), controller.signal, {

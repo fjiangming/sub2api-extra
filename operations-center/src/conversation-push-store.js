@@ -7,7 +7,8 @@ const { modelAllowed } = require('./services/conversation-models');
 const { REDACTION_VERSION, redactionPolicyHash } = require('./services/conversation-sensitive');
 const { ENVELOPE_VERSION, formatBodies, formatDeliveryBodies } = require('./services/conversation-envelope');
 const { processingBudgets } = require('./services/conversation-memory');
-const { defaults,normalizePolicy,parsePolicy,publicPolicy,targetHash,targets:policyTargets,target,platformIdSchema,invalid } = require('./services/conversation-push-policy');
+const { defaults,normalizePolicy,parsePolicy,publicPolicy,targetHash,targets:policyTargets,target,platformIdSchema,invalid,
+  ioPressureDefaults,parseIoPressure } = require('./services/conversation-push-policy');
 const { ConversationStorageBillingStore } = require('./conversation-storage-billing-store');
 const { ConversationStoragePricingStore } = require('./conversation-storage-pricing-store');
 const { ConversationStorageSettlementStore } = require('./conversation-storage-settlement-store');
@@ -49,6 +50,9 @@ class ConversationPushStore {
       CREATE INDEX IF NOT EXISTS cl_push_batch ON cl_push_jobs(batch_id,created_at);`);
       this.db.exec(`CREATE TABLE IF NOT EXISTS cl_push_scan_stats(policy_version INTEGER NOT NULL,code TEXT NOT NULL,count INTEGER NOT NULL,
         updated_at INTEGER NOT NULL,PRIMARY KEY(policy_version,code));`);
+      this.db.exec(`CREATE TABLE IF NOT EXISTS cl_push_io_pressure(singleton INTEGER PRIMARY KEY CHECK(singleton=1),
+        version INTEGER NOT NULL,slow_percent INTEGER NOT NULL,pause_samples INTEGER NOT NULL,critical_percent INTEGER NOT NULL,resume_percent INTEGER NOT NULL)`);
+      this.db.prepare('INSERT OR IGNORE INTO cl_push_io_pressure VALUES(1,@version,@slowPercent,@pauseSamples,@criticalPercent,@resumePercent)').run(ioPressureDefaults);
       const jobColumns=new Set(this.db.pragma('table_info(cl_push_jobs)').map(column=>column.name));
       for(const [name,definition] of [['delivery_source',"TEXT NOT NULL DEFAULT ''"],['delivery_fallback_reason',"TEXT NOT NULL DEFAULT ''"],
         ['delivery_version',"TEXT NOT NULL DEFAULT ''"],['delivery_metadata','BLOB'],['envelope_version','INTEGER NOT NULL DEFAULT 1'],['jsonl_file_id',"TEXT NOT NULL DEFAULT ''"]]) {
@@ -72,6 +76,22 @@ class ConversationPushStore {
       WHERE cl_push_cursor.row_id!=excluded.row_id OR cl_push_cursor.record_id!=''`).run(row.cursor_id);
   }
   policy(version) { const row=version?this.db.prepare('SELECT * FROM cl_push_policies WHERE version=?').get(version):this.db.prepare('SELECT * FROM cl_push_policies ORDER BY version DESC LIMIT 1').get();return normalizePolicy(this.archive.open(row.body,'push-policy:'+row.version)); }
+  ioPressureRules() {
+    this.ioRulesStatement ||= this.db.prepare(`SELECT version,slow_percent slowPercent,pause_samples pauseSamples,
+      critical_percent criticalPercent,resume_percent resumePercent FROM cl_push_io_pressure WHERE singleton=1`);
+    return this.ioRulesStatement.get();
+  }
+  configureIoPressure(input) {
+    const rules = parseIoPressure(input);
+    return this.write(() => {
+      const current = this.ioPressureRules();
+      if (current.version !== rules.version) throw invalid('I/O 保护设置已更新，请重新载入', 'CONVERSATION_IO_CONFLICT', 409);
+      if (Object.keys(rules).every(key => current[key] === rules[key])) return current;
+      this.db.prepare(`UPDATE cl_push_io_pressure SET version=version+1,slow_percent=@slowPercent,pause_samples=@pauseSamples,
+        critical_percent=@criticalPercent,resume_percent=@resumePercent WHERE singleton=1 AND version=@version`).run(rules);
+      return this.ioPressureRules();
+    });
+  }
   write(action) {
     const timeout=this.db.pragma('busy_timeout',{simple:true});
     this.db.pragma('busy_timeout = 1');
@@ -316,7 +336,7 @@ class ConversationPushStore {
       Object.assign(job,frozen);
     }).immediate();
   }
-  claim({ single = false } = {}) {
+  claim({ single = false, canRead = () => true } = {}) {
     return this.db.transaction(()=>{
       const policy=this.policy();if(!policy.enabled)return null;
       this.db.prepare("UPDATE cl_push_jobs SET status=CASE WHEN attempts<? THEN 'pending' ELSE 'failed' END,error_code='DELIVERY_UNKNOWN',lease_token='',lease_until=0 WHERE status='running' AND lease_until<=?").run(policy.maxAttempts,this.now());
@@ -330,6 +350,7 @@ class ConversationPushStore {
         if(valid.paused)continue;
         if(valid.cancel){this.db.prepare("UPDATE cl_push_jobs SET status='cancelled',error_code=?,updated_at=? WHERE id=?").run(valid.cancel,this.now(),job.id);continue;}
         if(job.attempts>=policy.maxAttempts){this.db.prepare("UPDATE cl_push_jobs SET status='failed',error_code='ATTEMPTS_EXHAUSTED',updated_at=? WHERE id=?").run(this.now(),job.id);continue;}
+        if (!canRead()) return null;
         const lease=crypto.randomUUID();
         this.db.prepare("UPDATE cl_push_jobs SET status='running',attempts=attempts+1,lease_token=?,lease_until=?,updated_at=? WHERE id=? AND status='pending'")
           .run(lease,this.now()+(policy.timeoutSeconds+10)*1000,this.now(),job.id);
