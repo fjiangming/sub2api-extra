@@ -57,7 +57,9 @@ function reject(res, status = 503) {
 test('caught-up streaming tails stop rereading, yield to ready models and resume after append or seal', async t => {
   const receiver = await s3Receiver(); t.after(() => receiver.close());
   const f = setup(t, receiver, { automatic: true, streaming: true });
-  const first = f.add('idle-tail'); await f.service.jsonl.tick();
+  const first = f.add('idle-tail');
+  f.push.db.prepare('DELETE FROM cl_jsonl_original_sizes WHERE record_id=?').run(first.id);
+  await f.service.jsonl.tick();
   const idle = f.jsonl.get(f.jsonl.list().files[0].id);
   assert.equal(idle.status, 'open'); assert.equal(idle.uploaded_bytes, PART_BYTES);
   assert(idle.bytes - idle.uploaded_bytes < PART_BYTES); assert.equal(receiver.completed.length, 0);
@@ -73,7 +75,13 @@ test('caught-up streaming tails stop rereading, yield to ready models and resume
   assert.equal(other.uploaded_parts, 1); assert.equal(f.jsonl.get(idle.id).uploaded_parts, 1);
   assert(puts(receiver).some(entry => entry.path.endsWith(other.object_key)));
 
-  const second = f.add('tail-append'); f.advance(); await f.service.jsonl.tick();
+  const prefix = f.jsonl.parts(idle);
+  f.push.db.exec('DROP TRIGGER cl_jsonl_size_invalidate; DROP TRIGGER cl_jsonl_size_delete; DROP TABLE cl_jsonl_original_sizes');
+  await f.restart();
+  assert.deepEqual(f.jsonl.parts(idle),prefix);
+  const second = f.add('tail-append');
+  assert(f.push.db.prepare('SELECT 1 FROM cl_jsonl_original_sizes WHERE record_id=?').get(second.id));
+  f.advance(); await f.service.jsonl.tick();
   const appended = f.jsonl.get(idle.id);
   assert.equal(appended.records, 2); assert.equal(appended.uploaded_parts, 2);
   assert.equal(appended.upload_id, idle.upload_id); assert.equal(appended.object_key, idle.object_key);
@@ -114,7 +122,7 @@ for (const error of [503, 429, 'lost-receipt']) test(`transient ${error} retries
   f.push.delivery = (...args) => { reads++; return delivery(...args); };
   const get = f.jsonl.get.bind(f.jsonl); f.jsonl.get = (...args) => { getCalls++; return get(...args); };
   await f.service.jsonl.tick(); const file = f.jsonl.get(f.jsonl.list().files[0].id);
-  assert.equal(file.status, 'sent'); assert.equal(file.attempts, 1); assert.equal(reads, 2);
+  assert.equal(file.status, 'sent'); assert.equal(file.attempts, 1); assert.equal(reads, 1);
   assert(getCalls < 50, 'file metadata must not be fetched for every serialization chunk: ' + getCalls);
   assert.deepEqual(puts(receiver).map(row => row.query.get('partNumber')), ['1', '2', '2']);
   assert.deepEqual(puts(receiver)[1].body, puts(receiver)[2].body);
@@ -419,7 +427,7 @@ test('managed streaming retains bounded hot state across a gap longer than the o
     await until(() => f.jsonl.get(file.id).uploaded_parts === 2);
     assert.equal(f.jsonl.get(file.id).upload_id, file.upload_id);
     assert.deepEqual(f.jsonl.parts(file)[0], parts[0]);
-    assert.equal(reads.get(first.id), 2); assert.equal(reads.get(second.id), 2);
+    assert.equal(reads.get(first.id), 1); assert.equal(reads.get(second.id), 1);
     f.jsonl.seal(file.id); await until(() => f.jsonl.get(file.id).status === 'sent');
     await f.service.stop();
     const done = f.jsonl.get(file.id), body = receiver.completed[0].body;
@@ -430,7 +438,7 @@ test('managed streaming retains bounded hot state across a gap longer than the o
     for (const [index, row] of [first, second].entries()) {
       assert.deepEqual(exportBodyBytes(lines[index], 'request'), Buffer.from(row.request, 'base64'));
       assert.deepEqual(exportBodyBytes(lines[index], 'response'), Buffer.from(row.response, 'base64'));
-      assert.equal(reads.get(row.id), 2); assert(original(f, row));
+      assert.equal(reads.get(row.id), 1); assert(original(f, row));
     }
     assert.equal(puts(receiver).filter(entry => entry.query.get('partNumber') === '1').length, 1);
     assert.equal(f.push.billing.report().summary.files, 1);

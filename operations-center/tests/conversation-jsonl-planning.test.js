@@ -8,7 +8,7 @@ const { bodyDigest } = require('../src/conversation-log-store');
 const { ConversationPushStore } = require('../src/conversation-push-store');
 const { ConversationJsonlStore } = require('../src/conversation-jsonl-store');
 const { deliveryBody } = require('../src/services/conversation-envelope');
-const { jsonlBytes } = require('../src/services/conversation-jsonl-format');
+const { jsonlBytes, originalV4JsonlBytes } = require('../src/services/conversation-jsonl-format');
 
 function setup(t) {
   const f = fixture(); t.after(() => f.close());
@@ -27,10 +27,30 @@ function setup(t) {
   return f;
 }
 
-test('large JSONL planning and replay read each body once using header-only admission and compact metadata', async t => {
+test('v4 original sizes match the UTF-8 wire serializer across escapes and chunk boundaries', () => {
+  const meta = { protocol:'SSE', encoding:'identity', request_id:'0'.repeat(32) };
+  const text = String.fromCharCode(...Array.from({length:128}, (_,i) => i)) + '\ufeff\u2028\u2029\u4e2d\ud83c\udf10';
+  for (const [request,response] of [['',''], [text,text], ['x'.repeat(16383) + '\ud83c\udf10',text.repeat(135)]]) {
+    const raw = {request:Buffer.from(request),response:Buffer.from(response),frames:[]};
+    const body = {request_id:meta.request_id, request, response};
+    assert.equal(originalV4JsonlBytes(meta,raw), Buffer.byteLength(JSON.stringify(body)+'\n'));
+    assert.equal(originalV4JsonlBytes(meta,raw), jsonlBytes(body));
+  }
+  const raw = {request:Buffer.alloc(0), response:Buffer.alloc(0), frames:[]};
+  for (const change of [{encoding:'gzip'}, {protocol:'WebSocket'}, {request_id:'bad'}]) {
+    assert.equal(originalV4JsonlBytes({...meta,...change},raw),0);
+  }
+  for (const change of [{response:Buffer.from([0xff])}, {frames:[{}]}, {request:Buffer.alloc(16*1024**2+1)}]) {
+    assert.equal(originalV4JsonlBytes(meta,{...raw,...change}),0);
+  }
+});
+
+for (const indexed of [true,false]) test(`large v4 original with indexed size ${indexed} preserves admission, metadata and replay bytes`, async t => {
   const f = setup(t), text = 'safe example, "quoted"\n'.repeat(100000);
   const row = event('compact-large', { request: Buffer.from(JSON.stringify({ text })).toString('base64') });
   const job = f.enqueue(row), expected = deliveryBody(f.push.delivery(job));
+  const expectedMetadata = f.push.delivery(job,undefined,undefined,{compactMetadata:true}).metadata;
+  if (!indexed) f.push.db.prepare('DELETE FROM cl_jsonl_original_sizes WHERE record_id=?').run(row.id);
   const prepare = f.push.db.prepare.bind(f.push.db); let payloadReads = 0, headerReads = 0, lateReads = 0;
   f.push.db.prepare = sql => {
     if (/FROM cl_records/.test(sql) && /WHERE (?:r\.)?id=\?/.test(sql)) {
@@ -41,9 +61,12 @@ test('large JSONL planning and replay read each body once using header-only admi
     return prepare(sql);
   };
   assert(f.jsonl.assignOne()); const file = f.jsonl.get(f.jsonl.list().files[0].id), output = [];
+  assert.equal(payloadReads,indexed ? 0 : 1);
+  const member = f.push.db.prepare('SELECT metadata FROM cl_push_jsonl_members WHERE job_id=?').get(job.id);
+  assert.deepEqual(f.store.open(member.metadata,'jsonl-metadata:'+job.id),expectedMetadata);
   for await (const envelope of f.jsonl.envelopes(file, () => {})) output.push(deliveryBody(envelope));
   assert.deepEqual(output, [expected]); assert.equal(file.bytes, jsonlBytes(expected));
-  assert.equal(payloadReads, 2); assert.equal(headerReads, 2); assert.equal(lateReads, 0);
+  assert.equal(payloadReads, indexed ? 1 : 2); assert.equal(headerReads, 2); assert.equal(lateReads, 0);
   assert.equal(output[0].request, Buffer.from(row.request, 'base64').toString());
 });
 
@@ -58,6 +81,44 @@ for (const version of [1,2,3,4]) test(`compact JSONL preparation preserves v${ve
   if (version <= 2) assert.deepEqual(compact.metadata.transport_diagnostics, row.transport_diagnostics);
   assert.deepEqual(f.store.detail(row.id).transport_diagnostics, row.transport_diagnostics);
   assert.equal(f.store.detail(row.id).reason, 'read_error');
+});
+
+test('the original size follows the stored copy across inspection, a racing change and deletion', t => {
+  const f = setup(t), row = event('indexed-original-lifecycle',{policy_version:f.store.policy().version});
+  assert(f.store.ingest(row,{deferProcessing:true}).accepted);
+  const size = () => f.store.db.prepare('SELECT v4_bytes FROM cl_jsonl_original_sizes WHERE record_id=?').get(row.id);
+  const initial = size(); assert(initial?.v4_bytes > 0);
+  assert(f.store.processPending(row.id)); assert.deepEqual(size(),initial);
+  assert(f.store.ingest(row).duplicate);
+  const job = f.enqueue(row);
+  const base = f.push.indexedOriginalPlan.bind(f.push);
+  f.push.indexedOriginalPlan = (...args) => {
+    const plan = base(...args); assert(plan);
+    f.push.db.prepare("UPDATE cl_records SET encoding='identity' WHERE id=?").run(row.id);
+    return plan;
+  };
+  assert(f.jsonl.assignOne()); assert.equal(size(),undefined);
+  assert.equal(f.jsonl.list().files.length,0);
+  assert.equal(f.push.db.prepare('SELECT status FROM cl_push_jobs WHERE id=?').get(job.id).status,'pending');
+  f.push.indexedOriginalPlan = base;
+  assert(f.jsonl.assignOne()); assert.equal(f.jsonl.list().files[0].bytes,initial.v4_bytes);
+  const fresh = event('indexed-original-cleanup'); f.enqueue(fresh);
+  assert(f.push.db.prepare('SELECT 1 FROM cl_jsonl_original_sizes WHERE record_id=?').get(fresh.id));
+  f.push.db.prepare('DELETE FROM cl_records WHERE id=?').run(fresh.id);
+  assert.equal(f.push.db.prepare('SELECT 1 FROM cl_jsonl_original_sizes WHERE record_id=?').get(fresh.id),undefined);
+});
+
+test('a length for the original v4 copy only applies to its own version, fingerprint and unfrozen job', t => {
+  const f = setup(t), job = f.enqueue(event('size-version')), { row } = f.push.validJob(job);
+  const plan = (changes={}, fingerprint=row.fingerprint) => f.push.indexedOriginalPlan({...job,...changes},fingerprint,()=>Infinity);
+  const bytes = jsonlBytes(deliveryBody(f.push.delivery(job)));
+  assert.equal(plan().bytes,bytes);
+  for (const envelope_version of [1,2,3]) assert.equal(plan({envelope_version}),null);
+  for (const changes of [{source:'masked'}, {delivery_source:'original'}, {delivery_metadata:Buffer.from('old')}]) assert.equal(plan(changes),null);
+  assert.equal(plan({},'stale'),null);
+  f.jsonl.maxFileBytes = bytes;
+  f.push.db.prepare('UPDATE cl_jsonl_original_sizes SET v4_bytes=v4_bytes+1 WHERE record_id=?').run(job.record_id);
+  assert(f.jsonl.assignOne()); assert.equal(f.jsonl.list().files[0].bytes,bytes);
 });
 
 test('compact preparation falls back safely when a legacy metadata row is not prepared and still enforces memory and exclusions', t => {

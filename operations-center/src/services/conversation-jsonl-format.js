@@ -1,6 +1,7 @@
 'use strict';
 
 const crypto = require('node:crypto');
+const { isUtf8 } = require('node:buffer');
 
 function dayAt(at, timezone) {
   const parts = new Intl.DateTimeFormat('en-US', { timeZone: timezone, year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(at);
@@ -51,4 +52,22 @@ function jsonlBytes(envelope) {
   return bytes;
 }
 
-module.exports = { dayAt, objectKey, jsonChunks, jsonlChunks, jsonlBytes };
+const EMPTY_V4_BYTES = jsonlBytes({ request_id: '0'.repeat(32), request: '', response: '' });
+const MAX_SIZE_HINT_INPUT = 16 * 1024 ** 2;
+const escapeExtra = new Uint8Array(256);
+escapeExtra.fill(5, 0, 32); // Six-byte JSON escapes for control characters.
+for (const byte of [8, 9, 10, 12, 13, 34, 92]) escapeExtra[byte] = 1;
+
+function originalV4JsonlBytes(event, raw) {
+  const length = raw.request.length + raw.response.length;
+  if (length > MAX_SIZE_HINT_INPUT || raw.frames.length || !['JSON', 'SSE'].includes(event.protocol) ||
+    (event.encoding && event.encoding !== 'identity') || !/^[a-f0-9]{32}$/.test(event.request_id) ||
+    !isUtf8(raw.request) || !isUtf8(raw.response)) return 0;
+  let bytes = EMPTY_V4_BYTES + length;
+  for (const body of [raw.request, raw.response]) {
+    for (let index = 0; index < body.length; index++) bytes += escapeExtra[body[index]];
+  }
+  return bytes;
+}
+
+module.exports = { dayAt, objectKey, jsonChunks, jsonlChunks, jsonlBytes, originalV4JsonlBytes };

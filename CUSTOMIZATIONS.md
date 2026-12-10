@@ -1,5 +1,15 @@
 # 个性化功能维护台账
 
+## 2026-12-10 对话日志按新归档原文的精确行长汇总 JSONL
+
+- `operations-center/src/services/conversation-jsonl-format.js`、`src/conversation-log-store.js` 在归档接收进程的写事务前，按实际 UTF-8 字节、JSON 转义和换行计算 v4 原文行长。覆盖请求和响应合计 16 MiB 以内、未压缩且无帧的 JSON / SSE。小型辅助表与归档记录在同一事务写入，按记录 ID、指纹和输出版本匹配。重处理保留原文时沿用该行长，更新原文或相关格式字段时自动失效，删除正文时同步移除。
+- `src/conversation-push-store.js`、`src/conversation-jsonl-store.js` 在入卷阶段复用精确行长和原有元数据快照，继续执行内存准入、读盘许可与写事务内复核。没有匹配行长、已有冻结副本、其他输出版本等情况走原有读正文路径。辅助表按需创建，历史队列及已入卷成员由原游标和分片断点继续处理。
+- `tests/conversation-jsonl-planning.test.js`、`conversation-jsonl-resume.test.js`、`conversation-jsonl-throughput.test.js` 覆盖转义与 UTF-8 分块、行长有效期、旧数据回退、新旧任务混合入卷，以及旧库带活动租约和已确认分片的升级、完整送达计费和清理。`scripts/conversation-jsonl-plan-perf.cjs` 增加缺少行长的旧数据对照。`docs/conversation-jsonl-push.md` 更新适用条件和升级说明。
+
+本地临时归档的三轮交替对照中，每组 6 条、共 47.61 MiB，旧路径入卷中位数为 203.15 ms，命中行长时为 23.95 ms，入卷期间完整正文读取次数由 6 次降至 0 次。该计时覆盖本地入卷阶段。
+
+验证通过对话日志全套 628 项测试、运营中心 `npm run check` 及 `git diff --check`。本机 S3 接收器确认已上传部分分片的开放卷可追加新日志，恢复时沿用原 UploadId，已确认的首片只发送一次。混合新旧记录的整卷逐字节匹配，完整送达后仅计费一次并清理正文。
+
 ## 2026-12-09 运营中心后台磁盘 I/O 保护支持在线调整
 
 - `operations-center/src/services/conversation-push-policy.js`、`src/conversation-push-store.js`、`src/services/conversation-push-service.js`、`src/app.js` 新增独立的 I/O 配置。归档 SQLite 保存一行规则和版本号。管理员使用会话和 CSRF 令牌保存，写锁竞争时异步退避，并发旧版本返回 409。升级时自动建立默认配置。

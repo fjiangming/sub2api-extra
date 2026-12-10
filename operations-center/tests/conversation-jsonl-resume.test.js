@@ -43,6 +43,72 @@ const puts = receiver => receiver.requests.filter(row => row.method === 'PUT');
 const creates = receiver => receiver.requests.filter(row => row.query.has('uploads'));
 function reject(res, status = 503) { res.writeHead(status, { 'content-type': 'application/xml' }); res.end('<Error><Code>FixtureFailure</Code></Error>'); return false; }
 
+test('upgrade keeps the old cursor, open members and acknowledged parts while mixing pending and newly indexed records', async t => {
+  let hold = true;
+  const receiver = await s3Receiver({beforeRequest:(entry,res) => {
+    if (hold && entry.query.get('partNumber') === '2') return reject(res);
+  }}); t.after(() => receiver.close());
+  const f = setup(t,receiver);
+  f.push.configure({...f.push.policy(),deleteAfterPush:true});
+  const big = large(f,'upgrade-part');
+  f.push.db.exec('DELETE FROM cl_jsonl_original_sizes');
+  await f.service.jsonl.tick();
+  const prefix = f.jsonl.get(f.jsonl.list().files[0].id), parts = f.jsonl.parts(prefix);
+  assert.equal(prefix.status,'pending'); assert.equal(prefix.uploaded_parts,1);
+  f.advance();
+  assert.equal(f.jsonl.claim().id,prefix.id);
+  const make = seed => event(seed,{at:big.at,model:'upgrade-tail'});
+  const open = make('upgrade-open'), pending = make('upgrade-pending'), fresh = make('upgrade-new');
+  f.store.ingest(open); f.enqueue();
+  f.push.db.prepare('DELETE FROM cl_jsonl_original_sizes WHERE record_id=?').run(open.id);
+  assert(f.jsonl.assignOne());
+  const tail = f.jsonl.list().files.find(file => file.model === open.model);
+  const oldMember = f.push.db.prepare('SELECT * FROM cl_push_jsonl_members WHERE file_id=?').get(tail.id);
+  f.store.ingest(pending); f.enqueue();
+  const cursor = f.push.db.prepare('SELECT * FROM cl_push_cursor').get();
+  // This is the pre-upgrade schema. All queue, manifest and multipart tables stay populated.
+  f.push.db.exec('DROP TRIGGER cl_jsonl_size_invalidate; DROP TRIGGER cl_jsonl_size_delete; DROP TABLE cl_jsonl_original_sizes');
+  await f.restart();
+  assert.equal(f.push.db.prepare('SELECT count(*) n FROM cl_jsonl_original_sizes').get().n,0);
+  assert.deepEqual(f.push.db.prepare('SELECT * FROM cl_push_cursor').get(),cursor);
+  assert.deepEqual(f.push.db.prepare('SELECT * FROM cl_push_jsonl_members WHERE file_id=?').get(tail.id),oldMember);
+  const restored = f.jsonl.get(prefix.id);
+  assert.equal(restored.object_key,prefix.object_key); assert.equal(restored.upload_id,prefix.upload_id);
+  assert.deepEqual(f.jsonl.parts(restored),parts);
+  assert.equal(f.push.billing.report().summary.files,0);
+  assert(f.jsonl.assignOne()); // The old pending row has no size hint.
+  f.store.ingest(fresh); f.enqueue(); assert(f.jsonl.assignOne());
+  assert.equal(f.jsonl.get(tail.id).records,3);
+  assert.equal(f.push.db.prepare('SELECT record_id FROM cl_jsonl_original_sizes').get().record_id,fresh.id);
+  hold = false; f.advance();
+  for (let i=0; i<4 && receiver.completed.length<2; i++) await f.service.jsonl.tick();
+  assert.equal(receiver.completed.length,2); assert.equal(f.push.billing.report().summary.files,2);
+  assert.equal(puts(receiver).filter(req => req.query.get('uploadId')===prefix.upload_id && req.query.get('partNumber')==='1').length,1);
+  for (const [file,records] of [[prefix,[big]],[tail,[open,pending,fresh]]]) {
+    const bytes=Buffer.from(records.map(row=>JSON.stringify({request_id:row.request_id,
+      request:Buffer.from(row.request,'base64').toString(), response:Buffer.from(row.response,'base64').toString()})+'\n').join(''));
+    const done=f.jsonl.get(file.id);
+    assert.equal(done.status,'sent'); assert.equal(done.bytes,bytes.length);
+    assert.equal(done.sha256,crypto.createHash('sha256').update(bytes).digest('hex'));
+    assert(receiver.completed.some(object=>object.body.equals(bytes)));
+  }
+  for (let i=0;i<4;i++) assert(f.push.cleanup.step().deleted);
+  assert.equal(f.push.db.prepare('SELECT count(*) n FROM cl_push_receipts').get().n,4);
+  assert.equal(f.push.db.prepare('SELECT count(*) n FROM cl_jsonl_original_sizes').get().n,0);
+});
+
+test('an incorrect indexed size cannot complete multipart delivery, bill or clear the original', async t => {
+  const receiver=await s3Receiver(); t.after(()=>receiver.close());
+  const f=setup(t,receiver), row=event('corrupt-size');
+  f.push.configure({...f.push.policy(),deleteAfterPush:true}); f.store.ingest(row); f.enqueue();
+  f.push.db.prepare('UPDATE cl_jsonl_original_sizes SET v4_bytes=v4_bytes+1 WHERE record_id=?').run(row.id);
+  await f.service.jsonl.tick();
+  assert.equal(f.jsonl.list().files[0].error_code,'JSONL_CONTENT_CHANGED');
+  assert.equal(receiver.completed.length,0); assert.equal(f.push.billing.report().summary.files,0);
+  assert.equal(f.push.cleanup.step().deleted,false);
+  assert(f.store.payload(row.id,'original','request').body.equals(Buffer.from(row.request,'base64')));
+});
+
 test('concurrent archive writes cannot discard an acknowledged multipart receipt or its capacity ledger',async t=>{
   const receiver=await s3Receiver();t.after(()=>receiver.close());
   const f=setup(t,receiver),other=new ConversationLogStore(f.directory).openReader();
@@ -286,7 +352,7 @@ test('a busy local part checkpoint retries in place without rereading or retrans
   finally { f.jsonl.savePart = save; f.jsonl.db.pragma(`busy_timeout = ${busyTimeout}`); other.close(); }
   const done = f.jsonl.get(f.jsonl.list().files[0].id), body = receiver.completed[0].body;
   assert.equal(done.status, 'sent'); assert.equal(creates(receiver).length, 1);
-  assert.equal(compete, false); assert.equal(done.attempts, 1); assert.equal(reads, 2);
+  assert.equal(compete, false); assert.equal(done.attempts, 1); assert.equal(reads, 1);
   assert.equal(f.push.billing.report().summary.files, 1);
   assert.deepEqual(puts(receiver).map(entry => entry.query.get('partNumber')), ['1','2']);
   assert.equal(done.sha256, crypto.createHash('sha256').update(body).digest('hex'));
@@ -463,10 +529,10 @@ test('frequent upload guards check current policy versions without decrypting po
 test('a busy planning read leaves the job pending without consuming attempts or misclassifying the copy', async t => {
   const receiver = await s3Receiver(); t.after(() => receiver.close()); const f = setup(t, receiver);
   const row = event('busy-planning-read'); f.store.ingest(row); f.enqueue();
-  const delivery = f.push.delivery;
-  f.push.delivery = () => { throw Object.assign(new Error('busy'), { code: 'SQLITE_BUSY' }); };
+  const admit = f.push.admit;
+  f.push.admit = () => { throw Object.assign(new Error('busy'), { code: 'SQLITE_BUSY' }); };
   try { assert.throws(() => f.jsonl.assignOne(), { code: 'SQLITE_BUSY' }); }
-  finally { f.push.delivery = delivery; }
+  finally { f.push.admit = admit; }
   const job = f.push.db.prepare('SELECT * FROM cl_push_jobs WHERE record_id=?').get(row.id);
   assert.equal(job.status, 'pending'); assert.equal(job.attempts, 0); assert.equal(job.error_code, '');
   assert(f.jsonl.assignOne()); assert.equal(f.push.list().items[0].status, 'buffered');
@@ -517,7 +583,7 @@ test('temporary memory pressure waits at the current record without rereading or
     const file = f.jsonl.list().files[0]; assert(pressure); assert.equal(file.status,'running');
     assert.equal(file.uploaded_parts,1); assert.equal(file.error_code,''); assert.equal(receiver.completed.length,0);
     f.jsonl.memoryBudget = () => Infinity; await sending;
-    assert.equal(firstReads,2); // Planning and the first send; the memory wait never restarts the file.
+    assert.equal(firstReads,1); // The first send reads the payload. The memory wait resumes on the next record.
     assert.equal(f.jsonl.get(file.id).status,'sent'); assert.equal(f.jsonl.get(file.id).pause_reason,'');
     assert.equal(creates(receiver).length,1); assert.equal(puts(receiver).filter(entry => entry.query.get('partNumber') === '1').length,1);
     const rows = receiver.completed[0].body.toString().trimEnd().split('\n').map(line => JSON.parse(line));

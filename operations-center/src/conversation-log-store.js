@@ -11,6 +11,7 @@ const { decodeBody, maskPayload } = require('./services/conversation-redaction')
 const { REDACTION_VERSION, redactionPolicyHash } = require('./services/conversation-sensitive');
 const { recommendedModels, normalizeModel, modelAllowed } = require('./services/conversation-models');
 const { inspectCompletion } = require('./services/conversation-completion');
+const { originalV4JsonlBytes } = require('./services/conversation-jsonl-format');
 const { projection, initializeMetadata, metadataStatus, backfillMetadata } = require('./services/conversation-metadata');
 const { initializeLocalRetention } = require('./services/conversation-local-retention');
 
@@ -125,6 +126,13 @@ class ConversationLogStore {
     this.db.exec("CREATE INDEX IF NOT EXISTS cl_disabled_records ON cl_records(at,id) WHERE processing_pending=0 AND processing_error='PROCESSING_DISABLED' AND original IS NOT NULL");
     initializeMetadata(this.db);
     initializeLocalRetention(this.db);
+    this.db.exec(`CREATE TABLE IF NOT EXISTS cl_jsonl_original_sizes(
+        record_id TEXT PRIMARY KEY REFERENCES cl_records(id) ON DELETE CASCADE, fingerprint TEXT NOT NULL, v4_bytes INTEGER NOT NULL
+      ) WITHOUT ROWID;
+      CREATE TRIGGER IF NOT EXISTS cl_jsonl_size_invalidate AFTER UPDATE OF original,request_id,encoding,protocol,fingerprint ON cl_records
+        BEGIN DELETE FROM cl_jsonl_original_sizes WHERE record_id=OLD.id; END;
+      CREATE TRIGGER IF NOT EXISTS cl_jsonl_size_delete AFTER DELETE ON cl_records
+        BEGIN DELETE FROM cl_jsonl_original_sizes WHERE record_id=OLD.id; END;`);
     this.db.exec(`CREATE TABLE IF NOT EXISTS cl_processing(record_id TEXT PRIMARY KEY,next_at INTEGER NOT NULL,attempts INTEGER NOT NULL DEFAULT 0,token TEXT NOT NULL DEFAULT '');
       CREATE INDEX IF NOT EXISTS cl_processing_due ON cl_processing(next_at,record_id);
       CREATE TRIGGER IF NOT EXISTS cl_processing_delete AFTER DELETE ON cl_records BEGIN DELETE FROM cl_processing WHERE record_id=OLD.id; END;`);
@@ -253,6 +261,8 @@ class ConversationLogStore {
       }
     }
     const storedBytes = (original?.length || 0) + (masked?.length || 0) + 2048;
+    // Count bytes already in the receiver's memory, before taking the archive write lock.
+    const jsonlBytes = original ? originalV4JsonlBytes(event, raw) : 0;
     const { schema, request, response, frames, ...metadata } = event;
     try { return this.db.transaction(() => {
       // Processing runs outside the write lock; a policy saved by the API process wins here.
@@ -276,6 +286,7 @@ class ConversationLogStore {
         body_sha256: digest, redaction_version: masked ? REDACTION_VERSION : 0, redaction_policy_hash: masked ? redactionPolicyHash(policy) : '',
         transport_diagnostics: event.transport_diagnostics ? JSON.stringify(event.transport_diagnostics) : '',
         inspection_warnings: JSON.stringify(warnings), processing_pending: Number(queueProcessing), processing_error: queueProcessing ? '' : (processingDisabled ? 'PROCESSING_DISABLED' : processing_error), processing_policy_version: queueProcessing || policy.mode === 'original' || processingDisabled ? 0 : policy.version, processed_at: queueProcessing || processingDisabled ? 0 : this.now() });
+      if (jsonlBytes) this.db.prepare('INSERT INTO cl_jsonl_original_sizes(record_id,fingerprint,v4_bytes) VALUES(?,?,?)').run(event.id, fingerprint, jsonlBytes);
       if (queueProcessing) this.db.prepare('INSERT INTO cl_processing(record_id,next_at,token) VALUES(?,?,?)').run(event.id, this.now(), crypto.randomUUID());
       this.lastError = null; return ack;
     }).immediate();
@@ -346,9 +357,10 @@ class ConversationLogStore {
         errorCode = 'REDACTION_CAPACITY'; result = undefined; masked = null;
       }
       const original = result && row.mode === 'masked' && !result.warnings.length ? null : row.original;
+      // Leaving the original column untouched also preserves its measured JSONL size.
       this.db.prepare(`UPDATE cl_records SET processing_pending=0,processing_error=?,processing_policy_version=?,processed_at=?,
-        original=?,masked=?,hits=?,inspection_warnings=?,bytes=?,redaction_version=?,redaction_policy_hash=? WHERE id=?`)
-        .run(errorCode, row.mode === 'original' ? 0 : policy.version, this.now(), original, masked, JSON.stringify(result?.hits || []), JSON.stringify(result?.warnings || []),
+        ${original ? '' : 'original=NULL,'}masked=?,hits=?,inspection_warnings=?,bytes=?,redaction_version=?,redaction_policy_hash=? WHERE id=?`)
+        .run(errorCode, row.mode === 'original' ? 0 : policy.version, this.now(), masked, JSON.stringify(result?.hits || []), JSON.stringify(result?.warnings || []),
           (original?.length || 0) + (masked?.length || 0) + 2048, masked ? REDACTION_VERSION : 0, masked ? redactionPolicyHash(policy) : '', id);
       if (completion) this.db.prepare("UPDATE cl_records SET upstream_status=@upstream_status,upstream_evidence=@upstream_evidence,completion_version=@completion_version,completion_source='original' WHERE id=@id").run({ id, ...completion });
       this.db.prepare('DELETE FROM cl_processing WHERE record_id=?').run(id);
@@ -395,8 +407,8 @@ class ConversationLogStore {
       if (masked && (this.usedBytes() + masked.length + 2048 >= policy.capacity * 1024 ** 3 || this.freeBytes() - masked.length - 2048 < policy.reserve * 1024 ** 3)) {
         throw new AppError('CONVERSATION_RETRY_CAPACITY', '空间不足，已保留原文，请释放空间后重试', { status: 409 });
       }
-      this.db.prepare(`UPDATE cl_records SET original=?,masked=?,hits=?,bytes=?,processing_error='',processing_policy_version=?,processed_at=?,redaction_version=?,redaction_policy_hash=?,inspection_warnings=? WHERE id=?`)
-        .run(original, masked, JSON.stringify(resultHits), (original?.length || 0) + (masked?.length || 0) + 2048,
+      this.db.prepare(`UPDATE cl_records SET ${original ? '' : 'original=NULL,'}masked=?,hits=?,bytes=?,processing_error='',processing_policy_version=?,processed_at=?,redaction_version=?,redaction_policy_hash=?,inspection_warnings=? WHERE id=?`)
+        .run(masked, JSON.stringify(resultHits), (original?.length || 0) + (masked?.length || 0) + 2048,
           row.mode === 'original' ? 0 : policy.version, processedAt, masked ? REDACTION_VERSION : 0, masked ? redactionPolicyHash(policy) : '', JSON.stringify(resultWarnings), id);
       afterCommit({ processing_error: '', inspection_warnings: resultWarnings });
     }).immediate();

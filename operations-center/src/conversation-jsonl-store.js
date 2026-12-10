@@ -99,14 +99,24 @@ class ConversationJsonlStore {
       return true;
     }
     if (!canRead()) return false;
-    let envelope, bytes;
-    try { envelope = this.push.delivery(job,undefined,this.memoryBudget,{compactMetadata:true}); bytes = jsonlBytes(deliveryBody(envelope)); }
+    const limit = this.maxFileBytes ?? policy.s3.jsonl.maxFileBytes;
+    let envelope, bytes, indexed;
+    try {
+      indexed = this.push.indexedOriginalPlan(job, valid.row.fingerprint, this.memoryBudget);
+      if (indexed && indexed.bytes <= limit) {
+        envelope = indexed.envelope;
+        bytes = indexed.bytes;
+      } else {
+        indexed = null;
+        envelope = this.push.delivery(job,undefined,this.memoryBudget,{compactMetadata:true});
+        bytes = jsonlBytes(deliveryBody(envelope));
+      }
+    }
     catch (error) {
       if (/^SQLITE_(?:BUSY|LOCKED)/.test(error.code || '')) throw error;
       const code = ['EXPORT_MEMORY','EXPORT_REQUEST_ID'].includes(error.code) ? error.code : 'COPY_UNAVAILABLE';
       this.defer(job, code, code !== 'EXPORT_REQUEST_ID'); return true;
     }
-    const limit = this.maxFileBytes ?? policy.s3.jsonl.maxFileBytes;
     if (bytes > limit) { this.defer(job, 'JSONL_RECORD_TOO_LARGE', false); return true; }
     const day = dayAt(envelope.metadata.at, policy.s3.jsonl.timezone);
     const metadata = this.archive.seal(envelope.metadata, 'jsonl-metadata:' + job.id);
@@ -115,8 +125,13 @@ class ConversationJsonlStore {
       return true;
     }
     return this.db.transaction(() => {
-      const current = this.db.prepare('SELECT status FROM cl_push_jobs WHERE id=?').get(job.id);
-      if (current?.status !== 'pending' || this.push.policy().version !== policy.version || this.push.validJob(job).cancel) return true;
+      const current = this.db.prepare('SELECT status,delivery_source,delivery_metadata IS NOT NULL AS frozen FROM cl_push_jobs WHERE id=?').get(job.id);
+      if (current?.status !== 'pending' || this.push.policy().version !== policy.version) return true;
+      const latest = this.push.validJob(job);
+      if (latest.paused || latest.cancel) return true;
+      if (indexed && (current.delivery_source || current.frozen || !this.db.prepare(
+        'SELECT 1 FROM cl_jsonl_original_sizes WHERE record_id=? AND fingerprint=? AND v4_bytes=?'
+      ).get(job.record_id, latest.row.fingerprint, bytes))) return true;
       let file = this.db.prepare("SELECT * FROM cl_push_jsonl_files WHERE destination=? AND target_hash=? AND source=? AND model=? AND day=? AND status IN ('open','streaming') AND sealed_at=0 AND (upload_id='' OR upload_version=1) ORDER BY CASE status WHEN 'streaming' THEN 0 ELSE 1 END,created_at,id LIMIT 1")
         .get(job.destination,job.target_hash, job.source, envelope.metadata.model, day);
       if (file && (file.envelope_version !== job.envelope_version ||

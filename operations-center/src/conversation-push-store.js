@@ -24,8 +24,26 @@ const filterSchema = z.object({search:z.string().max(200).optional(),start:z.str
 const previewSchema = z.object({filter:filterSchema,destinations}).strict();
 const enqueueSchema = previewSchema.extend({batchId:z.string().uuid(),previewToken:z.string().regex(/^[a-f0-9]{64}$/)}).strict();
 const columns = 'id,user_id,model,at,fingerprint,processed_at,processing_pending,processing_policy_version,processing_error,complete,reason,redaction_version,redaction_policy_hash,inspection_warnings,original,masked';
+const compactEnvelopeFields = 'id,request_id,user_id,key_id,account_id,session_id,at,duration_ms,host,path,method,protocol,model,status,complete,reason,policy_version,mode,encoding,processing_error,processing_policy_version,processed_at,capture_version,body_sha256,redaction_version,inspection_warnings,upstream_status,upstream_evidence,completion_source';
+const envelopeFields = compactEnvelopeFields + ',transport_diagnostics';
 const hash = value => crypto.createHash('sha256').update(JSON.stringify(value)).digest('hex');
 function parse(schema,value) { const result=schema.safeParse(value);if(!result.success)throw invalid();return result.data; }
+
+function envelopeMetadata(row, source) {
+  const {processing_pending,redaction_policy_hash,original,masked,...metadata}=row;
+  return {...metadata,transport_diagnostics:metadata.transport_diagnostics?JSON.parse(metadata.transport_diagnostics):null,
+    inspection_warnings:JSON.parse(metadata.inspection_warnings),complete:Boolean(metadata.complete),encoding:source==='original'?metadata.encoding:''};
+}
+
+function prepareWithMemoryRetry(prepare) {
+  try { return prepare(); }
+  catch (error) {
+    if (error.code !== 'EXPORT_MEMORY' || typeof global.gc !== 'function') throw error;
+  }
+  // Only isolated push workers expose GC. Release the first preparation before retrying.
+  global.gc();
+  return prepare();
+}
 
 class ConversationPushStore {
   constructor(archive,{now=Date.now}={}) { this.archive=archive;this.db=archive.db;this.now=now; }
@@ -427,27 +445,30 @@ class ConversationPushStore {
     }
   }
   delivery(job, pinnedCopy, memoryBudget = processingBudgets, { compactMetadata = false } = {}) {
-    const prepare=()=>{
+    return prepareWithMemoryRetry(()=>{
       const budget=memoryBudget();this.admit(job,pinnedCopy,budget);
       const limit=Math.floor((typeof budget==='number'?budget:Math.min(budget.memory,budget.heap))/4);
       return this.envelope(job,pinnedCopy,{compactMetadata,format:(raw,options)=>formatDeliveryBodies(raw,{...options,maxOutputBytes:Number.isFinite(limit)?limit:undefined})});
-    };
-    try { return prepare(); }
-    catch (error) {
-      if (error.code!=='EXPORT_MEMORY' || typeof global.gc!=='function') throw error;
-    }
-    // Only isolated push workers expose GC; release the failed preparation before one recovery attempt.
-    global.gc();return prepare();
+    });
+  }
+  indexedOriginalPlan(job, fingerprint, memoryBudget) {
+    if (job.envelope_version !== 4 || job.source !== 'original' || job.delivery_source || job.delivery_metadata) return null;
+    this.originalPlanStatement ||= this.db.prepare(`SELECT ${compactEnvelopeFields},s.v4_bytes FROM cl_jsonl_original_sizes s
+      JOIN cl_record_metadata m ON m.id=s.record_id AND m.fingerprint=s.fingerprint
+      WHERE s.record_id=? AND s.fingerprint=? AND m.original=1`);
+    const row = this.originalPlanStatement.get(job.record_id, fingerprint);
+    if (!row || !Number.isSafeInteger(row.v4_bytes) || row.v4_bytes <= 0 || !/^[a-f0-9]{32}$/.test(row.request_id)) return null;
+    prepareWithMemoryRetry(() => this.admit(job, undefined, memoryBudget()));
+    const {v4_bytes, ...metadata} = row;
+    return {bytes:v4_bytes, envelope:{source:'original', metadata:envelopeMetadata(metadata, 'original')}};
   }
   envelope(job, pinnedCopy, { format = formatBodies, compactMetadata = false } = {}) {
-    const fields='id,request_id,user_id,key_id,account_id,session_id,at,duration_ms,host,path,method,protocol,model,status,complete,reason,policy_version,mode,encoding,processing_error,processing_policy_version,processed_at,capture_version,body_sha256,redaction_version,inspection_warnings,upstream_status,upstream_evidence,completion_source,transport_diagnostics';
     const version=job.envelope_version ?? ENVELOPE_VERSION;
     let row;
     if (compactMetadata && [3,4].includes(version)) {
-      const compactFields=fields.split(',').filter(field=>field!=='transport_diagnostics').join(',');
-      row=this.db.prepare(`SELECT ${compactFields},processing_pending,redaction_policy_hash,original,masked FROM cl_record_metadata WHERE id=?`).get(job.record_id);
+      row=this.db.prepare(`SELECT ${compactEnvelopeFields},processing_pending,redaction_policy_hash,original,masked FROM cl_record_metadata WHERE id=?`).get(job.record_id);
     }
-    row ||= this.db.prepare(`SELECT ${fields},processing_pending,redaction_policy_hash,original IS NOT NULL AS original,masked IS NOT NULL AS masked FROM cl_records WHERE id=?`).get(job.record_id);
+    row ||= this.db.prepare(`SELECT ${envelopeFields},processing_pending,redaction_policy_hash,original IS NOT NULL AS original,masked IS NOT NULL AS masked FROM cl_records WHERE id=?`).get(job.record_id);
     const unavailable=()=>invalid('日志副本不可用','CONVERSATION_PUSH_COPY_UNAVAILABLE',409);
     if(!row || !this.allowed(row,this.archive.policy()))throw unavailable();
     const fixed=pinnedCopy || (job.delivery_source?{source:job.delivery_source,fallbackReason:job.delivery_fallback_reason}:null);
@@ -467,10 +488,7 @@ class ConversationPushStore {
       if(fixed || copy.source!=='masked' || !row.original)throw error;
       copy={source:'original',fallbackReason:'MASKED_READ_FAILED'};raw=open('original');
     }
-    const {processing_pending,redaction_policy_hash,original,masked,...metadata}=row;
-    const outputMetadata=!pinnedCopy && job.delivery_metadata?this.archive.open(job.delivery_metadata,'push-metadata:'+job.id):
-      {...metadata,transport_diagnostics:metadata.transport_diagnostics?JSON.parse(metadata.transport_diagnostics):null,
-      inspection_warnings:JSON.parse(metadata.inspection_warnings),complete:Boolean(metadata.complete),encoding:copy.source==='original'?metadata.encoding:''};
+    const outputMetadata=!pinnedCopy && job.delivery_metadata?this.archive.open(job.delivery_metadata,'push-metadata:'+job.id):envelopeMetadata(row,copy.source);
     return {schema:'sub2api.conversation.v'+version,delivery_id:job.id,source:copy.source,
       ...(copy.fallbackReason?{requested_source:job.source,fallback_reason:copy.fallbackReason}:{}),
       metadata:outputMetadata,...format(raw,{version,encoding:outputMetadata.encoding,requestId:outputMetadata.request_id})};

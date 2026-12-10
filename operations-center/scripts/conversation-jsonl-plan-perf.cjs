@@ -8,7 +8,7 @@ const { fixture, event } = require('../tests/conversation-logs-fixture');
 const { ConversationPushStore } = require('../src/conversation-push-store');
 const { ConversationJsonlStore } = require('../src/conversation-jsonl-store');
 
-function measure() {
+function measure(legacy) {
   const f = fixture();
   try {
     f.store.configure({ ...f.store.policy(), mode: 'original', retention: 0 });
@@ -20,6 +20,7 @@ function measure() {
     const response = Buffer.from(JSON.stringify({ output: [{ text: 'safe example response; '.repeat(180000) }] })).toString('base64');
     for (let index = 0; index < 6; index++) assert(f.store.ingest(event('jsonl-perf-' + index,
       { policy_version: f.store.policy().version, model: 'Opus5', request, response })).accepted);
+    if (legacy) f.store.db.exec('DELETE FROM cl_jsonl_original_sizes');
     const input = { filter: {}, destinations: ['s3'] }, preview = push.preview(input);
     push.enqueue({ ...input, previewToken: preview.previewToken, batchId: crypto.randomUUID() });
     const prepare = push.db.prepare.bind(push.db), delivery = push.delivery.bind(push), timings = {};
@@ -38,8 +39,9 @@ function measure() {
     while (jsonl.assignOne()) records++;
     const ms = performance.now() - start, bytes = jsonl.list().files.reduce((sum, file) => sum + file.bytes, 0);
     assert.equal(records, 6); assert(bytes > 40000000);
-    console.log(JSON.stringify({ records, jsonlMiB: bytes / 1024 ** 2, ms, MiBPerSecond: bytes / 1024 ** 2 / (ms / 1000), timings }));
+    assert.equal(timings.payloadRead?.calls || 0, legacy ? records : 0);
+    console.log(JSON.stringify({ legacy, records, jsonlMiB: bytes / 1024 ** 2, ms, MiBPerSecond: bytes / 1024 ** 2 / (ms / 1000), timings }));
   } finally { f.close(); }
 }
 
-measure();
+measure(process.argv.includes('--legacy'));
