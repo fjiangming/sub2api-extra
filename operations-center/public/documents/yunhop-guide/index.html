@@ -641,7 +641,7 @@
       </section>
 
       <!-- 8. Multimodal Capabilities -->
-      <section id="media" class="block-section" data-nav data-entry="图片与视频" data-keywords="视觉 看图 识图 绘画 生图 改图 编辑 上传 视频 任务">
+      <section id="media" class="block-section" data-nav data-entry="图片与视频" data-keywords="视觉 看图 识图 绘画 生图 改图 编辑 上传 视频 任务 无限画布 canvas">
         <div class="block-head">
           <div>
             <span class="block-eyebrow">MULTIMODAL · 进阶与帮助</span>
@@ -667,6 +667,70 @@
             <p>选支持视频的模型，核对时长、尺寸和预计费用，只提交一次。记下任务编号或保留任务记录，然后查看进度并下载结果。页面超时先查原任务，不要连续新建。</p>
           </article>
         </div>
+
+        <article class="canvas-spotlight" id="infinite-canvas" data-entry="无限画布：生图与视频节点工作台" data-keywords="无限画布 infinite canvas 节点 工作流 生图 改图 视频 渠道 base url webdav 同步 canvas agent mcp 导出">
+          <div class="canvas-spot-head">
+            <div class="canvas-spot-title">
+              <div class="media-icon"><i class="ic i-sparkles" aria-hidden="true"></i></div>
+              <div>
+                <span class="block-eyebrow">INFINITE CANVAS · 节点创作工作台</span>
+                <h3>无限画布（Infinite Canvas）</h3>
+              </div>
+            </div>
+            <a class="btn-secondary canvas-entry-btn" href="https://canvas.yunhop.cc" target="_blank" rel="noopener noreferrer">打开 canvas.yunhop.cc<i class="ic i-arrow-up-right" aria-hidden="true"></i></a>
+          </div>
+          <p class="canvas-spot-lead">基于开源项目 <a href="https://github.com/basketikun/infinite-canvas" target="_blank" rel="noopener noreferrer">Infinite Canvas</a> 部署，把提示词、参考图、文生图、局部改图和视频生成串在同一张二维画布上，适合多版本对比与连续创作。</p>
+
+          <div class="canvas-spot-grid">
+            <div class="canvas-spot-main">
+              <ol class="step-list">
+                <li><strong>打开画布工作台。</strong>在电脑桌面浏览器中访问 <a href="https://canvas.yunhop.cc" target="_blank" rel="noopener noreferrer">https://canvas.yunhop.cc</a>（也可从控制台菜单进入）；手机端编辑侧栏和工具栏较紧凑，建议电脑操作。</li>
+                <li><strong>配置 YunHop 渠道。</strong>打开画布内的渠道设置，接口地址填写 <code>https://yunhop.cc</code>，API Key 填入你在第一步创建的 <a href="#key">YunHop API 密钥</a>，不要用网页登录密码或登录令牌替代。</li>
+                <li><strong>拉取模型并连线创作。</strong>保存渠道后拉取模型列表，按需要选择当前密钥所属分组已开放的文本、生图或视频模型；先确认分组权限与价格，再拖放节点生成作品。</li>
+              </ol>
+
+              <div class="canvas-addons">
+                <div class="canvas-addon-item">
+                  <strong><i class="ic i-globe" aria-hidden="true"></i>WebDAV 同步与导出</strong>
+                  <p>工程与素材默认保存在当前浏览器本地，不随主站账号同步。可在画布设置中接入自己的 <b>WebDAV</b> 服务跨设备同步，或在清理浏览器缓存前手动导出工程备份。</p>
+                </div>
+                <div class="canvas-addon-item">
+                  <strong><i class="ic i-terminal" aria-hidden="true"></i>Canvas Agent / MCP</strong>
+                  <p>进阶用户可按<a href="https://github.com/basketikun/infinite-canvas" target="_blank" rel="noopener noreferrer">官方说明</a>在本机启动 <b>Canvas Agent / MCP</b> 桥接，让 <a href="#app-codex">Codex CLI</a>、<a href="#app-claude-code">Claude Code</a> 等本地助手读取画布节点并协助编排工作流。</p>
+                </div>
+              </div>
+            </div>
+
+            <aside class="config-card">
+              <div class="config-card-head">
+                <span>画布渠道参数</span>
+                <small>OpenAI / Gemini 兼容</small>
+              </div>
+              <dl class="kv-list">
+                <div>
+                  <dt>画布入口 <small>桌面浏览器推荐</small></dt>
+                  <dd><a href="https://canvas.yunhop.cc" target="_blank" rel="noopener noreferrer">https://canvas.yunhop.cc</a></dd>
+                </div>
+                <div>
+                  <dt>API Base URL <small>接口地址</small></dt>
+                  <dd class="kv-copy-row">
+                    <code id="canvas-base-address">https://yunhop.cc</code>
+                    <button class="copy-icon-btn js-control" type="button" data-copy="canvas-base-address" aria-label="复制画布接口地址" title="复制接口地址"><i class="ic i-copy" aria-hidden="true"></i></button>
+                  </dd>
+                </div>
+                <div>
+                  <dt>API Key <small>密钥</small></dt>
+                  <dd>你在第一步创建的完整 YunHop API 密钥</dd>
+                </div>
+                <div>
+                  <dt>模型拉取 <small>按分组开放</small></dt>
+                  <dd>OpenAI 格式读取 <code>/v1/models</code>，Gemini 格式读取 <code>/v1beta/models</code>；实际可用能力以密钥所属分组为准。</dd>
+                </div>
+              </dl>
+              <p class="config-footnote"><strong>注意：</strong>浏览器本地存储按域名独立隔离；打开网页或拉出模型列表不产生费用，实际执行生图、视频或助手对话时按所选模型计费。</p>
+            </aside>
+          </div>
+        </article>
       </section>
 
       <!-- 9. Troubleshooting Error Matrix -->

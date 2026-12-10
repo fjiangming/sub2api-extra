@@ -137,10 +137,23 @@ async function main() {
         await checkLayout(page);
         await page.screenshot({ path: path.join(directory, `${name}-software.png`) });
 
-        // API dual-tab terminal & FAQ filter
+        // API dual-tab terminal, Infinite Canvas card & FAQ filter
         await page.locator('#tab-ps').click();
         assert.equal(await page.locator('#panel-ps').isVisible(), true);
         assert.equal(await page.locator('#term-copy').getAttribute('data-copy'), 'ps-sample');
+
+        await page.locator('#open-search').click();
+        await page.locator('#query').fill('无限画布');
+        await page.waitForSelector('#search-results a[href="#infinite-canvas"]');
+        await page.locator('#search-results a[href="#infinite-canvas"]').click();
+        assert.equal(await page.locator('#infinite-canvas').isVisible(), true);
+        const copyCanvasBase = page.locator('[data-copy="canvas-base-address"]');
+        await copyCanvasBase.click();
+        assert.equal(await page.evaluate(() => navigator.clipboard.readText()), 'https://yunhop.cc');
+        assert.equal(await copyCanvasBase.evaluate(node => node.classList.contains('is-copied')), true);
+        await checkLayout(page);
+        await page.screenshot({ path: path.join(directory, `${name}-canvas.png`) });
+
         await page.locator('[data-faq-filter="err-404"]').click();
         assert.equal(await page.locator('#err-404').isVisible(), true);
         assert.equal(await page.locator('#err-401').isVisible(), false);

@@ -1,5 +1,15 @@
 # 个性化功能维护台账
 
+## 2026-12-10 新手手册增加无限画布（Infinite Canvas）说明
+
+在保持新手手册现有全部章节文案与结构不变的前提下，于「图片与视频（`#media`）」章节增补可视化节点画布使用与配置指引：
+
+- `operations-center/public/documents/yunhop-guide/index.html`、`style.css`：在 `#media` 原有三张能力卡片下方新增 `#infinite-canvas` 专题卡（`INFINITE CANVAS · 节点创作工作台`），顶部提供开源项目链接与 `https://canvas.yunhop.cc` 直达按钮；左侧列出三步接入说明（桌面端访问 `https://canvas.yunhop.cc`、渠道接口填 `https://yunhop.cc` 与本人 API 密钥、拉取模型并核对分组权限），下方配两块进阶能力说明（**WebDAV 同步与导出**跨设备同步本地工程、**Canvas Agent / MCP** 本机桥接 Codex CLI 与 Claude Code 等助手协同编排画布节点）；右侧参数速查卡提供入口链接、`#canvas-base-address` 一键复制、OpenAI `/v1/models` 与 Gemini `/v1beta/models` 拉取说明及按域名隔离的本地存储提示。补充明暗双主题与 320px–920px 响应式布局，同步收录搜索关键词。
+- `operations-center/public/documents/yunhop-guide/ai-reference.md`：在 `## 想看图、生图或做视频时` 补充 `https://canvas.yunhop.cc` 入口、`https://yunhop.cc` 接口地址、WebDAV 同步与 Canvas Agent / MCP 协同要点，供 AI 读取对接时参照。
+- `operations-center/scripts/documents-browser-check.cjs`：扩展浏览器回归检查，覆盖搜索“无限画布”跳转定位、复制 `#canvas-base-address` 与即时高亮态及全视口无溢出验证。
+
+验证：`npm run check:documents`、`node --test tests/public-documents.test.js`（5 项全部通过）、`git diff --check` 及 Chromium 桌面 1440px、手机 390px、窄屏 320px、深色 1440px 四套视口全流程回归通过，零页面错误与零外部请求，并逐张核对截图；未部署服务器，其他未提交工作区改动保持原样。
+
 ## 2026-12-10 对话日志按新归档原文的精确行长汇总 JSONL
 
 - `operations-center/src/services/conversation-jsonl-format.js`、`src/conversation-log-store.js` 在归档接收进程的写事务前，按实际 UTF-8 字节、JSON 转义和换行计算 v4 原文行长。覆盖请求和响应合计 16 MiB 以内、未压缩且无帧的 JSON / SSE。小型辅助表与归档记录在同一事务写入，按记录 ID、指纹和输出版本匹配。重处理保留原文时沿用该行长，更新原文或相关格式字段时自动失效，删除正文时同步移除。
