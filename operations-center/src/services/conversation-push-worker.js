@@ -5,6 +5,7 @@ const { ConversationPushStore } = require('../conversation-push-store');
 const { ConversationPushService } = require('./conversation-push-service');
 const { processingBudgets } = require('./conversation-memory');
 const { ConversationPushPressure } = require('./conversation-push-pressure');
+const { ArchiveReclaimer } = require('./conversation-reclaim-worker');
 
 process.once('message', settings => {
   if (settings?.type !== 'initialize') return process.exit(1);
@@ -19,6 +20,7 @@ process.once('message', settings => {
     const pressure = new ConversationPushPressure({readSettings: () => store.ioPressureRules()});
     const priorityAvailable = () => Date.now() < priorityUntil && pressure.canWork();
     service = new ConversationPushService(store, { memoryBudget: budget, readDelay: () => pressure.readDelay(),
+      reclaimer: new ArchiveReclaimer(archive.file),
       // Raw delivery does not need a redaction result. Keep it moving while the
       // optional inspection queue is paused or draining; masked delivery and
       // pricing still yield to records waiting for processing. A JSONL file has

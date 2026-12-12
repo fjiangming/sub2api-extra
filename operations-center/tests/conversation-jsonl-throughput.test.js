@@ -144,6 +144,85 @@ for (const status of [503, 403, 404]) test(`HTTP ${status} has bounded part retr
   assert.equal(f.push.cleanup.step().deleted, false); assert.deepEqual(original(f, row), cipher);
 });
 
+test('one upgrade retry preserves an old partial HTTP 400 upload and never loops on a permanent rejection', async t => {
+  let blocked = true;
+  const receiver = await s3Receiver({ beforeRequest: (entry,res) =>
+    blocked && entry.query.get('partNumber') === '2' ? reject(res,400) : undefined });
+  t.after(() => receiver.close());
+  const f = setup(t, receiver);
+  f.add('old-400');
+  await f.service.jsonl.tick();
+  const id = f.jsonl.list().files[0].id, before = f.jsonl.get(id);
+  assert.equal(before.status, 'failed'); assert.equal(before.uploaded_parts, 1);
+  assert.equal(f.jsonl.recoverLegacyFailures(), 0);
+  f.push.db.prepare('UPDATE cl_push_jsonl_files SET retry_version=1 WHERE id=?').run(id);
+  await f.restart();
+  assert.equal(f.jsonl.get(id).status, 'pending');
+  assert.equal(f.jsonl.get(id).upload_id, before.upload_id);
+  await f.service.jsonl.tick(); await f.restart();
+  assert.equal(f.jsonl.get(id).status, 'failed');
+  assert.equal(f.push.billing.report().summary.files, 0);
+  blocked = false;
+  f.jsonl.retry(id); await f.service.jsonl.tick();
+  assert.equal(creates(receiver).length, 1);
+  assert.equal(puts(receiver).filter(r => r.query.get('partNumber') === '1').length, 1);
+  assert.equal(f.push.billing.report().summary.files, 1);
+});
+
+for (const mode of ['list','mismatch','denied']) test('unknown Complete receipt with HEAD denied: ' + mode, async t => {
+  let lost = false;
+  const receiver = await s3Receiver({ beforeRequest: (entry, res) => {
+    if (entry.method === 'HEAD' || entry.method === 'GET' && mode === 'denied') return reject(res,403);
+    if (entry.method === 'GET' && mode === 'mismatch') {
+      const finish = res.end.bind(res);
+      res.end = xml => finish(xml.replace(/<ETag>.*?<\/ETag>/, '<ETag>wrong</ETag>'));
+    }
+    if (!lost && entry.method === 'POST' && entry.query.has('uploadId')) {
+      lost = true; res.end = () => res.destroy();
+    }
+  } });
+  t.after(() => receiver.close());
+  const f = setup(t,receiver);
+  const row = f.add('unknown-' + mode, mode === 'list' ? 9*1024**2 : 200);
+  await f.service.jsonl.tick();
+  const id = f.jsonl.list().files[0].id, before = f.jsonl.get(id);
+  assert.equal(before.status, 'pending');
+  assert.equal(f.push.cleanup.step().deleted, false);
+  f.advance(); await f.service.jsonl.tick();
+  const after = f.jsonl.get(id);
+  assert.equal(creates(receiver).length, 1); assert.equal(receiver.completed.length, 1);
+  assert.equal(puts(receiver).length, before.uploaded_parts);
+  assert.equal(receiver.requests.find(r => r.method === 'GET').query.get('prefix'), before.object_key);
+  if (mode === 'list') {
+    assert.equal(after.status, 'sent');
+    assert.equal(f.push.billing.report().summary.files, 1);
+    assert(f.push.cleanup.step().deleted); assert(!f.push.cleanup.step().deleted);
+  } else {
+    assert.equal(after.error_code, mode === 'mismatch' ? 'S3_RECEIPT_MISMATCH' : 'S3_RECEIPT_UNVERIFIED');
+    assert.equal(after.upload_id, before.upload_id);
+    assert.equal(f.jsonl.parts(after).length, before.uploaded_parts);
+    assert.equal(f.push.billing.report().summary.files, 0);
+    assert(!f.push.cleanup.step().deleted); assert(original(f,row));
+  }
+});
+
+test('provider RequestTimeout retries one part while a digest rejection is terminal and sanitized', async t => {
+  let attempt = 0;
+  const receiver = await s3Receiver({ beforeRequest: (entry,res) => {
+    if (entry.method !== 'PUT') return;
+    res.writeHead(400, { 'content-type':'application/xml' });
+    res.end('<Error><Code>' + (++attempt === 1 ? 'RequestTimeout' : 'BadDigest') + '</Code><Message>private-body</Message></Error>');
+    return false;
+  }});
+  t.after(() => receiver.close());
+  const f = setup(t, receiver); f.add('s3-error', 128);
+  await f.service.jsonl.tick();
+  const file = f.jsonl.list().files[0];
+  assert.equal(attempt,2); assert.equal(file.status,'failed');
+  assert.equal(file.error_code,'S3_BAD_DIGEST'); assert.equal(file.http_status,400);
+  assert(!JSON.stringify(file).includes('private-body'));
+});
+
 test('cancellation during part retry backoff sends no second request and commits no success', async t => {
   let f, cancelScheduled = false;
   const receiver = await s3Receiver({ beforeRequest: (entry, res) => {
@@ -169,7 +248,7 @@ for (const version of [1, 2, 3, 4]) test(`old schema v${version} failed uploads 
   assert.equal(f.push.cleanup.step().deleted, false); assert.equal(f.push.billing.report().summary.files, 0);
   const policy = f.push.policy(); f.jsonl.db.exec('ALTER TABLE cl_push_jsonl_files DROP COLUMN retry_version');
   await f.restart(); const recovered = f.jsonl.get(id);
-  assert.equal(recovered.status, 'pending'); assert.equal(recovered.attempts, 0); assert.equal(recovered.retry_version, 1);
+  assert.equal(recovered.status, 'pending'); assert.equal(recovered.attempts, 0); assert.equal(recovered.retry_version, 2);
   assert.equal(recovered.upload_id, failed.upload_id); assert.equal(recovered.object_key, legacyKey); assert.equal(recovered.envelope_version, version);
   assert.deepEqual(f.jsonl.parts(recovered), parts); assert.deepEqual(members(f, id), snapshot); assert.deepEqual(original(f, row), cipher);
   assert.deepEqual(f.push.policy(), policy); assert.equal(f.jsonl.recover(), 0); assert.equal(receiver.completed.length, 0);
@@ -221,7 +300,7 @@ test('a new or already recovered failure cannot renew its retry budget on anothe
   await f.service.jsonl.tick(); const id = f.jsonl.list().files[0].id;
   await f.restart(); assert.equal(f.jsonl.get(id).status, 'failed'); assert.equal(f.jsonl.get(id).attempts, 1);
   f.jsonl.db.exec('ALTER TABLE cl_push_jsonl_files DROP COLUMN retry_version'); await f.restart(); assert.equal(f.jsonl.get(id).status, 'pending');
-  await f.service.jsonl.tick(); assert.equal(f.jsonl.get(id).status, 'failed'); assert.equal(f.jsonl.get(id).retry_version, 1);
+  await f.service.jsonl.tick(); assert.equal(f.jsonl.get(id).status, 'failed'); assert.equal(f.jsonl.get(id).retry_version, 2);
   await f.restart(); f.advance(); assert.equal(f.jsonl.recoverExpired(), 0); assert.equal(await f.service.jsonl.tick(), false);
   assert.equal(f.jsonl.get(id).status, 'failed'); assert.equal(f.jsonl.get(id).attempts, 1);
   assert.equal(f.push.billing.report().summary.files, 0); assert(original(f, row));
@@ -238,7 +317,7 @@ test('legacy recovery accepts only the documented transient error and HTTP statu
   }
   assert.equal(f.jsonl.recoverLegacyFailures(), files.length);
   for (const file of files) {
-    const resumed = f.jsonl.get(file.id); assert.equal(resumed.status, 'pending'); assert.equal(resumed.retry_version, 1); assert.equal(resumed.object_key, file.object_key);
+    const resumed = f.jsonl.get(file.id); assert.equal(resumed.status, 'pending'); assert.equal(resumed.retry_version, 2); assert.equal(resumed.object_key, file.object_key);
   }
   assert.equal(receiver.requests.length, 0); assert.equal(f.push.billing.report().summary.files, 0);
 });

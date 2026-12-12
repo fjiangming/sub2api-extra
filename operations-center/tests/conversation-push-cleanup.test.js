@@ -15,6 +15,7 @@ const { ConversationPushSupervisor } = require('../src/services/conversation-pus
 const { ConversationPushTransport } = require('../src/services/conversation-push-transport');
 const { ConversationReadService } = require('../src/services/conversation-read-service');
 const { holdPayloads } = require('../src/services/conversation-local-retention');
+const { ArchiveReclaimer, slicePages } = require('../src/services/conversation-reclaim-worker');
 
 function setup(t, options = {}) {
   let now = Date.now();
@@ -392,6 +393,37 @@ test('background reclamation releases quota and physical pages without a full VA
   assert(f.store.storageUsage().physicalBytes < before.physicalBytes);
 });
 
+test('isolated reclaim bounds huge freelists, rechecks readers and recovers after a missing response', async t => {
+  assert.equal(slicePages(1024,20076756),3);
+  assert.equal(slicePages(1024,7),7);
+  const f = setup(t), db = f.store.db;
+  const row = event('child-reclaim', { request: Buffer.alloc(1024**2,65).toString('base64') });
+  assert(f.store.ingest(row).accepted);
+  db.prepare('DELETE FROM cl_records WHERE id=?').run(row.id);
+  const free = () => db.pragma('freelist_count', { simple:true });
+  const helper = new ArchiveReclaimer(f.store.file);
+  f.service.reclaimer = helper;
+  const release = holdPayloads(db, Date.now);
+  const old = free();
+  assert.equal(await helper.run(8, () => false), false);
+  assert.equal(await helper.run(8, () => true), false);
+  assert.equal(free(), old);
+  release();
+  assert(await helper.run(8, () => true));
+  assert(free() < old);
+  const first = helper.child.pid;
+  helper.timeoutMs = 100;
+  helper.child.send = () => true;
+  const pending = helper.run(8, () => true);
+  assert.equal(await helper.run(8, () => true), false);
+  assert(f.store.ingest(event('ingest-during-stuck-reclaim')).accepted);
+  assert.equal(await pending, false);
+  assert.equal(helper.child, null);
+  helper.timeoutMs = 1500;
+  assert(await helper.run(8, () => true));
+  assert.notEqual(helper.child.pid, first);
+});
+
 test('a pinned WAL reports contention and restores the original busy timeout', t => {
   const f = setup(t), db = f.store.db, timeout = db.pragma('busy_timeout',{simple:true});
   const reader = new Database(f.store.file, { readonly:true });
@@ -472,16 +504,19 @@ test('accelerated reclaim needs quiet resources and a large freelist, and backs 
   f.store.storageUsage = () => ({ physicalBytes: capacity * .98, freePageBytes });
   f.push.cleanup.reclaim = options => { calls.push(options.pages); return calls.length !== 2; };
   const step = ms => { f.advance(ms); f.service.reclaimWhenIdle(); };
+  f.service.jsonl.activeUploads.set('replay', {file:{id:'replay',uploaded_parts:1171},verifiedParts:1170});
+  step(0); step(4000); assert.equal(calls.length,0);
+  f.service.jsonl.activeUploads.clear();
   step(0); step(500); assert.equal(calls.length, 0);
   quiet = true;
   step(1); step(499); assert.deepEqual(calls, [1024]);
   step(1); assert.deepEqual(calls, [1024, 1024]);
   step(500); assert.equal(calls.length, 2);
-  step(1500); assert.equal(calls.length, 3);
-  step(30000); assert.equal(calls.length, 4);
+  step(1500); assert.equal(calls.length, 2);
+  step(28000); assert.equal(calls.length, 3);
   freePageBytes = 1024;
-  step(500); assert.equal(calls.length, 4);
-  step(1500); assert.equal(calls.length, 5);
+  step(500); assert.equal(calls.length, 3);
+  step(1500); assert.equal(calls.length, 4);
 });
 
 test('high-water reclaim accumulates permission across short interruptions but never runs under a reader or catches up in bursts', t => {

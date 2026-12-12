@@ -5,7 +5,8 @@ const https = require('node:https');
 const crypto = require('node:crypto');
 const { Transform } = require('node:stream');
 const { pipeline } = require('node:stream/promises');
-const { S3Client, CreateMultipartUploadCommand, UploadPartCommand, CompleteMultipartUploadCommand, AbortMultipartUploadCommand } = require('@aws-sdk/client-s3');
+const { S3Client, CreateMultipartUploadCommand, UploadPartCommand, CompleteMultipartUploadCommand, AbortMultipartUploadCommand,
+  HeadObjectCommand, ListObjectsV2Command } = require('@aws-sdk/client-s3');
 const { NodeHttpHandler } = require('@smithy/node-http-handler');
 const { failure, failureResult } = require('./conversation-push-transport');
 const { jsonlChunks } = require('./conversation-jsonl-format');
@@ -15,6 +16,56 @@ const { deliveryBody } = require('./conversation-envelope');
 
 const PART_ATTEMPTS = 3;
 const PART_RETRY_MS = 250;
+
+// Only persist known provider codes, never arbitrary response text or keys.
+const s3BadRequest = new Map([
+  ['RequestTimeout', 'S3_REQUEST_TIMEOUT'], ['RequestTimeoutException', 'S3_REQUEST_TIMEOUT'],
+  ['InvalidPart', 'S3_INVALID_PART'], ['InvalidPartOrder', 'S3_INVALID_PART'],
+  ['BadDigest', 'S3_BAD_DIGEST'], ['InvalidDigest', 'S3_BAD_DIGEST'],
+  ['InvalidRequest', 'S3_INVALID_REQUEST'], ['AuthorizationHeaderMalformed', 'S3_AUTH_HEADER'],
+  ['EntityTooSmall', 'S3_PART_SIZE'], ['EntityTooLarge', 'S3_PART_SIZE']
+]);
+
+// Called only after replay has matched every local part and the full manifest.
+// The receiver may have committed Complete before the response was lost.
+async function verifyCompleted(request, target, file, parts, sha256) {
+  const normalize = tag => String(tag || '').replace(/^"|"$/g, '');
+  const etags = parts.map(p => normalize(p.ETag));
+  const etag = etags.every(tag => /^[a-f0-9]{32}$/i.test(tag)) && crypto.createHash('md5')
+    .update(Buffer.from(etags.join(''), 'hex')).digest('hex') + '-' + parts.length;
+  const composite = crypto.createHash('sha256')
+    .update(Buffer.concat(parts.map(p => Buffer.from(p.ChecksumSHA256, 'base64')))).digest('base64') + '-' + parts.length;
+  const mismatch = () => { throw failure('S3_RECEIPT_MISMATCH'); };
+  let head;
+  try {
+    head = await request(new HeadObjectCommand({ ...target, ChecksumMode: 'ENABLED' }));
+  } catch (error) {
+    const status = error.$metadata?.httpStatusCode;
+    if (![400,403,404,405,501].includes(status)) throw error;
+  }
+  if (head) {
+    if (head.ContentLength !== file.bytes || (head.Metadata?.['file-id'] && head.Metadata['file-id'] !== file.id)) mismatch();
+    if (head.ChecksumSHA256) {
+      if (![composite, Buffer.from(sha256, 'hex').toString('base64')].includes(head.ChecksumSHA256)) mismatch();
+      return;
+    }
+    if (etag && head.ETag) {
+      if (normalize(head.ETag) !== etag) mismatch();
+      return;
+    }
+  }
+  if (!etag) throw failure('S3_RECEIPT_UNVERIFIED');
+  let result;
+  try {
+    result = await request(new ListObjectsV2Command({ Bucket: target.Bucket, Prefix: target.Key, MaxKeys: 1 }));
+  } catch (error) {
+    if (![400,403,404,405,501].includes(error.$metadata?.httpStatusCode)) throw error;
+    throw failure('S3_RECEIPT_UNVERIFIED');
+  }
+  const object = result.Contents?.find(row => row.Key === target.Key);
+  if (!object) throw failure('S3_RECEIPT_UNVERIFIED');
+  if (object.Size !== file.bytes || normalize(object.ETag) !== etag) mismatch();
+}
 
 async function session(transport, policy, outerSignal, guard, operation) {
   const target = policy.s3, baseUrl = new URL(target.endpoint), pinned = new Map();
@@ -56,6 +107,10 @@ async function session(transport, policy, outerSignal, guard, operation) {
     catch (error) {
       if (timedOut) throw failure('TIMEOUT', true);
       if (controller.signal.aborted) throw controller.signal.reason?.pushCode ? controller.signal.reason : failure('ABORTED', true);
+      if (error.$metadata?.httpStatusCode === 400) {
+        const code = s3BadRequest.get(error.name) || s3BadRequest.get(error.Code);
+        if (code) throw failure(code, code === 'S3_REQUEST_TIMEOUT', 400);
+      }
       throw error;
     }
     finally { clearTimeout(timer); stop.signal.removeEventListener('abort', cancel); }
@@ -114,7 +169,7 @@ async function sendJsonl(transport, policy, file, envelopes, signal, {
           } catch (error) {
             const result = failureResult(error);
             if (signal?.aborted || attempt + 1 === PART_ATTEMPTS || !result.retryable ||
-              !['TIMEOUT', 'NETWORK_FAILED', 'HTTP_REJECTED'].includes(result.errorCode)) throw error;
+              !['TIMEOUT', 'S3_REQUEST_TIMEOUT', 'NETWORK_FAILED', 'HTTP_REJECTED'].includes(result.errorCode)) throw error;
           } finally { stream.destroy(); }
           if (etag) break;
           await bufferCheckpoint();
@@ -146,8 +201,19 @@ async function sendJsonl(transport, policy, file, envelopes, signal, {
     const final = getFile() || file;
     if (bytes !== final.bytes || records !== final.records || !parts.length || restoredParts.length > parts.length) throw failure('JSONL_CONTENT_CHANGED');
     await checkpoint(); await beforeComplete(); await guard();
-    const completed = await request(new CompleteMultipartUploadCommand({ ...upload, MultipartUpload: { Parts: parts } }));
-    return { status: 'sent', httpStatus: completed.$metadata.httpStatusCode, bytes, records, sha256: hash.digest('hex') };
+    const sha256 = hash.digest('hex');
+    let httpStatus;
+    try {
+      const completed = await request(new CompleteMultipartUploadCommand({ ...upload, MultipartUpload: { Parts: parts } }));
+      httpStatus = completed.$metadata.httpStatusCode;
+    } catch (error) {
+      if (error.$metadata?.httpStatusCode !== 404) throw error;
+      await checkpoint();
+      await verifyCompleted(request, target, final, parts, sha256);
+      await beforeComplete(); await guard();
+      httpStatus = 200;
+    }
+    return { status: 'sent', httpStatus, bytes, records, sha256 };
   });
 }
 

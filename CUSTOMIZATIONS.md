@@ -1,5 +1,14 @@
 # 个性化功能维护台账
 
+## 2026-12-13 运营中心隔离归档回收并核对 S3 整卷回执
+
+- `operations-center/src/services/conversation-reclaim-worker.js`、`conversation-push-worker.js`、`conversation-push-service.js`、`src/conversation-push-cleanup-store.js`：将推送后台的增量回收和 WAL checkpoint 放入单独的低优先级子进程。一次只派发一项，复查读取租约和资源许可，重放已确认分片期间不启动新回收。按空闲页规模缩小单批上限，约 2,000 万空闲页时单批最多 3 页；子进程启动限时 5 秒、执行限时 1.5 秒，超时只结束回收进程，失败至少退避 30 秒。原有清理送达校验和主站保护不变。
+- `src/conversation-jsonl-store.js`、`src/services/conversation-jsonl-transport.js`：优先处理已传齐分片的待确认卷。Complete 返回 404 时，完整重放并校验分片、字节和成员后，按原目标、原对象 key 核对远端长度和 SHA-256 或标准组合 ETag；对象头不可读时支持限一条的精确前缀查询。证据不足或冲突保留断点及原文，不按送达计费或清理。对旧版仅记录 HTTP 400 且有部分有效断点的未完成失败卷增加一次升级恢复，保留原有 UploadId 和分片；明确的 S3 错误按白名单分类，仅临时请求超时允许重试。
+- `public/conversation-push-ui.js`、`public/index.html`：增加 S3 超时、分片、摘要、请求及回执核对提示并更新资源版本。`package.json` 加入回收子进程语法检查。`docs/conversation-jsonl-push.md`、`docs/conversation-space-recovery.md` 更新恢复和退避规则。
+- `tests/conversation-push-cleanup.test.js`、`tests/conversation-jsonl.test.js`、`tests/conversation-jsonl-throughput.test.js`、`tests/conversation-s3-fixture.js`：覆盖真实 SQLite 子进程、租约与超时回收、分片重放让行、旧 400 断点恢复、S3 错误脱敏、回执丢失后对象头和列表对账、权限不足及校验冲突时禁止重传、计费或清理。
+
+本地验证：运营中心 `npm run check` 通过，对话日志全套 652 项测试通过。仅使用临时数据库和本机 S3 模拟接收器验证改动，未部署服务器。
+
 ## 2026-12-12 运营中心对话日志按物理压力补卷、旧原文计长与低负载回收
 
 - `operations-center/src/conversation-log-store.js`、`src/services/conversation-jsonl-priority.js`：统一保存、处理和容量状态检查。仅当确认可复用空闲页足够时才放宽编码前的估算，不抵消 WAL、待截断空间或最终写入检查。按物理占用和计入容量两者中较高值安排优先补卷，保留物理容量、磁盘预留、普通队列配额、10 GB 上限及既有封卷规则。

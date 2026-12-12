@@ -13,7 +13,7 @@ const { pushMetadataStatus } = require('./services/conversation-metadata');
 const { PART_BYTES, validCheckpoint, replayIncrementBytes } = require('./services/conversation-jsonl-checkpoint');
 
 // Older failed manifests receive at most one recovery after this upgrade.
-const RETRY_VERSION = 1;
+const RETRY_VERSION = 2;
 
 class ConversationJsonlStore {
   constructor(push, { maxFileBytes, memoryBudget = processingBudgets, memoryWaitMs = 30000 } = {}) {
@@ -294,9 +294,11 @@ class ConversationJsonlStore {
   recover() { return this.recoverRunning(false) + this.recoverLegacyFailures(); }
   recoverExpired() { return this.recoverRunning(true) + this.recoverLegacyFailures(); }
   recoverLegacyFailures() {
-    const candidates = this.db.prepare(`SELECT * FROM cl_push_jsonl_files WHERE retry_version=0 AND status='failed'
-      AND (error_code IN ('TIMEOUT','NETWORK_FAILED','DELIVERY_UNKNOWN','UPLOAD_STALLED') OR
-        error_code='HTTP_REJECTED' AND (http_status IN (408,429) OR http_status>=500 AND http_status<600))
+    const candidates = this.db.prepare(`SELECT * FROM cl_push_jsonl_files WHERE status='failed' AND (
+      (retry_version=0 AND (error_code IN ('TIMEOUT','NETWORK_FAILED','DELIVERY_UNKNOWN','UPLOAD_STALLED') OR
+        error_code='HTTP_REJECTED' AND (http_status IN (408,429) OR http_status>=500 AND http_status<600)))
+      OR (retry_version<2 AND error_code='HTTP_REJECTED' AND http_status=400 AND
+        upload_version=1 AND upload_id!='' AND uploaded_parts>0 AND uploaded_bytes<bytes))
       AND id>? ORDER BY id LIMIT 20`).all(this.legacyRecoveryCursor || '');
     this.legacyRecoveryCursor = candidates.at(-1)?.id || '';
     if (!candidates.length) return 0;
@@ -304,7 +306,8 @@ class ConversationJsonlStore {
       const policy = this.push.policy(); let recovered = 0;
       for (const candidate of candidates) {
         const file = this.get(candidate.id);
-        if (!file || file.retry_version !== 0 || file.status !== 'failed' || file.updated_at !== candidate.updated_at ||
+        if (!file || file.retry_version !== candidate.retry_version || file.status !== 'failed' || file.updated_at !== candidate.updated_at ||
+          file.upload_id !== candidate.upload_id || file.uploaded_bytes !== candidate.uploaded_bytes || file.bytes !== candidate.bytes ||
           file.error_code !== candidate.error_code || file.http_status !== candidate.http_status || !target(policy, file.destination)?.enabled ||
           !this.enabled(policy, file.destination) ||
           (file.upload_id && file.upload_version !== 1) || !validCheckpoint(file, this.parts(file)) ||
@@ -336,7 +339,8 @@ class ConversationJsonlStore {
     const ids=targets(policy).filter(item=>item.type==='s3'&&item.format==='jsonl').map(item=>item.id);
     const replayFilter = allowReplay ? '' : 'AND uploaded_parts=0 AND uploaded_bytes=0';
     const file = this.db.prepare(`SELECT * FROM cl_push_jsonl_files WHERE destination IN (${ids.map(()=>'?').join(',')}) AND status='pending'
-      AND (upload_id='' OR upload_version=1) AND next_at<=? ${replayFilter} ORDER BY sealed_at,id LIMIT 1`).get(...ids,this.now());
+      AND (upload_id='' OR upload_version=1) AND next_at<=? ${replayFilter}
+      ORDER BY (uploaded_bytes=bytes AND uploaded_parts>0) DESC,sealed_at,id LIMIT 1`).get(...ids,this.now());
     if (file) return file;
     const openFiles = this.db.prepare(`SELECT * FROM cl_push_jsonl_files WHERE destination IN (${ids.map(()=>'?').join(',')}) AND status='open' AND sealed_at=0
       AND (upload_id='' OR upload_version=1) AND next_at<=? AND bytes-uploaded_bytes>=? ${replayFilter}

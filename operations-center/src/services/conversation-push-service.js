@@ -26,13 +26,14 @@ function cleanupBatchBytes(policy) {
 
 class ConversationPushService {
   constructor(store,{transport=new ConversationPushTransport(),jsonlOptions,canWork=() => true,canJsonlWork=canWork,canCleanup=() => true,
-    canUseBuffer, canReclaimFaster=() => false, readDelay=() => 0,memoryBudget=processingBudgets}={}) {
+    canUseBuffer, canReclaimFaster=() => false, reclaimer, readDelay=() => 0,memoryBudget=processingBudgets}={}) {
     this.store=store;this.transport=transport;this.stopping=false;this.active=null;this.lastError='';this.lastRun=null;this.testing=false;
     this.canWork=canWork;this.canJsonlWork=canJsonlWork;this.canCleanup=canCleanup;this.memoryBudget=memoryBudget;this.cleanupError='';this.nextCleanup=0;this.nextMaintenance=0;this.nextPrune=0;this.nextReclaim=0;
     this.pricingPause='';this.pricingError='';this.reclaimIdleSince=null;this.reclaimCredit=0;
     this.nextAutomaticScanAt=0;
     this.readDelay=readDelay;
     this.canReclaimFaster=canReclaimFaster;this.slowReclaimUntil=0;
+    this.reclaimer=reclaimer;this.reclaimPending=false;
     this.jsonl=new ConversationJsonlService(store,transport,{memoryBudget,readDelay,...jsonlOptions,
       canUseBuffer:canUseBuffer && (()=>canUseBuffer()&&!this.active&&!this.testing),canWork:()=>canJsonlWork()&&!this.active&&!this.testing});
   }
@@ -111,8 +112,9 @@ class ConversationPushService {
     this.reclaimIdleSince = null;
   }
   reclaimWhenIdle() {
+    if (this.reclaimPending) return;
     const now=this.store.now();
-    const foregroundBlocked=this.stopping||this.testing||this.pricingPause==='foreground'||this.pricingPause==='stopped'||!this.canWork()||!this.canCleanup()||
+    const foregroundBlocked=this.stopping||this.testing||this.jsonl.replayStatus()||this.pricingPause==='foreground'||this.pricingPause==='stopped'||!this.canWork()||!this.canCleanup()||
       this.store.pricing.pending()||this.store.db.prepare('SELECT 1 FROM cl_payload_leases WHERE expires_at>? LIMIT 1').get(now);
     if(foregroundBlocked) {
       this.pauseReclaim();return;
@@ -141,11 +143,18 @@ class ConversationPushService {
     this.reclaimCredit=0;this.reclaimIdleSince=now;this.nextReclaim=now+interval;
     const desired=ratio>=RECLAIM_PRESSURE_RATIO?RECLAIM_PRESSURE_PAGES:RECLAIM_ACTIVE_PAGES;
     const started = performance.now();
-    const reclaimed = this.store.cleanup.reclaim({pages:Math.min(desired,freePages)});
-    if (!reclaimed || performance.now() - started > 50) {
-      this.slowReclaimUntil = this.store.now() + 30000;
-      this.nextReclaim = Math.max(this.nextReclaim, this.store.now() + RECLAIM_MIN_MS);
-    }
+    const pages = Math.min(desired,freePages);
+    const done = reclaimed => {
+      this.reclaimPending = false;
+      if (!reclaimed || performance.now() - started > 50) {
+        this.slowReclaimUntil = this.store.now() + 30000;
+        this.nextReclaim = Math.max(this.nextReclaim, this.store.now() + (reclaimed ? RECLAIM_MIN_MS : 30000));
+      }
+    };
+    if (!this.reclaimer) return done(this.store.cleanup.reclaim({pages}));
+    this.reclaimPending = true;
+    const allowed = () => !this.stopping && !this.testing && !this.jsonl.replayStatus() && this.canWork() && this.canCleanup() && !this.store.pricing.pending();
+    Promise.resolve().then(() => this.reclaimer.run(pages, allowed)).then(done, () => done(false));
   }
   preview(input) { return this.store.preview(input); }
   async enqueue(input) {
@@ -251,7 +260,7 @@ class ConversationPushService {
   }
   async stop() {
     this.stopping=true;clearInterval(this.timer);clearInterval(this.cleanupTimer);clearTimeout(this.maintenanceWake);this.maintenanceWake=null;this.timer=null;this.cleanupTimer=null;this.invalidate();this.testController?.abort();
-    await this.running;await this.testRun;await this.jsonl.stop();
+    await this.reclaimer?.stop();await this.running;await this.testRun;await this.jsonl.stop();
   }
 }
 module.exports={ConversationPushService};

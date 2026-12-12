@@ -326,7 +326,7 @@ test('failed multipart is never marked sent; retry reuses the upload ID, object 
   assert.equal(sent[0].query.get('uploadId'), sent[1].query.get('uploadId')); assert.deepEqual(sent[0].body, sent[1].body);
 });
 
-test('a lost Complete receipt retries byte-identical content at the same key without duplicating lines', async t => {
+test('a lost Complete receipt is reconciled by checksum without re-uploading any part', async t => {
   let loseReceipt = true, now = Date.now();
   const receiver = await s3Receiver({ beforeRequest: (entry, res) => {
     if (loseReceipt && entry.method === 'POST' && entry.query.has('uploadId')) {
@@ -338,11 +338,10 @@ test('a lost Complete receipt retries byte-identical content at the same key wit
   const file = f.jsonl.list().files[0]; assert.equal(file.status, 'pending'); assert.equal(receiver.completed.length, 1);
   f.store.db.prepare('UPDATE cl_records SET processed_at=processed_at+1,processing_policy_version=processing_policy_version+1 WHERE id=?').run(row.id);
   now += 5001; await f.service.jsonl.tick();
-  assert.equal(f.jsonl.get(file.id).status, 'pending'); assert.equal(f.jsonl.get(file.id).error_code, 'MULTIPART_RESTART');
-  assert.equal(receiver.completed.length, 1);
-  now += 10001; await f.service.jsonl.tick();
-  assert.equal(f.jsonl.get(file.id).status, 'sent'); assert.equal(receiver.completed.length, 2); assert.equal(receiver.objects.size, 1);
-  assert.equal(receiver.completed[0].path, receiver.completed[1].path); assert.deepEqual(receiver.completed[0].body, receiver.completed[1].body);
+  assert.equal(f.jsonl.get(file.id).status, 'sent'); assert.equal(receiver.completed.length, 1); assert.equal(receiver.objects.size, 1);
+  assert.equal(receiver.requests.filter(r => r.method === 'HEAD').length, 1);
+  assert.equal(receiver.requests.filter(r => r.method === 'PUT').length, 1);
+  assert.equal(f.push.billing.report().summary.files, 1);
   assert.deepEqual(JSON.parse([...receiver.objects.values()][0].toString()),{request_id:row.request_id,request:rawRequest,response:rawResponse});
 });
 

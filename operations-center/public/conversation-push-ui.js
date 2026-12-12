@@ -6,6 +6,9 @@
     Object.assign(errors,{INCOMPLETE_CAPTURE:'传输完整性未确认，当前范围不推送',INSPECTION_INCOMPLETE:'含未检查内容，暂停脱敏推送',REDACTION_OUTDATED:'脱敏规则已更新，需重新处理',PROCESSING_PENDING:'原文已保存，等待后台处理',PROCESSING_FAILED:'脱敏处理异常，需重新处理'});
     Object.assign(errors,{JSONL_RECORD_TOO_LARGE:'单条日志超过文件上限，正文未截断',JSONL_CONTENT_CHANGED:'文件内容校验不一致',JSONL_QUEUE_FAILED:'JSONL 队列暂不可用',EXPORT_MEMORY:'后台内存暂不足，正文与进度保留',EXPORT_CAPACITY:'可用空间不足，未增加汇总数据',MULTIPART_INVALID:'分片上传回执无效',PUSH_WORKER_UNAVAILABLE:'推送后台暂不可用'});
     Object.assign(errors,{MULTIPART_RESTART:'远端上传已失效，将沿原路径重建',MULTIPART_CHECKPOINT_INVALID:'分片进度校验异常，将重建上传'});
+    Object.assign(errors,{S3_REQUEST_TIMEOUT:'S3 接收请求超时',S3_INVALID_PART:'S3 分片无效或顺序错误',S3_BAD_DIGEST:'S3 分片摘要不符',
+      S3_INVALID_REQUEST:'S3 请求参数无效',S3_AUTH_HEADER:'S3 签名请求头或区域错误',S3_PART_SIZE:'S3 分片大小不符合要求',
+      S3_RECEIPT_MISMATCH:'远端对象与本地卷不匹配，已保留原文',S3_RECEIPT_UNVERIFIED:'无法核实远端完整对象，已保留原文'});
     Object.assign(errors,{MASKED_READ_FAILED:'脱敏副本读取失败',EXPORT_REQUEST_ID:'归档请求 ID 缺失或无效，请检查对应日志'});
     Object.assign(errors,{ARCHIVE_BUSY:'归档暂忙，正文与进度保留，将自动重试',UPLOAD_STALLED:'上传后台失去响应，保留进度并自动恢复',JSONL_RECOVERY_RETRY:'上传恢复暂缓，将自动重试'});
     const fileStates={open:'汇总中',streaming:'边汇总边上传',pending:'待上传',running:'上传中',sent:'已送达',failed:'失败',cancelled:'已取消'};
