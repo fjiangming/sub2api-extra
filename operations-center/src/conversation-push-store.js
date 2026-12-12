@@ -6,6 +6,7 @@ const { DateTime } = require('luxon');
 const { modelAllowed } = require('./services/conversation-models');
 const { REDACTION_VERSION, redactionPolicyHash } = require('./services/conversation-sensitive');
 const { ENVELOPE_VERSION, formatBodies, formatDeliveryBodies } = require('./services/conversation-envelope');
+const { originalV4JsonlBytes } = require('./services/conversation-jsonl-format');
 const { processingBudgets } = require('./services/conversation-memory');
 const { defaults,normalizePolicy,parsePolicy,publicPolicy,targetHash,targets:policyTargets,target,platformIdSchema,invalid,
   ioPressureDefaults,parseIoPressure } = require('./services/conversation-push-policy');
@@ -467,11 +468,24 @@ class ConversationPushStore {
       throw Object.assign(new Error('EXPORT_MEMORY'),{code:'EXPORT_MEMORY'});
     }
   }
-  delivery(job, pinnedCopy, memoryBudget = processingBudgets, { compactMetadata = false } = {}) {
+  delivery(job, pinnedCopy, memoryBudget = processingBudgets, { compactMetadata = false, measureOriginal = false } = {}) {
     return prepareWithMemoryRetry(()=>{
       const budget=memoryBudget();this.admit(job,pinnedCopy,budget);
       const limit=Math.floor((typeof budget==='number'?budget:Math.min(budget.memory,budget.heap))/4);
-      return this.envelope(job,pinnedCopy,{compactMetadata,format:(raw,options)=>formatDeliveryBodies(raw,{...options,maxOutputBytes:Number.isFinite(limit)?limit:undefined})});
+      return this.envelope(job,pinnedCopy,{compactMetadata,format:(raw,options,metadata)=>{
+        // A pre-index archive still needs one authenticated read. Measure the
+        // already decoded bytes instead of building and serializing a second copy.
+        if (measureOriginal && !pinnedCopy && job.source === 'original' && !job.delivery_source &&
+          !job.delivery_metadata && options.version === 4 && !raw.frames.length &&
+          (!metadata.encoding || metadata.encoding === 'identity') &&
+          raw.request.length + raw.response.length <= 24 * 1024 ** 2) {
+          const measuredBytes = originalV4JsonlBytes(metadata, {
+            request: Buffer.from(raw.request, 'base64'), response: Buffer.from(raw.response, 'base64'), frames: []
+          });
+          if (measuredBytes) return { measuredBytes };
+        }
+        return formatDeliveryBodies(raw,{...options,maxOutputBytes:Number.isFinite(limit)?limit:undefined});
+      }});
     });
   }
   indexedOriginalPlan(job, fingerprint, memoryBudget) {
@@ -514,7 +528,7 @@ class ConversationPushStore {
     const outputMetadata=!pinnedCopy && job.delivery_metadata?this.archive.open(job.delivery_metadata,'push-metadata:'+job.id):envelopeMetadata(row,copy.source);
     return {schema:'sub2api.conversation.v'+version,delivery_id:job.id,source:copy.source,
       ...(copy.fallbackReason?{requested_source:job.source,fallback_reason:copy.fallbackReason}:{}),
-      metadata:outputMetadata,...format(raw,{version,encoding:outputMetadata.encoding,requestId:outputMetadata.request_id})};
+      metadata:outputMetadata,...format(raw,{version,encoding:outputMetadata.encoding,requestId:outputMetadata.request_id},outputMetadata)};
   }
 }
 module.exports={ConversationPushStore,filterSchema};

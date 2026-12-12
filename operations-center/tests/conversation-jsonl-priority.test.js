@@ -58,6 +58,18 @@ test('automatic jobs can complete a compatible old volume first without changing
   assert.equal(f.push.policy().s3.jsonl.maxFileBytes, 10000000000);
 });
 
+test('a large freelist does not hide a nearly full physical archive from the scheduler', t => {
+  const f = setup(t), file = f.seed('A');
+  const first = f.add('B'), same = f.add('A', { legacy: true });
+  f.archive.storageUsage = () => ({ physicalBytes: 118.76*1024**3, quotaBytes: 55.3*1024**3 });
+  f.advance(2500);
+  assert(f.store.assignOne());
+  assert.equal(f.store.priority.period, 10);
+  assert.equal(f.job(same).jsonl_file_id, file.id);
+  assert.equal(f.job(first).status, 'pending');
+  assert.equal(f.store.get(file.id).sealed_at, 0);
+});
+
 test('pressure retains an oldest-job share and a real 10 GB tail never seals because of pressure', t => {
   for (const [ratio, period] of [[.59,1],[.60,2],[.75,4],[.85,8],[.95,10]]) {
     const f = setup(t), file = f.seed('large');

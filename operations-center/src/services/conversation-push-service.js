@@ -12,6 +12,8 @@ const { CLEANUP_BATCH_BYTES } = require('../conversation-push-cleanup-store');
 
 const RECLAIM_IDLE_MS = 30000;
 const RECLAIM_MIN_MS = 2000;
+const RECLAIM_FAST_MS = 500;
+const RECLAIM_FAST_MIN_BYTES = 64 * 1024 ** 2;
 const RECLAIM_ACTIVE_PAGES = 128;
 const RECLAIM_PRESSURE_PAGES = 1024;
 const RECLAIM_PRESSURE_RATIO = 0.8;
@@ -24,13 +26,15 @@ function cleanupBatchBytes(policy) {
 
 class ConversationPushService {
   constructor(store,{transport=new ConversationPushTransport(),jsonlOptions,canWork=() => true,canJsonlWork=canWork,canCleanup=() => true,
-    readDelay=() => 0,memoryBudget=processingBudgets}={}) {
+    canUseBuffer, canReclaimFaster=() => false, readDelay=() => 0,memoryBudget=processingBudgets}={}) {
     this.store=store;this.transport=transport;this.stopping=false;this.active=null;this.lastError='';this.lastRun=null;this.testing=false;
     this.canWork=canWork;this.canJsonlWork=canJsonlWork;this.canCleanup=canCleanup;this.memoryBudget=memoryBudget;this.cleanupError='';this.nextCleanup=0;this.nextMaintenance=0;this.nextPrune=0;this.nextReclaim=0;
     this.pricingPause='';this.pricingError='';this.reclaimIdleSince=null;this.reclaimCredit=0;
     this.nextAutomaticScanAt=0;
     this.readDelay=readDelay;
-    this.jsonl=new ConversationJsonlService(store,transport,{memoryBudget,readDelay,...jsonlOptions,canWork:()=>canJsonlWork()&&!this.active&&!this.testing});
+    this.canReclaimFaster=canReclaimFaster;this.slowReclaimUntil=0;
+    this.jsonl=new ConversationJsonlService(store,transport,{memoryBudget,readDelay,...jsonlOptions,
+      canUseBuffer:canUseBuffer && (()=>canUseBuffer()&&!this.active&&!this.testing),canWork:()=>canJsonlWork()&&!this.active&&!this.testing});
   }
   policy() { return publicPolicy(this.store.policy()); }
   ioPressureSettings() { return {rules:this.store.ioPressureRules(), defaults:ioPressureDefaults}; }
@@ -116,7 +120,9 @@ class ConversationPushService {
     if(this.reclaimIdleSince===null)this.reclaimIdleSince=now;
     this.lastReclaimPoll=now;
     const available = this.reclaimCredit + now - this.reclaimIdleSince;
-    if(available<RECLAIM_MIN_MS||now<this.nextReclaim)return;
+    if(available<RECLAIM_FAST_MS||now<this.nextReclaim)return;
+    const fast = now >= this.slowReclaimUntil && this.canReclaimFaster();
+    if (!fast && available < RECLAIM_MIN_MS) return;
     this.nextReclaim=now+RECLAIM_MIN_MS;
     let freePages, usage;
     try { freePages=this.store.db.pragma('freelist_count',{simple:true}); usage=this.store.archive.storageUsage(); }
@@ -124,7 +130,9 @@ class ConversationPushService {
     if(freePages<=0)return;
     const capacity=this.store.archive.policy().capacity*1024**3;
     const ratio = usage.physicalBytes / capacity;
-    const interval = ratio >= .95 ? RECLAIM_MIN_MS : ratio >= .85 ? 5000 : ratio >= RECLAIM_PRESSURE_RATIO ? 10000 : RECLAIM_IDLE_MS;
+    const accelerate = fast && ratio >= .95 && usage.freePageBytes >= RECLAIM_FAST_MIN_BYTES;
+    const interval = accelerate ? RECLAIM_FAST_MS : ratio >= .95 ? RECLAIM_MIN_MS :
+      ratio >= .85 ? 5000 : ratio >= RECLAIM_PRESSURE_RATIO ? 10000 : RECLAIM_IDLE_MS;
     if (available < interval) {
       this.nextReclaim = now + Math.min(interval - available, RECLAIM_MIN_MS);
       return;
@@ -132,7 +140,12 @@ class ConversationPushService {
     // Never accumulate a burst of vacuum calls after a busy period.
     this.reclaimCredit=0;this.reclaimIdleSince=now;this.nextReclaim=now+interval;
     const desired=ratio>=RECLAIM_PRESSURE_RATIO?RECLAIM_PRESSURE_PAGES:RECLAIM_ACTIVE_PAGES;
-    this.store.cleanup.reclaim({pages:Math.min(desired,freePages)});
+    const started = performance.now();
+    const reclaimed = this.store.cleanup.reclaim({pages:Math.min(desired,freePages)});
+    if (!reclaimed || performance.now() - started > 50) {
+      this.slowReclaimUntil = this.store.now() + 30000;
+      this.nextReclaim = Math.max(this.nextReclaim, this.store.now() + RECLAIM_MIN_MS);
+    }
   }
   preview(input) { return this.store.preview(input); }
   async enqueue(input) {

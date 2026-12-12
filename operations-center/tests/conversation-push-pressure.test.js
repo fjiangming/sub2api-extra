@@ -47,6 +47,19 @@ for (const [reason, load] of [
   assert.equal(f.step(), reason); assert.equal(f.step(), '');
 });
 
+test('only moderate disk pauses permit buffered work; reclaim requires three quiet samples', () => {
+  const f = fixture(), p = f.pressure;
+  p.status(); f.step(); f.step(); assert(!p.canReclaimFaster());
+  f.step(); assert(p.canReclaimFaster());
+  const io = { idle:60, io:20 };
+  f.step(io); assert(!p.canReclaimFaster());
+  assert.equal(f.step(io), 'io_pressure');
+  assert(p.canUseBuffer()); assert(!p.canWork()); assert(p.readDelay() > 0);
+  f.step({ idle:55, io:25 }); assert(!p.canUseBuffer());
+  f.step({ idle:10, user:90 }); assert(!p.canUseBuffer());
+  f.files.delete('/proc/stat'); f.step(); assert(!p.canUseBuffer()); assert(!p.canReclaimFaster());
+});
+
 test('an isolated moderate I/O spike paces shared reads and only consecutive spikes pause work', () => {
   const f = fixture(); f.pressure.status();
   const sample = io => f.step({ user: 20, idle: 80 - io, io });

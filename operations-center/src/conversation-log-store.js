@@ -88,7 +88,7 @@ class ConversationLogStore {
     this.capacityBasis = usedBytes ? 'custom' : 'physical';
     // The configured archive capacity is a physical footprint cap. The logical
     // quota remains available in storageUsage() for reporting and reconciliation.
-    this.usedBytes = usedBytes || (() => this.storageUsage().physicalBytes);
+    this.usedBytes = usedBytes || ((storage = this.storageUsage()) => storage.physicalBytes);
     this.lastContact = 0; this.lastError = null; this.collectorDropped = 0;
   }
   initialize() {
@@ -159,7 +159,7 @@ class ConversationLogStore {
     };
     const databaseBytes = size(''), walBytes = size('-wal'), shmBytes = size('-shm');
     const physicalBytes = databaseBytes + walBytes + shmBytes;
-    let reusableBytes = 0, accountingReady = false;
+    let reusableBytes = 0, freePageBytes = 0, accountingReady = false;
     try {
       const pageSize = this.db.pragma('page_size', { simple: true });
       const pages = this.db.pragma('page_count', { simple: true });
@@ -168,14 +168,29 @@ class ConversationLogStore {
         Number.isSafeInteger(pages) && pages >= 0 && Number.isSafeInteger(free) && free >= 0 && free <= pages) {
         // Include pending truncation after incremental vacuum; WAL and SHM remain fully charged.
         reusableBytes = Math.max(0, databaseBytes - (pages - free) * pageSize);
+        freePageBytes = Math.min(reusableBytes, free * pageSize);
         accountingReady = true;
       }
     } catch { /* Unavailable page statistics fall back to the full physical size. */ }
     const databaseChargedBytes = Math.max(0, databaseBytes - reusableBytes);
     const quotaBytes = databaseChargedBytes + walBytes + shmBytes;
     return { physicalBytes, databaseBytes, databaseChargedBytes, walBytes, shmBytes, reusableBytes,
-      quotaBytes, accountingReady,
+      quotaBytes, accountingReady, freePageBytes,
       breakdown: { databaseBytes, databaseChargedBytes, walBytes, shmBytes, reusableBytes, physicalBytes, quotaBytes } };
+  }
+  capacityPause(policy, bytes, { estimate = false, storage, freeBytes, capacityBytes } = {}) {
+    const limit = policy.capacity * 1024 ** 3;
+    let physicalGrowth = bytes;
+    if (this.capacityBasis === 'physical') {
+      storage ||= this.storageUsage();
+      if (storage.quotaBytes + bytes >= limit) return 'capacity';
+      // SQLite reuses real freelist pages. Only discount the speculative
+      // pre-encoding estimate, never WAL, pending truncation or a final write.
+      const reuse = estimate && storage.accountingReady && storage.freePageBytes >= bytes;
+      if (reuse) physicalGrowth = Math.min(bytes, 1048576);
+    }
+    if ((capacityBytes ?? this.usedBytes(storage)) + physicalGrowth >= limit) return 'capacity';
+    return (freeBytes ?? this.freeBytes()) - bytes < policy.reserve * 1024 ** 3 ? 'disk_reserve' : '';
   }
   metadataStatus() { return metadataStatus(this.db); }
   backfillMetadata() { return backfillMetadata(this.db); }
@@ -227,7 +242,7 @@ class ConversationLogStore {
     if (/^\d{1,16}$/.test(String(dropped)) && Number.isSafeInteger(Number(dropped))) this.collectorDropped = Number(dropped);
     this.lastContact = this.now(); const policy = this.policy();
     this.collectorVersion = collectorVersion === '2' ? 2 : 1;
-    const available = this.usedBytes() + 1048576 < policy.capacity * 1024 ** 3 && this.freeBytes() - 1048576 >= policy.reserve * 1024 ** 3;
+    const available = !this.capacityPause(policy, 1048576);
     if (!available) this.lastError = 'capacity';
     else if (this.lastError === 'capacity') this.lastError = null;
     return { version: policy.version, enabled: policy.enabled && available, excluded_user_ids: policy.excludedUserIds, max_body_bytes: policy.maxBodyBytes,
@@ -258,8 +273,9 @@ class ConversationLogStore {
     const existing = this.db.prepare('SELECT fingerprint FROM cl_records WHERE id=? UNION ALL SELECT fingerprint FROM cl_delivered_records WHERE id=? LIMIT 1').get(event.id,event.id);
     if (existing) { if (existing.fingerprint !== fingerprint) throw invalid('CONVERSATION_ID_CONFLICT', 409); return { ...ack, duplicate: true }; }
     if (deferred && this.db.prepare('SELECT COUNT(*) n FROM cl_processing').get().n >= 10000) return { accepted: false, reason: 'processor_busy' };
-    const canFit = bytes => this.usedBytes() + bytes < current.capacity * 1024 ** 3 && this.freeBytes() - bytes >= current.reserve * 1024 ** 3;
-    if (!canFit(rawBytes * (policy.mode === 'dual' ? 3 : 1.5) + 4096)) { this.lastError = 'capacity'; return { accepted: false, reason: 'capacity' }; }
+    if (this.capacityPause(current, rawBytes * (policy.mode === 'dual' ? 3 : 1.5) + 4096, { estimate: true })) {
+      this.lastError = 'capacity'; return { accepted: false, reason: 'capacity' };
+    }
     let original = null, masked = null, hits = [], warnings = [], reason = event.reason, processing_error = '';
     const limits = deferred || !checksEnabled ? null : this.processingLimits();
     const completion = deferred || !checksEnabled ? { upstream_status: 'unknown', upstream_evidence: '', completion_version: 0 } : inspectCompletion(raw, event, limits);
@@ -287,7 +303,7 @@ class ConversationLogStore {
       const queueProcessing = deferred && latest.backgroundCheckEnabled;
       const processingDisabled = !checksEnabled || !latest.backgroundCheckEnabled;
       if (queueProcessing && this.db.prepare('SELECT COUNT(*) n FROM cl_processing').get().n >= 10000) return { accepted: false, reason: 'processor_busy' };
-      if (this.usedBytes() + storedBytes >= latest.capacity * 1024 ** 3 || this.freeBytes() - storedBytes < latest.reserve * 1024 ** 3) {
+      if (this.capacityPause(latest, storedBytes)) {
         this.lastError = 'capacity'; return { accepted: false, reason: 'capacity' };
       }
       this.db.prepare(`INSERT INTO cl_records(id,request_id,user_id,key_id,account_id,session_id,at,duration_ms,
@@ -366,7 +382,7 @@ class ConversationLogStore {
       if (!permitted(latest)) { this.db.prepare('DELETE FROM cl_records WHERE id=?').run(id); return false; }
       // Reprocess with newly committed rules rather than publishing a stale masked copy.
       if (latest.version !== policy.version) { this.db.prepare('UPDATE cl_processing SET next_at=? WHERE record_id=?').run(this.now() + 1000, id); return false; }
-      if (masked && (this.usedBytes() + masked.length + 2048 >= latest.capacity * 1024 ** 3 || this.freeBytes() - masked.length - 2048 < latest.reserve * 1024 ** 3)) {
+      if (masked && this.capacityPause(latest, masked.length + 2048)) {
         errorCode = 'REDACTION_CAPACITY'; result = undefined; masked = null;
       }
       const original = result && row.mode === 'masked' && !result.warnings.length ? null : row.original;
@@ -417,7 +433,7 @@ class ConversationLogStore {
       const resultHits = result?.hits || [], resultWarnings = result?.warnings || [];
       const original = row.mode === 'masked' && !resultWarnings.length ? null : row.original;
       // Reserve space for the new encrypted copy before atomically removing a fallback source.
-      if (masked && (this.usedBytes() + masked.length + 2048 >= policy.capacity * 1024 ** 3 || this.freeBytes() - masked.length - 2048 < policy.reserve * 1024 ** 3)) {
+      if (masked && this.capacityPause(policy, masked.length + 2048)) {
         throw new AppError('CONVERSATION_RETRY_CAPACITY', '空间不足，已保留原文，请释放空间后重试', { status: 409 });
       }
       this.db.prepare(`UPDATE cl_records SET ${original ? '' : 'original=NULL,'}masked=?,hits=?,bytes=?,processing_error='',processing_policy_version=?,processed_at=?,redaction_version=?,redaction_policy_hash=?,inspection_warnings=? WHERE id=?`)
@@ -438,7 +454,7 @@ class ConversationLogStore {
     if (!source) return false;
     const ensureSpace = () => {
       const bytes = row.bytes + 4096;
-      if (this.usedBytes() + bytes >= policy.capacity * 1024 ** 3 || this.freeBytes() - bytes < policy.reserve * 1024 ** 3) {
+      if (this.capacityPause(policy, bytes)) {
         throw new AppError('CONVERSATION_RETRY_CAPACITY', '空间不足，已保留原记录，请释放空间后重试', { status: 409 });
       }
     };
@@ -553,11 +569,11 @@ class ConversationLogStore {
     const metadataIndex = this.metadataStatus();
     const counts = this.db.prepare("SELECT COUNT(*) records,COALESCE(SUM(bytes),0) bytes,COALESCE(SUM(complete=0),0) gaps,COALESCE(SUM((processing_error!='' AND processing_error!='PROCESSING_DISABLED') OR reason='redaction_failed'),0) processingFailures,COALESCE(SUM(processing_pending),0) processingPending FROM cl_record_metadata").get();
     if (!metadataIndex.ready) { counts.records = metadataIndex.total; counts.bytes = null; counts.gaps = null; counts.processingFailures = null; counts.processingPending = this.db.prepare('SELECT COUNT(*) n FROM cl_processing').get().n; }
-    const policy = this.policy(), storage = this.storageUsage(), capacityBytes = this.usedBytes(), freeBytes = this.freeBytes();
+    const policy = this.policy(), storage = this.storageUsage(), freeBytes = this.freeBytes();
+    const capacityBytes = this.usedBytes(storage);
     storage.capacityBytes = capacityBytes;
     storage.capacityBasis = this.capacityBasis;
-    storage.pauseReason = capacityBytes + 1048576 >= policy.capacity * 1024 ** 3 ? 'capacity'
-      : freeBytes - 1048576 < policy.reserve * 1024 ** 3 ? 'disk_reserve' : '';
+    storage.pauseReason = this.capacityPause(policy, 1048576, { storage, freeBytes, capacityBytes });
     return { ...counts, metadataIndex, ...this.liveStatus(), redactionVersion: REDACTION_VERSION, policy, diskBytes: storage.physicalBytes, storage, freeBytes, timezone: this.timezone,
       coverage: ['HTTP JSON / SSE (including TLS fingerprint and transport fallbacks)', 'OpenAI pooled WebSocket / passthrough messages'],
       limitations: ['Only bytes consumed by the gateway are observed; early close is marked incomplete.', 'Queue/process failure can lose archives; this archive does not control inference or billing.'] };

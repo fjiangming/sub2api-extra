@@ -26,7 +26,8 @@ class JsonlPriority {
     const now = this.store.now();
     if (this.version === policy.version && now < this.nextSample) return;
     const archive = this.store.archive, usage = archive.storageUsage();
-    const ratio = usage.quotaBytes / (archive.policy().capacity * 1024 ** 3);
+    // A large freelist can hide a nearly full physical file from the planner.
+    const ratio = Math.max(usage.physicalBytes, usage.quotaBytes) / (archive.policy().capacity * 1024 ** 3);
     const period = ratio >= .95 ? 10 : ratio >= .85 ? 8 : ratio >= .75 ? 4 : ratio >= .60 ? 2 : 0;
     if (this.version !== policy.version || !period) {
       this.plan = null;

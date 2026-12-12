@@ -137,9 +137,11 @@ class ConversationPushCleanupStore {
     try {
       this.db.pragma('busy_timeout = 0');
       this.db.pragma(`incremental_vacuum(${Math.max(1, Math.min(1024, Math.trunc(pages)))})`);
-      this.db.pragma('wal_checkpoint(PASSIVE)');
-      this.db.pragma('wal_checkpoint(TRUNCATE)');
-      return true;
+      // SQLite reports a blocked checkpoint as a result row, not necessarily
+      // an exception. Do not try to truncate while a reader pins WAL frames.
+      const [passive] = this.db.pragma('wal_checkpoint(PASSIVE)');
+      if (passive.busy || passive.checkpointed < passive.log) return false;
+      return this.db.pragma('wal_checkpoint(TRUNCATE)', { simple: true }) === 0;
     } catch (error) {
       if (/^SQLITE_(?:BUSY|LOCKED)/.test(error.code || '')) return false;
       throw error;

@@ -54,18 +54,21 @@ function jsonlBytes(envelope) {
 
 const EMPTY_V4_BYTES = jsonlBytes({ request_id: '0'.repeat(32), request: '', response: '' });
 const MAX_SIZE_HINT_INPUT = 16 * 1024 ** 2;
-const escapeExtra = new Uint8Array(256);
-escapeExtra.fill(5, 0, 32); // Six-byte JSON escapes for control characters.
-for (const byte of [8, 9, 10, 12, 13, 34, 92]) escapeExtra[byte] = 1;
+const COUNT_CHUNK = 64 * 1024;
 
 function originalV4JsonlBytes(event, raw) {
   const length = raw.request.length + raw.response.length;
   if (length > MAX_SIZE_HINT_INPUT || raw.frames.length || !['JSON', 'SSE'].includes(event.protocol) ||
     (event.encoding && event.encoding !== 'identity') || !/^[a-f0-9]{32}$/.test(event.request_id) ||
     !isUtf8(raw.request) || !isUtf8(raw.response)) return 0;
-  let bytes = EMPTY_V4_BYTES + length;
+  let bytes = EMPTY_V4_BYTES;
+  // JSON escapes only ASCII bytes in valid UTF-8. Map each byte to one
+  // Latin-1 code unit for counting, even across split UTF-8 sequences.
   for (const body of [raw.request, raw.response]) {
-    for (let index = 0; index < body.length; index++) bytes += escapeExtra[body[index]];
+    const buffer = Buffer.isBuffer(body) ? body : Buffer.from(body);
+    for (let offset = 0; offset < buffer.length; offset += COUNT_CHUNK) {
+      bytes += JSON.stringify(buffer.toString('latin1', offset, offset + COUNT_CHUNK)).length - 2;
+    }
   }
   return bytes;
 }

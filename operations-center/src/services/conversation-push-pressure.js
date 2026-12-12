@@ -14,6 +14,7 @@ class ConversationPushPressure {
     this.platform = platform; this.readFile = readFile; this.now = now;
     this.readSettings = readSettings; this.rules = null; this.highSamples = 0;
     this.throttled = false; this.waitPercent = null; this.nextReadAt = 0;
+    this.lightOnly = false; this.quietSamples = 0;
     this.nextAt = 0; this.reason = ''; this.previous = null; this.recovered = 0;
   }
   status() {
@@ -23,7 +24,7 @@ class ConversationPushPressure {
       const settings = this.readSettings();
       if (!this.rules || settings.version !== this.rules.version) {
         this.rules = parseIoPressure(settings);
-        this.highSamples = 0; this.recovered = 0;
+        this.highSamples = 0; this.recovered = 0; this.quietSamples = 0;
       }
       const values = this.readFile('/proc/stat').split('\n', 1)[0].trim().split(/\s+/);
       const ticks = values.slice(1, 9).map(Number), mem = this.readFile('/proc/meminfo');
@@ -51,13 +52,19 @@ class ConversationPushPressure {
       else if (!this.reason || healthy && ++this.recovered >= 2) { this.reason = ''; this.recovered = 0; }
       else if (!healthy) this.recovered = 0;
       this.throttled = Boolean(high && !this.reason);
+      this.lightOnly = this.reason === 'io_pressure' && valid && ioPercent < this.rules.criticalPercent &&
+        cpu < 0.75 && steal < 0.05 && hostAvailable >= Math.max(384 * MiB, totalMemory * 0.05) && memory >= 192 * MiB;
+      this.quietSamples = healthy && cpu < 0.65 && !this.reason ? Math.min(3, this.quietSamples + 1) : 0;
     } catch {
+      this.lightOnly = false; this.quietSamples = 0;
       this.reason = 'resource_unavailable'; this.recovered = 0; this.highSamples = 0;
       this.throttled = false; this.waitPercent = null;
     }
     return this.reason;
   }
   canWork() { return !this.status(); }
+  canUseBuffer() { return this.canWork() || this.lightOnly; }
+  canReclaimFaster() { return this.canWork() && this.quietSamples >= 3; }
   // The collector and both upload slots share one budget for starting local payload reads.
   readDelay() {
     if (this.status()) return SLOW_READ_INTERVAL_MS;

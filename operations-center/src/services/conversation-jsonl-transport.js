@@ -69,7 +69,7 @@ async function session(transport, policy, outerSignal, guard, operation) {
 
 async function sendJsonl(transport, policy, file, envelopes, signal, {
   guard = () => {}, onCreated = () => {}, beforeComplete = () => {}, checkpoint = async () => {},
-  restoredParts = [], onReplayPart = () => {}, onPart = () => {}, streaming = false, getFile = () => file
+  bufferCheckpoint = checkpoint, restoredParts = [], onReplayPart = () => {}, onPart = () => {}, streaming = false, getFile = () => file
 } = {}) {
   const rate = (policy.s3.jsonl?.uploadMiBPerSecond ?? 2) * 1024 ** 2;
   return session(transport, policy, signal, guard, async request => {
@@ -90,7 +90,7 @@ async function sendJsonl(transport, policy, file, envelopes, signal, {
     const upload = { ...target, UploadId: uploadId }, parts = [], hash = crypto.createHash('sha256');
     const buffer = Buffer.allocUnsafe(PART_BYTES); let offset = 0, bytes = 0, records = 0, sinceYield = 0;
     const sendPart = async () => {
-      await checkpoint(); await guard();
+      await bufferCheckpoint(); await guard();
       const current = getFile() || file;
       if (streaming && offset < PART_BYTES && (!current.sealed_at || bytes !== current.bytes)) throw failure('UPLOAD_STALLED', true);
       const body = buffer.subarray(0, offset), checksum = crypto.createHash('sha256').update(body).digest('base64'), number = parts.length + 1;
@@ -104,7 +104,7 @@ async function sendJsonl(transport, policy, file, envelopes, signal, {
         // Retain this bounded buffer across transient failures instead of
         // rereading and decrypting the entire confirmed prefix for each retry.
         for (let attempt = 0; attempt < PART_ATTEMPTS; attempt++) {
-          await checkpoint(); await guard();
+          await bufferCheckpoint(); await guard();
           const stream = pacedBody(body, rate, signal);
           try {
             const part = await request(new UploadPartCommand({ ...upload, PartNumber: number, Body: stream, ContentLength: body.length, ChecksumSHA256: checksum }),
@@ -117,7 +117,7 @@ async function sendJsonl(transport, policy, file, envelopes, signal, {
               !['TIMEOUT', 'NETWORK_FAILED', 'HTTP_REJECTED'].includes(result.errorCode)) throw error;
           } finally { stream.destroy(); }
           if (etag) break;
-          await checkpoint();
+          await bufferCheckpoint();
           await delay(PART_RETRY_MS * 2 ** attempt, signal);
         }
         await onPart({ number, bytes: body.length, etag, sha256: checksum }, uploadId);
@@ -125,7 +125,7 @@ async function sendJsonl(transport, policy, file, envelopes, signal, {
       parts.push({ PartNumber: number, ETag: etag, ChecksumSHA256: checksum }); offset = 0;
     };
     for await (let envelope of envelopes) {
-      await checkpoint(); await guard(); records++;
+      await bufferCheckpoint(); await guard(); records++;
       const current = getFile() || file;
       for (const chunk of jsonlChunks(deliveryBody(envelope))) {
         const source = Buffer.from(chunk); hash.update(source); bytes += source.length;
@@ -136,7 +136,7 @@ async function sendJsonl(transport, policy, file, envelopes, signal, {
           if (offset === buffer.length) await sendPart();
         }
         sinceYield += source.length;
-        if (sinceYield >= 262144) { sinceYield = 0; await new Promise(resolve => setImmediate(resolve)); await checkpoint(); }
+        if (sinceYield >= 262144) { sinceYield = 0; await new Promise(resolve => setImmediate(resolve)); await bufferCheckpoint(); }
       }
       envelope = null;
     }

@@ -29,6 +29,8 @@ process.once('message', settings => {
         catch { return false; }
       },
       canJsonlWork: priorityAvailable,
+      canUseBuffer: () => Date.now() < priorityUntil && pressure.canUseBuffer(),
+      canReclaimFaster: () => pressure.canReclaimFaster(),
       canCleanup: () => Date.now() < cleanupUntil && pressure.canWork() && !pressure.throttled });
     const report = () => {
       if (!process.connected) return;

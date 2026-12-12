@@ -79,7 +79,8 @@ test('upgrade keeps the old cursor, open members and acknowledged parts while mi
   assert(f.jsonl.assignOne()); // The old pending row has no size hint.
   f.store.ingest(fresh); f.enqueue(); assert(f.jsonl.assignOne());
   assert.equal(f.jsonl.get(tail.id).records,3);
-  assert.equal(f.push.db.prepare('SELECT record_id FROM cl_jsonl_original_sizes').get().record_id,fresh.id);
+  assert.deepEqual(f.push.db.prepare('SELECT record_id FROM cl_jsonl_original_sizes ORDER BY record_id').pluck().all(),
+    [pending.id, fresh.id].sort());
   hold = false; f.advance();
   for (let i=0; i<4 && receiver.completed.length<2; i++) await f.service.jsonl.tick();
   assert.equal(receiver.completed.length,2); assert.equal(f.push.billing.report().summary.files,2);
@@ -536,6 +537,26 @@ test('a busy planning read leaves the job pending without consuming attempts or 
   const job = f.push.db.prepare('SELECT * FROM cl_push_jobs WHERE record_id=?').get(row.id);
   assert.equal(job.status, 'pending'); assert.equal(job.attempts, 0); assert.equal(job.error_code, '');
   assert(f.jsonl.assignOne()); assert.equal(f.push.list().items[0].status, 'buffered');
+});
+
+test('buffer-only permission finishes a prepared record but waits to complete the multipart object', async t => {
+  let allowed = true;
+  const receiver = await s3Receiver({ beforeRequest: entry => {
+    if (entry.method === 'PUT' && entry.query.get('partNumber') === '1') allowed = false;
+  } });
+  t.after(() => receiver.close());
+  const f = setup(t, receiver, { canWork: () => allowed, canUseBuffer: () => true });
+  const row = large(f, 'buffer-only');
+  const sending = f.service.jsonl.tick();
+  try {
+    await until(() => f.jsonl.list().files[0]?.uploaded_parts === 2);
+    assert.equal(receiver.completed.length, 0);
+    assert.notEqual(f.jsonl.list().files[0].status, 'sent');
+    assert.equal(f.push.cleanup.step().deleted, false);
+  } finally { allowed = true; await sending; }
+  assert.equal(receiver.completed.length, 1);
+  assert.equal(puts(receiver).length, 2);
+  assert.equal(JSON.parse(receiver.completed[0].body.toString()).request_id, row.request_id);
 });
 
 test('turning off collection mid-upload leaves the active lease intact and completes without retrying any part', async t => {

@@ -109,6 +109,21 @@ test('an empty or memory-deferred queue returns to the idle cadence instead of r
   assert.deepEqual(job, { status: 'pending', error_code: 'EXPORT_MEMORY', attempts: 0 });
 });
 
+test('a buffered-only turn admits one indexed job, then waits for disk permission for legacy bodies', async t => {
+  const f = setup(t); f.add(3); f.allow(false);
+  f.jsonl.canUseBuffer = () => true;
+  const delivery = f.push.delivery.bind(f.push); let reads = 0;
+  f.push.delivery = (...args) => { reads++; return delivery(...args); };
+  assert(await f.jsonl.collect());
+  assert.equal(f.buffered(), 1); assert.equal(reads, 0);
+  assert.equal(f.delays.at(-1), 1000);
+  f.push.db.prepare('DELETE FROM cl_jsonl_original_sizes').run();
+  f.next(); assert.equal(await f.jsonl.collect(), false);
+  assert.equal(f.buffered(), 1); assert.equal(reads, 0);
+  f.allow(true); f.next(); assert(await f.jsonl.collect());
+  assert.equal(f.buffered(), 3); assert.equal(reads, 2);
+});
+
 test('host pressure pauses real aggregation and recovers without altering the capture or push policies', async t => {
   const f = setup(t); f.add(); const policies = [f.store.policy(), f.push.policy()]; let ticks = 0, probeNow = 0;
   const pressure = new ConversationPushPressure({ platform: 'linux', now: () => probeNow, readFile: path => {

@@ -33,6 +33,7 @@ class ConversationJsonlService {
     const requestedConcurrency = Number(options?.uploadConcurrency ?? DEFAULT_UPLOAD_CONCURRENCY);
     this.uploadConcurrency = Number.isSafeInteger(requestedConcurrency) ? Math.max(1, Math.min(MAX_UPLOAD_CONCURRENCY, requestedConcurrency)) : DEFAULT_UPLOAD_CONCURRENCY;
     this.canWork = options?.canWork || (() => true);
+    this.canUseBuffer = options?.canUseBuffer || (() => this.canWork());
     this.readDelay = options?.readDelay || (() => 0);
     this.abortGraceMs = options?.abortGraceMs ?? 5000;
     this.archiveRetryMs = options?.archiveRetryMs ?? 5000;
@@ -126,7 +127,8 @@ class ConversationJsonlService {
     if (this.stopping) return Promise.resolve(false);
     const started = this.collectionNow();
     if (this.timer && started < this.nextCollectionAt) return Promise.resolve(false);
-    if (!this.canWork()) {
+    const metadataOnly = !this.canWork();
+    if (metadataOnly && !this.canUseBuffer()) {
       this.nextCollectionAt = started + COLLECTION_IDLE_MS; this._scheduleCollection(COLLECTION_IDLE_MS);
       return Promise.resolve(false);
     }
@@ -138,6 +140,11 @@ class ConversationJsonlService {
     this.collecting = (async () => {
       this._acquireBusyTimeout();
       try {
+        if (metadataOnly) {
+          // At most one indexed assignment per idle turn. No payload, rollover
+          // scan, new upload or cleanup while ordinary archive work is paused.
+          return this.canUseBuffer() && this.store.assignOne({ metadataOnly: true });
+        }
         const managed = Boolean(this.timer), duringUpload = this._activeCount() > 0;
         if (!duringUpload && (!managed || started >= this.nextReconcileAt)) {
           this.nextReconcileAt = started + COLLECTION_IDLE_MS; this.store.reconcile();
@@ -207,6 +214,8 @@ class ConversationJsonlService {
     const guard = () => local(() => {});
     const checkpoint = () => waitForTurn({ canWork: this.canWork, guard, signal: controller.signal,
       onPause: reason => local(() => this.store.pause(file, reason)) });
+    const bufferCheckpoint = () => waitForTurn({ canWork: this.canUseBuffer, guard, signal: controller.signal,
+      onPause: reason => local(() => this.store.pause(file, reason)) });
     // Acquire the read slot inside each SQLite retry, immediately before preparing the record.
     const readPayload = action => local(async () => {
       for (;;) {
@@ -270,7 +279,7 @@ class ConversationJsonlService {
         catch (error) { throw localFailure(error); }
       }
       const result = await this.transport.sendJsonl(policy, file, envelopes(), controller.signal, {
-        guard, checkpoint, restoredParts: await local(() => this.store.parts(file)),
+        guard, checkpoint, bufferCheckpoint, restoredParts: await local(() => this.store.parts(file)),
         streaming, getFile: () => store.get(file.id),
         onReplayPart: number => { active.verifiedParts = number; },
         onCreated: id => { createdUploadId = id; return local(() => { if (!this.store.uploadId(file, id)) throw failure('DELIVERY_INVALIDATED', true); }); },

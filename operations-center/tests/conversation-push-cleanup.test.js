@@ -392,6 +392,19 @@ test('background reclamation releases quota and physical pages without a full VA
   assert(f.store.storageUsage().physicalBytes < before.physicalBytes);
 });
 
+test('a pinned WAL reports contention and restores the original busy timeout', t => {
+  const f = setup(t), db = f.store.db, timeout = db.pragma('busy_timeout',{simple:true});
+  const reader = new Database(f.store.file, { readonly:true });
+  try {
+    reader.exec('BEGIN');
+    reader.prepare('SELECT count(*) FROM cl_records').get();
+    assert(f.store.ingest(event('pinned-wal')).accepted);
+    assert.equal(f.push.cleanup.reclaim(), false);
+    assert.equal(db.pragma('busy_timeout',{simple:true}), timeout);
+  } finally { reader.close(); }
+  assert.equal(f.push.cleanup.reclaim(), true);
+});
+
 test('physical shrinking runs in bounded slices during an active delivery', async t => {
   const f = setup(t), [sent] = await deliveredRows(f, 1, {
     request: Buffer.from(JSON.stringify({ input: 'x'.repeat(2 * 1024 ** 2) })).toString('base64')
@@ -446,6 +459,29 @@ test('reclaim intervals and page limits follow physical usage, not the smaller a
     f.advance(1); f.service.reclaimWhenIdle();
     assert.deepEqual(calls.splice(0), [pages]);
   }
+});
+
+test('accelerated reclaim needs quiet resources and a large freelist, and backs off after contention', t => {
+  const f = setup(t), calls = [];
+  const row = event('reclaim-quiet', { request: Buffer.alloc(4*1024**2,65).toString('base64') });
+  assert(f.store.ingest(row).accepted);
+  f.store.db.prepare('DELETE FROM cl_records WHERE id=?').run(row.id);
+  const capacity = f.store.policy().capacity * 1024**3;
+  let quiet = false, freePageBytes = 96 * 1024**2;
+  f.service.canReclaimFaster = () => quiet;
+  f.store.storageUsage = () => ({ physicalBytes: capacity * .98, freePageBytes });
+  f.push.cleanup.reclaim = options => { calls.push(options.pages); return calls.length !== 2; };
+  const step = ms => { f.advance(ms); f.service.reclaimWhenIdle(); };
+  step(0); step(500); assert.equal(calls.length, 0);
+  quiet = true;
+  step(1); step(499); assert.deepEqual(calls, [1024]);
+  step(1); assert.deepEqual(calls, [1024, 1024]);
+  step(500); assert.equal(calls.length, 2);
+  step(1500); assert.equal(calls.length, 3);
+  step(30000); assert.equal(calls.length, 4);
+  freePageBytes = 1024;
+  step(500); assert.equal(calls.length, 4);
+  step(1500); assert.equal(calls.length, 5);
 });
 
 test('high-water reclaim accumulates permission across short interruptions but never runs under a reader or catches up in bursts', t => {

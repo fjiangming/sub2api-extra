@@ -30,7 +30,8 @@ function setup(t) {
 test('v4 original sizes match the UTF-8 wire serializer across escapes and chunk boundaries', () => {
   const meta = { protocol:'SSE', encoding:'identity', request_id:'0'.repeat(32) };
   const text = String.fromCharCode(...Array.from({length:128}, (_,i) => i)) + '\ufeff\u2028\u2029\u4e2d\ud83c\udf10';
-  for (const [request,response] of [['',''], [text,text], ['x'.repeat(16383) + '\ud83c\udf10',text.repeat(135)]]) {
+  for (const [request,response] of [['',''], [text,text], ['x'.repeat(16383) + '\ud83c\udf10',text.repeat(135)],
+    ['x'.repeat(65535) + '\u4e2d' + text, text.repeat(900)]]) {
     const raw = {request:Buffer.from(request),response:Buffer.from(response),frames:[]};
     const body = {request_id:meta.request_id, request, response};
     assert.equal(originalV4JsonlBytes(meta,raw), Buffer.byteLength(JSON.stringify(body)+'\n'));
@@ -62,11 +63,14 @@ for (const indexed of [true,false]) test(`large v4 original with indexed size ${
   };
   assert(f.jsonl.assignOne()); const file = f.jsonl.get(f.jsonl.list().files[0].id), output = [];
   assert.equal(payloadReads,indexed ? 0 : 1);
+  const hint = f.push.db.prepare('SELECT v4_bytes FROM cl_jsonl_original_sizes WHERE record_id=?').get(row.id);
+  assert.equal(hint.v4_bytes, jsonlBytes(expected));
+  assert.equal(f.push.indexedOriginalPlan(job, f.push.metadata(row.id).fingerprint, () => Infinity).bytes, file.bytes);
   const member = f.push.db.prepare('SELECT metadata FROM cl_push_jsonl_members WHERE job_id=?').get(job.id);
   assert.deepEqual(f.store.open(member.metadata,'jsonl-metadata:'+job.id),expectedMetadata);
   for await (const envelope of f.jsonl.envelopes(file, () => {})) output.push(deliveryBody(envelope));
   assert.deepEqual(output, [expected]); assert.equal(file.bytes, jsonlBytes(expected));
-  assert.equal(payloadReads, indexed ? 1 : 2); assert.equal(headerReads, 2); assert.equal(lateReads, 0);
+  assert.equal(payloadReads, indexed ? 1 : 2); assert.equal(headerReads, 3); assert.equal(lateReads, 0);
   assert.equal(output[0].request, Buffer.from(row.request, 'base64').toString());
 });
 

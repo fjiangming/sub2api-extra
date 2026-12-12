@@ -64,6 +64,19 @@ test('clearing an archive does not bypass a physical capacity cap while the file
   assert.equal(f.store.status().records, 0);
 });
 
+test('only verified free pages relax size estimates; the real write, WAL and reserve remain capped', t => {
+  const { f, space, policy, gib, mib } = capacityFixture(t);
+  const store = f.store;
+  const storage = { ...store.storageUsage(), physicalBytes: gib - 2*mib, quotaBytes: gib - 7*mib };
+  assert(storage.freePageBytes >= 3*mib);
+  assert.equal(store.capacityPause(policy, 3*mib, {storage, estimate:true}), '');
+  assert.equal(store.capacityPause(policy, 3*mib, {storage}), 'capacity');
+  assert.equal(store.capacityPause(policy, 3*mib, {storage:{...storage,freePageBytes:0},estimate:true}), 'capacity');
+  assert.equal(store.capacityPause(policy, 3*mib, {storage:{...storage,accountingReady:false},estimate:true}), 'capacity');
+  space.free = policy.reserve*gib;
+  assert.equal(store.capacityPause(policy, 3*mib, {storage, estimate:true}), 'disk_reserve');
+});
+
 test('reusable pages never bypass WAL accounting or the actual free-disk reserve', t => {
   const { f, space, policy, gib } = capacityFixture(t);
   space.wal = gib;

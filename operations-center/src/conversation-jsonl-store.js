@@ -87,11 +87,12 @@ class ConversationJsonlStore {
     this.db.prepare(`UPDATE cl_push_jobs SET status=?,attempts=?,error_code=?,next_at=?,updated_at=? WHERE id=? AND status='pending'`)
       .run(memory || retryable && attempts < policy.maxAttempts ? 'pending' : 'failed', attempts, code, this.now() + policy.retrySeconds * 1000, this.now(), job.id);
   }
-  assignOne({ canRead = () => true } = {}) {
+  assignOne({ canRead = () => true, metadataOnly = false } = {}) {
     const currentPolicy = this.push.policy(); if (!this.enabled(currentPolicy)) return false;
     const ids=targets(currentPolicy).filter(item=>item.type==='s3'&&item.format==='jsonl').map(item=>item.id);
-    const job = this.priority.next(currentPolicy) || this.db.prepare(`SELECT * FROM cl_push_jobs INDEXED BY cl_push_jsonl_pending WHERE destination IN (${ids.map(()=>'?').join(',')}) AND status='pending' AND next_at<=? ORDER BY created_at,id LIMIT 1`).get(...ids,this.now());
+    const job = (!metadataOnly && this.priority.next(currentPolicy)) || this.db.prepare(`SELECT * FROM cl_push_jobs INDEXED BY cl_push_jsonl_pending WHERE destination IN (${ids.map(()=>'?').join(',')}) AND status='pending' AND next_at<=? ORDER BY created_at,id LIMIT 1`).get(...ids,this.now());
     if (!job) return false;
+    if (metadataOnly && !this.db.prepare('SELECT 1 FROM cl_jsonl_original_sizes WHERE record_id=?').get(job.record_id)) return false;
     const policy=targetPolicy(currentPolicy,job.destination);
     const valid = this.push.validJob(job, policy);
     if(valid.paused)return false;
@@ -99,18 +100,20 @@ class ConversationJsonlStore {
       this.db.prepare("UPDATE cl_push_jobs SET status='cancelled',error_code=?,updated_at=? WHERE id=? AND status='pending'").run(valid.cancel, this.now(), job.id);
       return true;
     }
-    if (!canRead()) return false;
+    if (!metadataOnly && !canRead()) return false;
     const limit = this.maxFileBytes ?? policy.s3.jsonl.maxFileBytes;
-    let envelope, bytes, indexed;
+    let envelope, bytes, indexed, dataVersion;
     try {
       indexed = this.push.indexedOriginalPlan(job, valid.row.fingerprint, this.memoryBudget);
       if (indexed && indexed.bytes <= limit) {
         envelope = indexed.envelope;
         bytes = indexed.bytes;
       } else {
+        if (metadataOnly) return false;
         indexed = null;
-        envelope = this.push.delivery(job,undefined,this.memoryBudget,{compactMetadata:true});
-        bytes = jsonlBytes(deliveryBody(envelope));
+        dataVersion = this.db.pragma('data_version', {simple:true});
+        envelope = this.push.delivery(job,undefined,this.memoryBudget,{compactMetadata:true,measureOriginal:true});
+        bytes = envelope.measuredBytes || jsonlBytes(deliveryBody(envelope));
       }
     }
     catch (error) {
@@ -133,6 +136,14 @@ class ConversationJsonlStore {
       if (indexed && (current.delivery_source || current.frozen || !this.db.prepare(
         'SELECT 1 FROM cl_jsonl_original_sizes WHERE record_id=? AND fingerprint=? AND v4_bytes=?'
       ).get(job.record_id, latest.row.fingerprint, bytes))) return true;
+      if (envelope.measuredBytes) {
+        if (current.delivery_source || current.frozen || latest.row.fingerprint !== valid.row.fingerprint) return true;
+        // Never resurrect a hint invalidated by another writer during measurement.
+        if (this.db.pragma('data_version', {simple:true}) === dataVersion) {
+          this.db.prepare('INSERT OR IGNORE INTO cl_jsonl_original_sizes(record_id,fingerprint,v4_bytes) VALUES(?,?,?)')
+            .run(job.record_id, latest.row.fingerprint, bytes);
+        }
+      }
       let file = this.db.prepare("SELECT * FROM cl_push_jsonl_files WHERE destination=? AND target_hash=? AND source=? AND model=? AND day=? AND status IN ('open','streaming') AND sealed_at=0 AND (upload_id='' OR upload_version=1) ORDER BY CASE status WHEN 'streaming' THEN 0 ELSE 1 END,created_at,id LIMIT 1")
         .get(job.destination,job.target_hash, job.source, envelope.metadata.model, day);
       if (file && (file.envelope_version !== job.envelope_version ||

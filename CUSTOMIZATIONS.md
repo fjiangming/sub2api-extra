@@ -1,5 +1,16 @@
 # 个性化功能维护台账
 
+## 2026-12-12 运营中心对话日志按物理压力补卷、旧原文计长与低负载回收
+
+- `operations-center/src/conversation-log-store.js`、`src/services/conversation-jsonl-priority.js`：统一保存、处理和容量状态检查。仅当确认可复用空闲页足够时才放宽编码前的估算，不抵消 WAL、待截断空间或最终写入检查。按物理占用和计入容量两者中较高值安排优先补卷，保留物理容量、磁盘预留、普通队列配额、10 GB 上限及既有封卷规则。
+- `src/conversation-push-store.js`、`src/conversation-jsonl-store.js`：待汇总的旧 v4 原文在正常读取、解密后，符合既有精确行长条件时直接按字节计算，不再为计长完整序列化。入卷事务复核任务、副本和指纹，没有其他连接提交变更才补记行长。沿用既有索引和失效触发器，已入卷成员、旧版输出、冻结副本和确认分片不重建，不批量回扫历史。
+- `src/services/conversation-push-pressure.js`、`conversation-push-worker.js`、`conversation-push-service.js`、`conversation-jsonl-service.js`、`conversation-jsonl-transport.js`：仅 I/O 暂停且未达到立即暂停线、其他资源健康且前台许可时，最多每秒接收一条已有精确行长的队首任务并允许发送内存中已读记录。新正文、整卷确认和后续清理仍须普通许可。物理占用达到 95%、空闲页至少 64 MiB、连续三次采样健康且 CPU 低于 65% 后可每 500ms 回收一小批，仍不超过 1024 页。`src/conversation-push-cleanup-store.js` 识别 WAL 读锁与未完成检查点，遇锁或回收超过 50ms 时 30 秒内不再提速。
+- `tests/conversation-clear.test.js`、`conversation-jsonl-planning.test.js`、`conversation-jsonl-priority.test.js`、`conversation-jsonl-resume.test.js`、`conversation-jsonl-scheduling.test.js`、`conversation-push-cleanup.test.js`、`conversation-push-pressure.test.js`：覆盖物理容量和空闲页、旧任务按需补记、升级断点和计费、分片与整卷确认分离、压力分级、加速退避及真实读事务阻挡 WAL。同步 `docs/conversation-jsonl-push.md`、`docs/conversation-logs.md`、`docs/conversation-space-recovery.md`。
+
+- `src/services/conversation-jsonl-format.js` 对已验证的 UTF-8 原文按 64 KiB 分块计数，借用单字节映射和运行时 JSON 转义计算长度，不改变传输编码。`tests/conversation-jsonl-planning.test.js` 增补多字节字符跨块验证。
+
+验证：对话日志全套 646 项和 `npm run check` 通过，最后调整分块计长后复测接收、优先调度、计长和断点恢复 89 项及 `npm run check:conversation-jsonl` 通过。本地同一批 6 条未索引原文两条路径均得到 49,920,960 字节，首次计长耗时未呈现稳定降幅，后续命中行长可以免去入卷正文读取。未部署服务器。
+
 ## 2026-12-12 降智检测升级 Fingerpoint SDK 至 0.2.2
 
 - `degradation-detector/package.json`、`package-lock.json`、`README.md`：将官方 `lmfpd-sdk` 从 `0.2.0` 固定升级至 `0.2.2` 并同步说明，其他依赖不变。SDK 仍随服务镜像发布，参考数据独立更新。
