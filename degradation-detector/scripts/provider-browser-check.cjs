@@ -493,8 +493,8 @@ async function main() {
       await page.locator('[data-ai-platform="openai"]').click(); await page.unroute('**/api/provider-results?channel=testllm', mixedTestOptions);
       await page.locator('#refresh-button').click(); await page.waitForFunction(() => document.querySelectorAll('.p-table tbody tr').length === 1);
       await testColumns(page, 'openai', ['iq_test', 'cache_test', 'thinking_test']);
-      const denied = await page.evaluate(async () => Promise.all(['/admin/config', '/admin/provider-config.js', '/api/admin/provider-config'].map(url => fetch(url).then(response => response.status))));
-      assert.deepEqual(denied, [403, 403, 403]); await reader.close();
+      const denied = await page.evaluate(async () => Promise.all(['/admin/config', '/admin/provider-config.js', '/api/admin/provider-config', '/api/admin/provider-queue'].map(url => fetch(url).then(response => response.status))));
+      assert.deepEqual(denied, [403, 403, 403, 403]); await reader.close();
 
       const adminContext = await browser.newContext(options); const admin = await adminContext.newPage(); watch(admin);
       await admin.goto(`${preview.baseUrl}/admin/config?demo=1`); await admin.locator('#pc-platform-form').waitFor();
@@ -516,6 +516,18 @@ async function main() {
       assert.equal(await admin.locator('#pc-provider-form [name="artwork_retention"]').inputValue(), '20');
       assert.equal(await admin.locator('[data-pc-platform]').count(), 4);
       const form = admin.locator('#pc-platform-form'); const modal = admin.locator('#pc-group-dialog'); const store = preview.runtime.providerStore;
+      const total = admin.locator('#pc-queue-form [name="total_concurrency"]');
+      const priority = admin.locator('#pc-queue-form [name="manual_priority"]');
+      const refresh = admin.locator('#pc-queue-form [name="queue_refresh_seconds"]');
+      const queueDefaults = require('../src/provider-queue.json').defaults;
+      assert.equal(await total.inputValue(), String(queueDefaults.total_concurrency));
+      assert.equal(await priority.isChecked(), queueDefaults.manual_priority);
+      await total.fill('0'); assert(!await total.evaluate(input => input.checkValidity()));
+      await total.fill('6'); await refresh.fill('3'); await priority.uncheck();
+      await form.locator('.pc-advanced summary').click();
+      await form.locator('[name="concurrency"]').fill('7');
+      assert.equal(await form.locator('#pc-effective-concurrency').innerText(), '6');
+      await form.locator('.pc-advanced summary').click();
       const sharedCreative = form.locator('[data-pc-test-params="creative"]'), sharedCandy = form.locator('[data-pc-test-params="candy"]'), sharedPelican = form.locator('[data-pc-test-params="pelican"]');
       assert.equal(await form.locator('[name="protocol"]').count(), 0); assert.equal(await form.locator('[name="cache_test"]').count(), 0);
       const originalKeys = store.db.prepare('SELECT * FROM degradation_provider_group_keys ORDER BY group_id,platform').all();
@@ -530,9 +542,13 @@ async function main() {
       assert.equal(await prompt.count(), 0); assert.match(await questionPanel.innerText(), /分组专用 Key/);
       await fit(admin); await shot(admin, `${layout.name}-admin-pelican-platform-question`);
       let result = await save(admin);
+      assert.equal(result.total_concurrency, 6); assert.equal(result.manual_priority, false);
+      assert.equal(result.queue_refresh_seconds, 3);
+      assert.equal(result.provider_platforms.find(scope => scope.provider === 'manxue' && scope.id === 'openai').concurrency, 7);
       assert.equal(result.providers.manxue.pelican_mode, 'remote_pelican');
       assert.equal(result.providers.manxue.pelican_prompt, customPrompt);
       await admin.reload(); await questionPanel.getByRole('radio', { name: '满血 AI 出题' }).waitFor();
+      assert.equal(await total.inputValue(), '6'); assert.equal(await priority.isChecked(), false);
       assert(await questionPanel.getByRole('radio', { name: '满血 AI 出题' }).isChecked());
       assert.equal(result.provider_platforms.length, 6);
       assert.deepEqual(store.db.prepare('SELECT * FROM degradation_provider_group_keys WHERE key_cipher IS NOT NULL ORDER BY group_id,platform').all(), originalKeys);
@@ -552,6 +568,7 @@ async function main() {
       const claudeKey = store.group('2', 'candy').key_cipher;
       const historical = store.history('8', 'candy')[0]; const oldSnapshot = store.run(historical.id).snapshot_json;
       await questionPanel.getByText('自定义题目', { exact: true }).click();
+      await priority.check();
       assert.equal(await prompt.inputValue(), customPrompt);
       await sharedCreative.locator('[name="model"]').fill(`shared-creative-${layout.name}`);
       await sharedCandy.locator('[name="model"]').fill(`shared-gpt-${layout.name}`);
@@ -641,7 +658,12 @@ async function main() {
       let runs;
       detector.pump = () => {};
       try {
+        const scheduled = store.create(store.group('8', 'candy'), 'scheduled');
+        store.db.prepare('UPDATE degradation_provider_runs SET created_at=created_at-90000 WHERE id=?').run(scheduled.id);
+        await admin.locator('#pc-reload').click();
+        await admin.locator('[data-pc-channel="candy"][title^="优先检测"]').waitFor();
         runs = await run(admin, 'manxue', 'openai'); assert.deepEqual(runs.map(value => value.channel), ['candy']);
+        assert.equal(runs[0].id, scheduled.id); assert(store.run(scheduled.id).prioritized_at);
         assert.equal(store.counts('8', 'pelican').total, pelicanBefore, 'candy must not enqueue pelican');
         assert.equal(await candyButton.isDisabled(), true); assert.equal(await pelicanButton.isEnabled(), true);
         const candyBefore = store.counts('8', 'candy').total;
@@ -652,6 +674,22 @@ async function main() {
         assert.equal(await candyButton.isDisabled(), true); assert.equal(await pelicanButton.isDisabled(), true);
         store.markRunning(pelicanRuns[0].id);
         await admin.locator('#pc-reload').click(); await admin.waitForFunction(() => document.querySelector('.pc-latest').textContent.includes('检测中'));
+        assert.match(await admin.locator('#pc-queue-stats').innerText(), /运行中\s*1 \/ 6\s*排队中\s*1\s*最长等待\s*1 分/);
+        await admin.locator('#pc-queue-details summary').click();
+        const jobs = admin.locator('#pc-queue-jobs');
+        await jobs.locator('.pc-queue-job').first().waitFor();
+        assert.match(await jobs.innerText(), /已运行/); assert.match(await jobs.innerText(), /定时 · 已提优先级/);
+        await fit(admin); await shot(admin, `${layout.name}-admin-queue`);
+        if (layout.name === 'desktop') {
+          await total.fill('8');
+          store.db.prepare('UPDATE degradation_provider_runs SET created_at=created_at-60000 WHERE id=?').run(scheduled.id);
+          await admin.waitForFunction(() => document.getElementById('pc-queue-stats').innerText.includes('2 分'));
+          assert.equal(await total.inputValue(), '8');
+          assert.equal(await admin.locator('#pc-save-label').innerText(), '保存更改');
+          admin.once('dialog', dialog => dialog.accept());
+          await admin.locator('#pc-reload').click();
+          await admin.waitForFunction(() => document.querySelector('[name="total_concurrency"]').value === '6');
+        }
         assert.equal(await pelicanButton.isDisabled(), true);
         for (const [id, channel, total] of untouched) assert.equal(store.counts(id, channel).total, total);
         runs.push(...pelicanRuns);

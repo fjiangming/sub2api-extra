@@ -232,8 +232,8 @@ test('scoped concurrency is shared by candy and pelican, isolates AI platforms a
   const { providers, service, hierarchy, save } = setup(t, { request: async (_url, options) => new Promise((_resolve, reject) => {
     options.signal.addEventListener('abort', () => reject(options.signal.reason), { once: true });
   }) });
-  const value = hierarchy(); value.provider_platforms.forEach(scope => { scope.concurrency = 1; }); save(value);
-  service.config.concurrency = 3;
+  const value = hierarchy(); value.total_concurrency = 3;
+  value.provider_platforms.forEach(scope => { scope.concurrency = 1; }); save(value);
   for (const [id, channel] of [['1', 'candy'], ['1', 'pelican'], ['3', 'candy'], ['2', 'candy'], ['1', 'testllm']]) service.enqueue(id, channel);
   service.pump();
   for (let i = 0; i < 5; i++) await new Promise(resolve => setImmediate(resolve));
@@ -241,6 +241,137 @@ test('scoped concurrency is shared by candy and pelican, isolates AI platforms a
   assert.deepEqual([...service.active.values()].map(value => value.scope).sort(), ['manxue:anthropic', 'manxue:openai', 'testllm:openai']);
   assert.equal(providers.queued().filter(run => run.status === 'queued').length, 2);
   await service.close();
+});
+
+test('global and platform queue limits take effect live without aborting or duplicating work', async t => {
+  const { providers, service, hierarchy, save } = setup(t);
+  const tasks = new Map();
+  service.execute = (run, controller) => new Promise(resolve => {
+    providers.markRunning(run.id);
+    const complete = () => { providers.finish(run.id, 'completed'); resolve(); };
+    tasks.set(run.id, complete);
+    controller.signal.addEventListener('abort', complete, { once: true });
+  });
+  const configure = (total, platform) => {
+    const value = hierarchy(); value.total_concurrency = total;
+    for (const scope of value.provider_platforms) scope.concurrency = platform;
+    save(value); service.configurationChanged();
+  };
+  configure(1, 1);
+  const jobs = [['1', 'candy'], ['1', 'pelican'], ['3', 'candy'], ['3', 'pelican'], ['2', 'candy'], ['1', 'testllm']]
+    .map(([id, channel]) => service.enqueue(id, channel, 'scheduled'));
+  service.start();
+  assert.equal(service.active.size, 1);
+  configure(5, 1);
+  assert.equal(service.active.size, 3, 'platform caps still apply');
+  configure(5, 6);
+  assert.equal(service.active.size, 5, 'the legacy limit of two must not cap third-party dispatch');
+  configure(1, 1);
+  assert.equal(service.active.size, 5);
+  for (const [id, task] of service.active) {
+    assert(!task.controller.signal.aborted);
+    assert(providers.current(providers.run(id)));
+  }
+  const queued = jobs.find(job => !tasks.has(job.id));
+  for (const [id, finish] of [...tasks].slice(0, 4)) {
+    const { promise } = service.active.get(id);
+    finish(); await promise;
+    assert.equal(providers.run(queued.id).status, 'queued');
+  }
+  const [[last, { promise }]] = service.active;
+  tasks.get(last)(); await promise;
+  assert.equal(providers.run(queued.id).status, 'running');
+  assert.equal(service.active.size, 1);
+});
+
+test('scheduled and transactional batches each dispatch once, only after all jobs are ready', async t => {
+  const { store, service, providers } = setup(t);
+  const batches = [];
+  service.pump = () => {
+    assert(!store.db.inTransaction);
+    batches.push(providers.queueEntries().map(job => job.channel));
+  };
+  store.db.prepare("UPDATE degradation_provider_groups SET next_run_at=? WHERE channel='candy'").run(Date.now() - 1);
+  service.start();
+  assert.deepEqual(batches, [['candy', 'candy', 'candy']]);
+  store.db.transaction(() => {
+    service.enqueue('1', 'pelican');
+    service.enqueue('2', 'pelican');
+  })();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(batches.length, 2);
+  assert.deepEqual(batches[1], ['pelican', 'pelican', 'candy', 'candy', 'candy']);
+});
+
+test('upgrading a pre-priority database keeps pending jobs, credentials, deadlines and history', t => {
+  const { store, providers, service, hierarchy, save } = setup(t);
+  const value = hierarchy();
+  value.provider_platforms[0].concurrency = 3;
+  save(value);
+  const finished = service.enqueue('1', 'candy');
+  providers.finish(finished.id, 'completed');
+  const pending = service.enqueue('1', 'candy', 'scheduled');
+  const original = [finished, pending].map(job => providers.run(job.id));
+  const originalConfig = providers.configuration();
+  const group = providers.group('1', 'candy');
+  store.db.exec('ALTER TABLE degradation_provider_runs DROP COLUMN prioritized_at');
+  store.db.exec("UPDATE degradation_provider_settings SET config_json=json_remove(config_json,'$.total_concurrency','$.manual_priority','$.queue_refresh_seconds')");
+  const upgraded = new ProviderStore(store);
+  assert.deepEqual(upgraded.configuration(), originalConfig);
+  assert.equal(upgraded.configuration().provider_platforms[0].concurrency, 3);
+  assert.deepEqual(upgraded.group('1', 'candy'), group);
+  assert.deepEqual([finished, pending].map(job => upgraded.run(job.id)), original);
+  assert(upgraded.current(upgraded.run(pending.id)));
+  assert.deepEqual(upgraded.queueEntries().map(job => job.id), [pending.id]);
+});
+
+test('manual priority promotes queued scheduled jobs once and preserves recovery, FIFO and throttling', async t => {
+  const { store, providers, service, hierarchy, save } = setup(t);
+  const settings = hierarchy(); settings.manual_priority = true; settings.total_concurrency = 1; save(settings);
+  const first = service.enqueue('1', 'candy', 'scheduled');
+  const second = service.enqueue('3', 'candy', 'scheduled');
+  const scheduled = providers.run(second.id);
+  const plan = providers.group('3', 'candy').next_run_at;
+  const manual = service.enqueue('2', 'candy');
+  store.db.prepare('UPDATE degradation_provider_runs SET created_at=created_at-1000 WHERE id=?').run(manual.id);
+  const recovery = service.enqueue('1', 'testllm', 'scheduled');
+  providers.markRunning(recovery.id);
+  assert.deepEqual(providers.queueEntries().map(task => task.id), [recovery.id, manual.id, first.id, second.id]);
+  assert.equal(service.enqueue('3', 'candy').id, second.id);
+  const promoted = providers.run(second.id);
+  assert(promoted.prioritized_at);
+  assert.deepEqual(promoted, { ...scheduled, prioritized_at: promoted.prioritized_at });
+  assert.equal(providers.group('3', 'candy').next_run_at, plan);
+  service.enqueue('3', 'candy'); service.enqueue('1', 'testllm');
+  assert.equal(providers.run(second.id).prioritized_at, promoted.prioritized_at);
+  assert.equal(providers.run(recovery.id).prioritized_at, null);
+  assert.deepEqual(new ProviderStore(store).queueEntries().map(task => task.id), [recovery.id, manual.id, second.id, first.id]);
+  const fifo = hierarchy(); fifo.manual_priority = false; save(fifo);
+  assert.deepEqual(providers.queueEntries().map(task => task.id), [recovery.id, first.id, second.id, manual.id]);
+  service.enqueue('1', 'candy');
+  assert.equal(providers.run(first.id).prioritized_at, null);
+  providers.finish(recovery.id, 'completed');
+  const next = service.enqueue('1', 'testllm', 'scheduled');
+  providers.throttle('manxue', 30);
+  const started = [];
+  service.execute = async run => { started.push(run.id); providers.finish(run.id, 'completed'); };
+  service.pump();
+  assert.deepEqual(started, [next.id], 'a throttle must not block another provider');
+});
+
+test('a full platform cannot hide work past the first 100 pending tasks', t => {
+  const { providers, service, hierarchy, save } = setup(t);
+  const config = hierarchy();
+  config.total_concurrency = 2;
+  for (const scope of config.provider_platforms) scope.concurrency = 1;
+  save(config);
+  const group = providers.group('1', 'candy');
+  const first = providers.create(group);
+  for (let i = 0; i < 105; i++) providers.create({ ...group, group_id: 'extra-' + i });
+  const last = service.enqueue('2', 'candy');
+  service.execute = (run, controller) => new Promise(resolve => controller.signal.addEventListener('abort', () => resolve(), { once: true }));
+  service.pump();
+  assert.deepEqual([...service.active.keys()], [first.id, last.id]);
 });
 
 test('group credential and parameter validation remains atomic across hidden groups and scoped changes', t => {

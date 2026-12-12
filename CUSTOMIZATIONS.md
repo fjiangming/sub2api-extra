@@ -1,5 +1,14 @@
 # 个性化功能维护台账
 
+## 2026-12-12 第三方降智检测队列与可配置并发
+
+- `degradation-detector/src/provider-queue.json`、`src/provider-config.js`、`src/provider-store.js`：集中配置全局并发（默认 5）、平台并发（默认 2）、手动优先（默认开）、后台刷新间隔（默认 5 秒）和校验范围。复用三方配置存储，老库缺省补全、旧客户端保存保留新字段；任务表幂等新增可空 `prioritized_at`，保留历史、任务快照、原始来源、专用 Key 和下次计划。
+- `src/provider-detection.js`、`src/provider-store.js`：第三方调度独立于原有检测并发限制，按全局与“检测平台 + AI 模型平台”两级额度补位；下调不抢占，恢复中的任务优先，手动请求可提升现有定时任务且不重复提交。定时批次与事务批量各合并调度，按轻量列遍历活动队列，避免前 100 条被同一平台占满而阻塞其他平台，沿用第三方限流。
+- `src/provider-routes.js`、`admin/provider-config.js`、`admin/provider-config.css`、`README.md`：管理页提供队列设置、有效并发、等待时长与分组明细，支持按题型提优先级。`/api/admin/provider-queue` 仅返回有权管理的分组和平台的任务状态，空队列跳过主站分组查询。轮询保留表单草稿，隐藏页面暂停刷新。
+- `tests/provider-hierarchy.test.js`、`tests/provider-server.test.js`、`scripts/provider-browser-check.cjs`：覆盖旧库升级与旧客户端、运行中调整并发、批次调度、重启恢复、手动优先与关闭后顺序、长队列、权限过滤和编辑中刷新。
+
+本地验证：降智检测 `npm test` 286 项全部通过，`node scripts/check.cjs` 检查 84 个文件，`node scripts/provider-browser-check.cjs` 桌面、手机、320px 窄屏和深色模式通过，无外部请求或页面报错。未部署服务器，未修改线上配置。
+
 ## 2026-12-12 运营中心对话日志优先补齐大卷与分段回收
 
 - `operations-center/src/services/conversation-jsonl-priority.js`、`src/conversation-jsonl-store.js`、`src/conversation-push-store.js`：计入容量达到保存上限的 60% / 75% / 85% / 95% 时，优先补齐预计最接近满卷的兼容自动任务，每 2 / 4 / 8 / 10 次保留一次按创建顺序处理。只在内存中按页读取轻量元数据，每页至多 256 条、每轮至多 10,000 条，旧数据估算仅供排序。队列名额不足时在原自动扫描页内优先入队，按序推进游标并沿用任务 ID 去重。跨日封卷按目标、指纹、日期批量检查待办、延迟重试和未扫描记录。10 GB 上限和既有尾卷规则不变，不因容量压力提前封卷。

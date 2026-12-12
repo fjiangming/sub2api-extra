@@ -49,7 +49,7 @@ class ProviderStore {
         revision TEXT NOT NULL, snapshot_json TEXT NOT NULL, parts_json TEXT NOT NULL DEFAULT '{}',
         summary_json TEXT NOT NULL DEFAULT '{}', response_json TEXT, reason TEXT, error_code TEXT,
         created_at INTEGER NOT NULL, started_at INTEGER, finished_at INTEGER, duration_ms INTEGER,
-        artifact_path TEXT, reasoning_effort TEXT
+        artifact_path TEXT, reasoning_effort TEXT, prioritized_at INTEGER
       );
       CREATE UNIQUE INDEX IF NOT EXISTS degradation_provider_active ON degradation_provider_runs(group_id,channel) WHERE status IN ('queued','running');
       CREATE INDEX IF NOT EXISTS degradation_provider_history ON degradation_provider_runs(group_id,channel,id DESC);
@@ -69,6 +69,9 @@ class ProviderStore {
     }
     if (!this.db.prepare('PRAGMA table_info(degradation_provider_runs)').all().some(column => column.name === 'reasoning_effort')) {
       this.db.exec('ALTER TABLE degradation_provider_runs ADD COLUMN reasoning_effort TEXT');
+    }
+    if (!this.db.prepare('PRAGMA table_info(degradation_provider_runs)').all().some(column => column.name === 'prioritized_at')) {
+      this.db.exec('ALTER TABLE degradation_provider_runs ADD COLUMN prioritized_at INTEGER');
     }
     this.db.exec(`CREATE INDEX IF NOT EXISTS degradation_provider_artwork_scope ON degradation_provider_runs(group_id,channel,platform,created_at DESC,id DESC)
       WHERE channel IN ('creative','pelican');
@@ -205,6 +208,9 @@ class ProviderStore {
       const oldSchedules = new Map(this.groups().map(group => [`${group.channel}:${group.group_id}`, JSON.stringify(this.schedule(group, old))]));
       const config = { providers: { ...input.providers, manxue: { ...input.providers.manxue,
         artwork_retention: input.providers.manxue.artwork_retention ?? old.providers.manxue.artwork_retention ?? 20 } },
+        total_concurrency: input.total_concurrency ?? old.total_concurrency,
+        manual_priority: input.manual_priority ?? old.manual_priority,
+        queue_refresh_seconds: input.queue_refresh_seconds ?? old.queue_refresh_seconds,
         channels: { ...old.channels, ...input.channels }, platforms: input.platforms ?? old.platforms,
         provider_platforms: input.provider_platforms ?? old.provider_platforms };
       this.db.prepare('UPDATE degradation_provider_settings SET revision=revision+1,config_json=? WHERE id=1').run(JSON.stringify(config));
@@ -226,7 +232,15 @@ class ProviderStore {
   }
   create(group, trigger = 'manual') {
     const active = this.db.prepare("SELECT * FROM degradation_provider_runs WHERE group_id=? AND channel=? AND status IN ('queued','running')").get(group.group_id, group.channel);
-    if (active) return active;
+    if (active) {
+      // A manual request can promote the original job without replacing its snapshot or schedule.
+      if (trigger === 'manual' && active.status === 'queued' && active.trigger_type === 'scheduled'
+        && active.prioritized_at == null && this.configuration().manual_priority) {
+        this.db.prepare("UPDATE degradation_provider_runs SET prioritized_at=? WHERE id=? AND status='queued'").run(Date.now(), active.id);
+        return this.run(active.id);
+      }
+      return active;
+    }
     const configuration = this.configuration();
     const snapshot = { ...this.effective(group, configuration), key_cipher: group.key_cipher, key_context: group.key_context,
       ...(group.channel === 'pelican' ? pelicanTaskSettings(configuration.providers.manxue) : {}) };
@@ -236,6 +250,15 @@ class ProviderStore {
   }
   run(id) { return this.db.prepare('SELECT * FROM degradation_provider_runs WHERE id=?').get(id); }
   queued(limit = 100) { return this.db.prepare("SELECT * FROM degradation_provider_runs WHERE status IN ('queued','running') ORDER BY id LIMIT ?").all(limit); }
+  queueEntries(configuration = this.configuration()) {
+    // Resume started jobs first. Scan only lightweight columns so a saturated scope
+    // cannot hide runnable work beyond the first page of the queue.
+    const priority = configuration.manual_priority
+      ? "CASE WHEN trigger_type='manual' THEN created_at ELSE prioritized_at END" : 'NULL';
+    return this.db.prepare(`SELECT id, group_id, platform, channel, trigger_type, status, created_at, started_at,
+      ${priority} AS priority_at FROM degradation_provider_runs WHERE status IN ('queued','running')
+      ORDER BY status='running' DESC, priority_at ASC NULLS LAST, id`).all();
+  }
   due() { return this.db.prepare(`${keyedGroups} WHERE g.enabled=1 AND g.next_run_at<=? ORDER BY g.next_run_at LIMIT 100`).all(Date.now()).map(groupWithKey); }
   advance(group) { this.db.prepare('UPDATE degradation_provider_groups SET next_run_at=? WHERE group_id=? AND channel=?').run(this.nextAt(group), group.group_id, group.channel); }
   current(run) {

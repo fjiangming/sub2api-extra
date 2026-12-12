@@ -7,6 +7,7 @@ const { publicGroupCacheStats } = require('./group-metrics');
 const { fittedArtwork } = require('./artwork-preview');
 const { sanitizeReviewDiagnostic } = require('./review-http');
 const { setImmediate: yieldToRequests } = require('node:timers/promises');
+const { limits: queueLimits } = require('./provider-queue.json');
 
 function installProviderRoutes(app, runtime, { requireAuth, requireAdmin, requireCsrf, runLimiter, configLimiter, historyLimiter, discoverGroups, setNoStore, previewHeaders, signedPreview, previewAncestors }) {
   const store = runtime.providerStore;
@@ -24,12 +25,22 @@ function installProviderRoutes(app, runtime, { requireAuth, requireAdmin, requir
     if (!group || !stored || group.platform !== stored.platform || !admin && !store.enabled(stored)) throw missing();
     return group;
   };
+  const queuePayload = (available, config, entries = store.queueEntries(config)) => {
+    const groups = new Map(available.map(group => [String(group.id), group.platform]));
+    const serverTime = Date.now();
+    const tasks = entries.filter(run => groups.get(run.group_id) === run.platform);
+    const waiting = tasks.filter(run => run.status === 'queued');
+    const oldest = waiting.reduce((time, run) => Math.min(time, run.created_at), serverTime);
+    return { server_time: serverTime, running: tasks.length - waiting.length, queued: waiting.length,
+      longest_wait_ms: serverTime - oldest, total_concurrency: config.total_concurrency, tasks };
+  };
   const adminPayload = async req => {
     const available = await discoverGroups(req, runtime);
     const configuration = store.configuration();
     const hierarchy = store.hierarchyPlatforms(available, configuration);
     return {
-      ...configuration, hierarchy_platforms: hierarchy, timezone: runtime.config.scheduleTimezone, demo: runtime.config.demoMode, total_concurrency: runtime.config.concurrency,
+      ...configuration, hierarchy_platforms: hierarchy, timezone: runtime.config.scheduleTimezone, demo: runtime.config.demoMode,
+      queue_limits: queueLimits, queue: queuePayload(available, configuration),
       groups: available.map(group => ({
         id: String(group.id), name: group.name, platform: group.platform, rate_multiplier: group.rate_multiplier ?? null,
         key_configured: Boolean(store.groupKey(group.id, group.platform)?.key_cipher),
@@ -62,6 +73,12 @@ function installProviderRoutes(app, runtime, { requireAuth, requireAdmin, requir
     };
   };
   app.get('/api/admin/provider-config', requireAuth, requireAdmin, handler(async (req, res) => res.json(await adminPayload(req))));
+  app.get('/api/admin/provider-queue', requireAuth, requireAdmin, handler(async (req, res) => {
+    const config = store.configuration();
+    const entries = store.queueEntries(config);
+    const available = entries.length ? await discoverGroups(req, runtime) : [];
+    res.json(queuePayload(available, config, entries));
+  }));
   app.get('/api/admin/provider-artwork-retention', requireAuth, requireAdmin, handler(async (req, res) => {
     const limit = Number(req.query.limit);
     if (typeof req.query.limit !== 'string' || !/^\d+$/.test(req.query.limit) || !Number.isSafeInteger(limit) || limit < 1) throw invalid('作品保留上限必须为正整数');

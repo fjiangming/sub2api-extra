@@ -3,6 +3,16 @@
 const crypto = require('node:crypto');
 const { z } = require('zod');
 const { publicHttpsUrl, modelScheduleSchema, defaultSchedule } = require('./model-config');
+const queueConfig = require('./provider-queue.json');
+
+const concurrency = z.number().int().positive().max(queueConfig.limits.max_concurrency);
+const queueSchema = z.object({
+  total_concurrency: concurrency,
+  manual_priority: z.boolean(),
+  queue_refresh_seconds: z.number().int().min(queueConfig.limits.min_refresh_seconds).max(queueConfig.limits.max_refresh_seconds)
+});
+const queueDefaults = queueSchema.parse(queueConfig.defaults);
+const platformConcurrency = concurrency.parse(queueConfig.platform_concurrency);
 
 const channels = ['creative', 'pelican', 'candy', 'testllm'];
 const names = { creative: '自由创作', candy: '糖果检测', pelican: '鹈鹕检测', testllm: 'TestLLM 推理检测' };
@@ -27,7 +37,7 @@ const paramsSchema = z.object({
 const channelSchema = z.object({
   enabled: z.boolean(), defaults: paramsSchema, schedule: modelScheduleSchema,
   timeout_seconds: z.number().int().min(30).max(1800),
-  concurrency: z.number().int().min(1).max(4)
+  concurrency
 }).strict();
 const groupSchema = z.object({
   id: z.string().min(1).max(100), channel: z.enum(channels), enabled: z.boolean(),
@@ -49,7 +59,7 @@ const testllmParamsSchema = z.object({
 }).strict();
 const scopeFields = {
   id: z.string().min(1).max(100), enabled: z.boolean(), schedule: modelScheduleSchema,
-  concurrency: z.number().int().min(1).max(4)
+  concurrency
 };
 const providerPlatformSchema = z.discriminatedUnion('provider', [
   z.object({ ...scopeFields, provider: z.literal('manxue'), params: manxueParamsSchema,
@@ -64,6 +74,7 @@ const scopedGroupSchema = z.discriminatedUnion('channel', channels.map(channel =
   schedule_override: modelScheduleSchema.nullable().optional()
 })));
 const configurationSchema = z.object({
+  ...queueSchema.partial().shape,
   revision: z.number().int().nonnegative(),
   providers: z.object({
     manxue: z.object({
@@ -83,6 +94,7 @@ const configurationSchema = z.object({
 
 function defaultConfiguration() {
   return {
+    ...queueDefaults,
     providers: {
       manxue: { enabled: false, api_url: 'https://manxue.ai/api/v1/tests', artwork_retention: 20,
         pelican_mode: PELICAN_METHOD, pelican_prompt: PELICAN_PROMPT },
@@ -90,7 +102,7 @@ function defaultConfiguration() {
     },
     platforms: [],
     channels: Object.fromEntries(channels.map(channel => [channel, {
-      enabled: false, timeout_seconds: 900, concurrency: 2,
+      enabled: false, timeout_seconds: 900, concurrency: platformConcurrency,
       defaults: { target_url: '', model: 'gpt-6-astra', model_source: channel === 'testllm' ? 'group' : 'default', protocol: 'auto', reasoning_effort: 'low', service_tier: '', cache_test: true, thinking_test: true },
       schedule: structuredClone(defaultSchedule)
     }]))

@@ -1,0 +1,13 @@
+{
+  "defaults": {
+    "total_concurrency": 5,
+    "manual_priority": true,
+    "queue_refresh_seconds": 5
+  },
+  "platform_concurrency": 2,
+  "limits": {
+    "max_concurrency": 32,
+    "min_refresh_seconds": 3,
+    "max_refresh_seconds": 300
+  }
+}

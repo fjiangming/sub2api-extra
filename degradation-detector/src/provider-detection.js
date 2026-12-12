@@ -61,6 +61,9 @@ class ProviderDetection {
         ...(scope.test_params ? { test_params: { ...old?.test_params, ...scope.test_params } } : {}) };
     });
     const input = normalizeConfiguration({ ...parsed.data,
+      total_concurrency: parsed.data.total_concurrency ?? previous.total_concurrency,
+      manual_priority: parsed.data.manual_priority ?? previous.manual_priority,
+      queue_refresh_seconds: parsed.data.queue_refresh_seconds ?? previous.queue_refresh_seconds,
       providers: { ...previous.providers, ...parsed.data.providers, manxue: { ...previous.providers.manxue, ...parsed.data.providers.manxue } },
       channels: { ...previous.channels, ...parsed.data.channels },
       platforms: parsed.data.platforms ?? previous.platforms,
@@ -170,10 +173,13 @@ class ProviderDetection {
     if (!group || !this.providerStore.enabled(group)) throw fail('PROVIDER_GROUP_NOT_CONFIGURED', '该分组未启用此检测或缺少有效专用 Key', 409);
     if (this.providerStore.throttled(channel)) throw fail('PROVIDER_THROTTLED', '第三方处于限流等待期，请稍后再试', 429);
     const run = this.providerStore.create(group, trigger);
+    // tick() dispatches the complete scheduled batch. Coalesce manual batch
+    // requests as well, so no task starts until the transaction commits.
     if (trigger === 'scheduled') this.providerStore.advance(group);
-    if (this.timer) {
-      if (this.providerStore.db.inTransaction) setImmediate(() => this.pump());
-      else this.pump();
+    else if (this.timer) {
+      if (this.providerStore.db.inTransaction) {
+        this.pendingPump ||= setImmediate(() => { this.pendingPump = null; this.pump(); });
+      } else this.pump();
     }
     return runSummary(run);
   }
@@ -196,18 +202,26 @@ class ProviderDetection {
   pump() {
     if (this.closed) return;
     const config = this.providerStore.configuration();
-    for (const run of this.providerStore.queued()) {
-      if (this.active.has(run.id)) continue;
+    if (this.active.size >= config.total_concurrency) return;
+    const used = new Map();
+    for (const task of this.active.values()) {
+      const { id } = this.providerStore.concurrencyScope(task, config);
+      used.set(id, (used.get(id) || 0) + 1);
+    }
+    for (const candidate of this.providerStore.queueEntries(config)) {
+      if (this.active.size >= config.total_concurrency) break;
+      if (this.active.has(candidate.id)) continue;
+      const scope = this.providerStore.concurrencyScope(candidate, config);
+      if ((used.get(scope.id) || 0) >= scope.limit) continue;
+      const run = this.providerStore.run(candidate.id);
       if (!this.providerStore.current(run)) { this.providerStore.finish(run.id, 'error', '配置已变更或停用，任务已停止', 'PROVIDER_CONFIG_CHANGED'); continue; }
-      if (this.active.size >= this.config.concurrency) break;
       if (this.providerStore.throttled(run.channel) && !Object.keys(JSON.parse(run.parts_json)).length) continue;
-      const scope = this.providerStore.concurrencyScope(run, config);
-      if ([...this.active.values()].filter(item => item.scope === scope.id).length >= scope.limit) continue;
       const controller = new AbortController();
       const promise = this.execute(run, controller).catch(() => {
         this.providerStore.finish(run.id, 'error', '检测执行异常', 'PROVIDER_INTERNAL');
       }).finally(() => { this.active.delete(run.id); if (!this.closed) this.pump(); });
-      this.active.set(run.id, { channel: run.channel, scope: scope.id, controller, promise });
+      this.active.set(run.id, { channel: run.channel, platform: run.platform, scope: scope.id, controller, promise });
+      used.set(scope.id, (used.get(scope.id) || 0) + 1);
     }
   }
   configurationChanged() {
@@ -217,6 +231,7 @@ class ProviderDetection {
   async close() {
     this.closed = true;
     if (this.timer) clearInterval(this.timer);
+    if (this.pendingPump) clearImmediate(this.pendingPump);
     this.timer = null;
     for (const task of this.active.values()) task.controller.abort();
     await Promise.allSettled([...this.active.values()].map(task => task.promise));

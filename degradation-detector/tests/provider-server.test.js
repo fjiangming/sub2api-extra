@@ -80,6 +80,64 @@ test('provider configuration and task writes enforce admin role, CSRF, scope, st
   assert.equal((await send('/api/admin/provider/groups/1/candy/runs', {})).status, 403);
 });
 
+test('queue settings persist through old clients and queue timings are restricted to authorized groups', async t => {
+  const { admin, send, get, input, runtime, groups, baseUrl } = await setup(t);
+  const queuePath = '/api/admin/provider-queue';
+  const configPath = '/api/admin/provider-config';
+  const store = runtime.providerStore;
+  const save = body => send(configPath, body, admin, true, 'PUT');
+  const defaults = require('../src/provider-queue.json');
+  assert.equal((await fetch(baseUrl + queuePath)).status, 401);
+  assert.equal((await get(queuePath)).status, 403);
+  store.db.prepare("UPDATE degradation_provider_settings SET config_json=json_remove(config_json,'$.total_concurrency','$.manual_priority','$.queue_refresh_seconds')").run();
+  const baseline = await (await get(configPath, admin)).json();
+  assert.equal(baseline.total_concurrency, defaults.defaults.total_concurrency);
+  assert.equal(baseline.manual_priority, defaults.defaults.manual_priority);
+  assert.equal(baseline.queue_refresh_seconds, defaults.defaults.queue_refresh_seconds);
+  assert.equal(baseline.queue.longest_wait_ms, 0);
+  assert.deepEqual(baseline.queue_limits, defaults.limits);
+  const discovery = t.mock.method(runtime.sub2api, 'listAvailableGroups');
+  const idle = await (await get(queuePath, admin)).json();
+  assert.deepEqual(idle.tasks, []);
+  assert.equal(discovery.mock.callCount(), 0, 'idle polling should not fetch main-site groups');
+  for (const patch of [{ total_concurrency: 0 }, { total_concurrency: 2.5 }, { manual_priority: 'false' },
+    { total_concurrency: defaults.limits.max_concurrency + 1 }, { queue_refresh_seconds: 0 }]) {
+    assert.equal((await save({ ...input, ...patch })).status, 400);
+  }
+  const configured = { ...input, total_concurrency: 7, manual_priority: false, queue_refresh_seconds: 9 };
+  assert.equal((await save(configured)).status, 200);
+  const scheduled = runtime.providerDetection.enqueue('1', 'candy', 'scheduled');
+  const original = store.run(scheduled.id);
+  const next = store.group('1', 'candy').next_run_at;
+  const old = { ...input, groups: [], revision: 1 };
+  for (const key of Object.keys(defaults.defaults)) delete old[key];
+  const saved = await (await save(old)).json();
+  assert.equal(saved.total_concurrency, 7); assert.equal(saved.manual_priority, false);
+  assert.equal(saved.queue_refresh_seconds, 9);
+  assert.equal(store.group('1', 'candy').next_run_at, next);
+  assert.deepEqual(store.run(scheduled.id), original);
+  const promote = () => send('/api/admin/provider/groups/1/candy/runs', {});
+  assert.equal((await (await promote()).json()).run.id, scheduled.id);
+  assert.equal(store.run(scheduled.id).prioritized_at, null);
+  assert.equal((await save({ ...old, revision: 2, manual_priority: true })).status, 200);
+  assert.equal((await (await promote()).json()).run.id, scheduled.id);
+  assert(store.run(scheduled.id).prioritized_at);
+  const running = store.create(store.group('1', 'pelican'));
+  store.markRunning(running.id);
+  store.create(store.group('2', 'testllm'));
+  store.db.prepare('UPDATE degradation_provider_runs SET created_at=created_at-65000 WHERE id=?').run(scheduled.id);
+  groups.pop();
+  const response = await get(queuePath, admin);
+  assert.match(response.headers.get('cache-control'), /no-store/);
+  const queue = await response.json();
+  assert.equal(queue.running, 1); assert.equal(queue.queued, 1);
+  assert.equal(queue.total_concurrency, 7); assert(queue.longest_wait_ms >= 65000);
+  assert.deepEqual(queue.tasks.map(task => task.id), [running.id, scheduled.id]);
+  assert.doesNotMatch(JSON.stringify(queue), /key_|parts_json|snapshot|response_json|sk-private|relay\.example/);
+  const results = await (await get('/api/provider-results?channel=candy')).json();
+  for (const key of ['queue', 'queue_limits', ...Object.keys(defaults.defaults)]) assert(!Object.hasOwn(results, key));
+});
+
 test('Manxue pelican question settings round-trip through the admin API, preserve old clients and stay out of public configuration', async t => {
   const { input, admin, send, get, runtime } = await setup(t);
   const configPath = '/api/admin/provider-config';
