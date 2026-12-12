@@ -200,7 +200,7 @@ class ConversationJsonlService {
     };
     const check = () => {
       if (this.stopping || controller.signal.aborted) throw controller.signal.reason?.pushCode ? controller.signal.reason : failure('ABORTED', true);
-      this.store.guard(file, policy.version, archiveVersion);
+      archiveVersion = this.store.guard(file, policy.version, archiveVersion);
       active.lastCheckpointAt = performance.now();
     };
     const local = (action, timeoutMs = this.archiveRetryMs) => retry(() => { check(); return action(); }, { signal: controller.signal, timeoutMs });
@@ -244,7 +244,11 @@ class ConversationJsonlService {
         if (current.records > observedRecords) { observedRecords = current.records; return true; }
         if (current.sealed_at > 0) return false;
         // Collection cannot append while paused. Count only available polls at the tail.
-        let idleRemaining = idleMs;
+        // Retain the verified hash and partial buffer for a large, busy
+        // priority lane. A ready sealed upload can still take this slot.
+        const hot = this.timer && this.streamingIdleMs == null && current.uploaded_parts > 0 &&
+          store.priority.preferred?.id === file.id;
+        let idleRemaining = hot ? 3 * idleMs : idleMs;
         while (idleRemaining > 0) {
           const pollMs = Math.min(STREAMING_POLL_MS, idleRemaining);
           await delay(pollMs, controller.signal);

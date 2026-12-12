@@ -138,9 +138,22 @@ test('successful masked-only processing omits originals and restart preserves th
   assert.throws(() => new ConversationLogStore(f.directory).initialize(),/CONVERSATION_KEY_MISSING/);
 });
 
+test('collector toggles cannot hide an intervening exclusion and rollback from a running upload', t => {
+  const f = fixture(); t.after(() => f.close());
+  const initial = f.store.policy();
+  const off = f.store.configure({ ...initial, enabled: false });
+  const on = f.store.configure({ ...off, enabled: true });
+  assert(f.store.onlySavingChanged(initial.version, on.version));
+  const restricted = f.store.configure({ ...on, enabled: false, excludedUserIds: [2] });
+  const restored = f.store.configure({ ...on, version: restricted.version });
+  assert.equal(f.store.onlySavingChanged(on.version, restored.version), false);
+});
+
 test('collector requires its own token and admin APIs require admin session and CSRF; downloads are exact', async t => {
   const f = fixture(); t.after(() => f.close()); const auth = new AuthService(f.config); t.after(() => auth.close());
-  const app = createApp({config:f.config,auth,database:{},conversations:f.store,messages:f.messages});
+  let invalidations = 0;
+  const app = createApp({config:f.config,auth,database:{},conversations:f.store,messages:f.messages,
+    conversationPush:{invalidate:()=>invalidations++}});
   const server = await new Promise(resolve => { const value = app.listen(0,'127.0.0.1',() => resolve(value)); });
   t.after(() => new Promise(resolve => server.close(resolve))); const base = 'http://127.0.0.1:' + server.address().port;
   let response = await fetch(base + '/api/conversation-logs/status'); assert.equal(response.status,401);
@@ -161,5 +174,11 @@ test('collector requires its own token and admin APIs require admin session and 
   response = await fetch(retryPath,{method:'POST',headers:{...headers,'content-type':'application/json'},body:retryBody}); assert.equal(response.status,403);
   response = await fetch(retryPath,{method:'POST',headers:{...headers,'content-type':'application/json','x-csrf-token':session.csrfToken},body:retryBody});
   assert.equal(response.status,200); const retried = await response.json(); assert.equal(retried.processing_error,'INVALID_JSON'); assert(retried.original); assert(!JSON.stringify(retried).includes('{invalid'));
+  for (const enabled of [false,true]) {
+    response = await fetch(base + '/api/conversation-logs/policy',{method:'PUT',headers:{...headers,'content-type':'application/json','x-csrf-token':session.csrfToken},body:JSON.stringify({...f.store.policy(),enabled})});
+    assert.equal(response.status,200); assert.equal(f.store.collectorPolicy().enabled,enabled);
+    assert.equal(invalidations,0);
+  }
   response = await fetch(base + '/api/conversation-logs/policy',{method:'PUT',headers:{...headers,'content-type':'application/json','x-csrf-token':session.csrfToken},body:JSON.stringify({...f.store.policy(),excludedUserIds:[2]})}); assert.equal(response.status,200);
+  assert.equal(invalidations,1);
 });

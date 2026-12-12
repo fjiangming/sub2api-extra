@@ -538,6 +538,30 @@ test('a busy planning read leaves the job pending without consuming attempts or 
   assert(f.jsonl.assignOne()); assert.equal(f.push.list().items[0].status, 'buffered');
 });
 
+test('turning off collection mid-upload leaves the active lease intact and completes without retrying any part', async t => {
+  let f, snapshot;
+  const receiver=await s3Receiver({beforeRequest:entry=>{
+    if(entry.method==='PUT' && entry.query.get('partNumber')==='2' && !snapshot) {
+      snapshot=f.jsonl.get(f.jsonl.list().files[0].id);
+      f.store.configure({...f.store.policy(),enabled:false});
+    }
+  }});
+  t.after(()=>receiver.close());
+  f=setup(t,receiver);
+  f.push.configure({...f.push.policy(),deleteAfterPush:true});
+  const row=large(f,'toggle-during-second-part');
+  await f.service.jsonl.tick();
+  assert.equal(snapshot.uploaded_parts,1); assert(snapshot.upload_id);
+  assert.equal(f.store.collectorPolicy().enabled,false);
+  assert.equal(f.jsonl.get(snapshot.id).status,'sent');
+  assert.equal(creates(receiver).length,1); assert.equal(receiver.completed.length,1);
+  assert.deepEqual(puts(receiver).map(p=>p.query.get('partNumber')),['1','2']);
+  assert(puts(receiver).every(p=>p.query.get('uploadId')===snapshot.upload_id));
+  assert.equal(JSON.parse(receiver.completed[0].body.toString()).request_id,row.request_id);
+  assert.equal(f.push.cleanup.step().deleted,true);
+  assert.equal(f.push.cleanup.step().deleted,false);
+});
+
 test('saving policy during upload preserves acknowledged parts and bills the verified delivery once',async t=>{
   let release,held=false,hold=true;
   const gate=new Promise(resolve=>{release=resolve;});

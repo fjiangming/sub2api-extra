@@ -261,14 +261,25 @@ class ConversationPushStore {
       WHERE a.seq>(SELECT row_id FROM cl_push_cursor WHERE singleton=1)
       ${arrivals.length?'AND (m.id IS NULL OR ('+arrivals.join(' AND ')+'))':''} LIMIT 1`).get(...arrivalArgs));
   }
-  scanAutomatic() {
+  automaticBacklogModels({start,end}, destination) {
+    const policy=this.policy();
+    if(!policy.enabled || !policy.automatic || !target(policy,destination)?.enabled)return new Set();
+    const upper=Math.min(end,this.automaticCutoff(policy) ?? end);
+    if(start>=upper)return new Set();
+    return new Set(this.db.prepare(`SELECT m.model FROM cl_push_auto_waiting w LEFT JOIN cl_record_metadata m ON m.id=w.record_id
+      WHERE w.at>=? AND w.at<?
+      UNION SELECT m.model FROM cl_push_arrivals a LEFT JOIN cl_record_metadata m ON m.id=a.record_id
+      WHERE a.seq>(SELECT row_id FROM cl_push_cursor WHERE singleton=1) AND (m.id IS NULL OR (m.at>=? AND m.at<?))`)
+      .pluck().all(start,upper,start,upper));
+  }
+  scanAutomatic(preferred) {
     return this.db.transaction(()=>{
       const policy=this.policy();
       if(!policy.enabled||!policy.automatic){this.setCursor(this.latest());return {created:0};}
       const cutoff=this.automaticCutoff(policy);
       const archivePolicy=this.archive.policy(),targets=policyTargets(policy).filter(item=>item.enabled).map(item=>item.id);
       let created=0,pending=this.pendingCount();
-      const publish=row=>{
+      const publish=(row,lookahead=false)=>{
         if (!row.id || !row.fingerprint) return 'preparing';
         // Raw delivery does not depend on redaction. Let a complete original
         // copy enter the queue while masking catches up; masked delivery still
@@ -284,7 +295,7 @@ class ConversationPushStore {
           const fallback=this.copySelection(row,policy.source,archivePolicy).fallbackReason;
           if(needed.length && fallback)this.db.prepare(`INSERT INTO cl_push_scan_stats VALUES(?,?,1,?) ON CONFLICT(policy_version,code)
             DO UPDATE SET count=count+1,updated_at=excluded.updated_at`).run(policy.version,'ORIGINAL_FALLBACK:'+fallback,this.now());
-        } else {
+        } else if (!lookahead) {
           this.db.prepare(`INSERT INTO cl_push_scan_stats VALUES(?,?,1,?) ON CONFLICT(policy_version,code)
             DO UPDATE SET count=count+1,updated_at=excluded.updated_at`).run(policy.version,reason,this.now());
         }
@@ -304,6 +315,18 @@ class ConversationPushStore {
       const cursor=this.db.prepare('SELECT * FROM cl_push_cursor WHERE singleton=1').get();
       const rows=this.db.prepare(`SELECT a.seq AS cursor_id,${columns.split(',').map(column=>'m.'+column).join(',')}
         FROM cl_push_arrivals a LEFT JOIN cl_record_metadata m ON m.id=a.record_id WHERE a.seq>? ORDER BY a.seq LIMIT ?`).all(cursor.row_id,50-waiting.length);
+      // Fill scarce slots from this same bounded page. Only the ordinary
+      // ordered pass advances the durable cursor; it deduplicates these IDs.
+      if (preferred && preferred.envelope_version === ENVELOPE_VERSION && preferred.source === policy.source &&
+        pending < policy.queueLimit && pending + rows.length * targets.length > policy.queueLimit &&
+        targets.includes(preferred.destination) && targetHash(policy,preferred.destination) === preferred.target_hash &&
+        this.db.prepare("SELECT 1 FROM cl_push_jsonl_files WHERE id=? AND status IN ('open','streaming') AND sealed_at=0 AND force_flush=0").get(preferred.id)) {
+        for (const row of rows) {
+          if (row.model !== preferred.model || row.at < preferred.start || row.at >= preferred.end ||
+            (cutoff !== null && row.at >= cutoff)) continue;
+          if (publish(row,true) === 'full' || pending >= policy.queueLimit) break;
+        }
+      }
       for (const row of rows) {
         if (!row.id || !row.fingerprint) return {created,preparing:true};
         if (cutoff !== null && row.at >= cutoff) {

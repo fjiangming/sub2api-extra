@@ -357,7 +357,7 @@ function createApp({ config, database, auth, inspector, metrics, profiles, laten
   api.get('/conversation-logs/policy', (_req, res) => res.json(conversations.policy()));
   api.put('/conversation-logs/policy', csrf, (req, res) => {
     const result = conversations.configure(req.body);
-    conversationPush?.invalidate();
+    if (!conversations.onlySavingChanged?.(result.version - 1, result.version)) conversationPush?.invalidate();
     res.json(result);
   });
   api.use('/conversation-logs/model-cleanup', (_req, _res, next) => conversationCleanup ? next() : next(new AppError('CONVERSATION_CLEANUP_UNAVAILABLE', '历史清理后台暂不可用', { status: 503 })));

@@ -1,7 +1,7 @@
 'use strict';
 
 const crypto = require('node:crypto');
-const { DateTime } = require('luxon');
+const { JsonlPriority, dayBounds } = require('./services/conversation-jsonl-priority');
 const { targetHash,targets,target,targetPolicy,invalid } = require('./services/conversation-push-policy');
 const { dayAt, objectKey, jsonlBytes } = require('./services/conversation-jsonl-format');
 const { modelAllowed } = require('./services/conversation-models');
@@ -19,6 +19,7 @@ class ConversationJsonlStore {
   constructor(push, { maxFileBytes, memoryBudget = processingBudgets, memoryWaitMs = 30000 } = {}) {
     this.push = push; this.archive = push.archive; this.db = push.db; this.now = push.now;
     this.maxFileBytes = maxFileBytes; this.memoryBudget = memoryBudget; this.memoryWaitMs = memoryWaitMs;
+    this.priority = new JsonlPriority(this);
   }
   initialize() {
     this.db.transaction(() => {
@@ -89,7 +90,7 @@ class ConversationJsonlStore {
   assignOne({ canRead = () => true } = {}) {
     const currentPolicy = this.push.policy(); if (!this.enabled(currentPolicy)) return false;
     const ids=targets(currentPolicy).filter(item=>item.type==='s3'&&item.format==='jsonl').map(item=>item.id);
-    const job = this.db.prepare(`SELECT * FROM cl_push_jobs INDEXED BY cl_push_jsonl_pending WHERE destination IN (${ids.map(()=>'?').join(',')}) AND status='pending' AND next_at<=? ORDER BY created_at,id LIMIT 1`).get(...ids,this.now());
+    const job = this.priority.next(currentPolicy) || this.db.prepare(`SELECT * FROM cl_push_jobs INDEXED BY cl_push_jsonl_pending WHERE destination IN (${ids.map(()=>'?').join(',')}) AND status='pending' AND next_at<=? ORDER BY created_at,id LIMIT 1`).get(...ids,this.now());
     if (!job) return false;
     const policy=targetPolicy(currentPolicy,job.destination);
     const valid = this.push.validJob(job, policy);
@@ -159,6 +160,7 @@ class ConversationJsonlStore {
   }
   seal(id, { forcePending = false } = {}) {
     const now = this.now();
+    this.priority.sealed(id);
     return this.db.prepare("UPDATE cl_push_jsonl_files SET status=CASE WHEN status='open' OR (?=1 AND status='streaming' AND (lease_token='' OR lease_until<=?)) THEN 'pending' ELSE status END,sealed_at=CASE WHEN sealed_at=0 THEN ? ELSE sealed_at END,next_at=?,updated_at=? WHERE id=? AND status IN ('open','streaming') AND sealed_at=0")
       .run(Number(forcePending), now, now, now, now, id).changes;
   }
@@ -166,26 +168,33 @@ class ConversationJsonlStore {
     return Boolean(this.db.prepare("SELECT 1 FROM cl_push_jobs WHERE status IN ('pending','buffered','running','failed') LIMIT 1").get() ||
       this.db.prepare("SELECT 1 FROM cl_push_jsonl_files WHERE status IN ('open','streaming','pending','running','failed') LIMIT 1").get() || this.push.automaticBacklog());
   }
-  dayBacklog(file,destination) {
-    const day=DateTime.fromISO(file.day,{zone:destination.jsonl.timezone}).startOf('day');
-    if(!day.isValid)return true;
-    const start=day.toMillis(),end=day.plus({days:1}).toMillis();
-    const pending=this.db.prepare(`SELECT 1 FROM cl_record_metadata m INDEXED BY cl_metadata_time
-      CROSS JOIN cl_push_jobs j INDEXED BY cl_push_record WHERE j.record_id=m.id AND m.at>=? AND m.at<? AND m.model=?
-      AND j.destination=? AND j.target_hash=? AND j.status='pending' LIMIT 1`).get(start,end,file.model,file.destination,file.target_hash);
-    if(pending)return true;
-    // Unknown legacy metadata must be classified before a natural day rollover.
-    if(this.db.prepare(`SELECT 1 FROM cl_push_jobs j LEFT JOIN cl_record_metadata m ON m.id=j.record_id
-      WHERE j.destination=? AND j.target_hash=? AND j.status='pending' AND m.id IS NULL LIMIT 1`).get(file.destination,file.target_hash))return true;
-    return this.push.automaticBacklog({start,end,model:file.model,destination:file.destination});
+  dayBacklog(file, destination, cache = new Map()) {
+    const key = JSON.stringify([file.destination, file.target_hash, file.day]);
+    let entry = cache.get(key);
+    if (!entry) {
+      const range = dayBounds(file.day, destination.jsonl.timezone);
+      if (!range) return true;
+      // Start with the bounded pending queue, including delayed retries. A
+      // missing projection blocks every model until its date can be verified.
+      const models = this.db.prepare(`SELECT DISTINCT m.model FROM cl_push_jobs j INDEXED BY cl_push_jsonl_pending
+        LEFT JOIN cl_record_metadata m ON m.id=j.record_id
+        WHERE j.status='pending' AND j.destination=? AND j.target_hash=?
+        AND (m.id IS NULL OR (m.at>=? AND m.at<?))`).pluck().all(file.destination,file.target_hash,range.start,range.end);
+      entry = { range, pending: new Set(models) };
+      cache.set(key, entry);
+    }
+    if (entry.pending.has(null) || entry.pending.has(file.model)) return true;
+    entry.arrivals ||= this.push.automaticBacklogModels(entry.range, file.destination);
+    return entry.arrivals.has(null) || entry.arrivals.has(file.model);
   }
   sealDue() {
     const policy = this.push.policy(); if (!this.enabled(policy)) return 0;
     let count = 0;
     const retention = this.archive.policy().retention;
+    const days = new Map();
     for (const file of this.db.prepare("SELECT * FROM cl_push_jsonl_files WHERE status IN ('open','streaming') AND sealed_at=0").all()) {
       const destination=target(policy,file.destination);if(!destination||destination.type!=='s3'||destination.format!=='jsonl')continue;
-      const backlog=this.db.prepare("SELECT 1 FROM cl_push_jobs WHERE destination=? AND status='pending' AND target_hash=? LIMIT 1").get(file.destination,file.target_hash);
+      const manual = file.force_flush && !this.db.prepare("SELECT 1 FROM cl_push_jobs WHERE destination=? AND status='pending' AND target_hash=? LIMIT 1").get(file.destination,file.target_hash);
       // A file that already created a streaming multipart upload must not be
       // left open when the strategy is switched back to normal uploads. Seal
       // it first; the next claim resumes the same confirmed parts as a full
@@ -194,7 +203,7 @@ class ConversationJsonlStore {
       const elapsed = destination.jsonl.flushMinutes && this.now() - file.created_at >= destination.jsonl.flushMinutes * 60000;
       const expiring = retention && file.first_at && file.first_at + retention * 86400000 <= this.now() + 6 * 3600000;
       const rollover=file.day<dayAt(this.now(),destination.jsonl.timezone);
-      if (incompatibleUpload || elapsed || expiring || !backlog&&file.force_flush || rollover&&!this.dayBacklog(file,destination)) {
+      if (incompatibleUpload || elapsed || expiring || manual || rollover&&!this.dayBacklog(file,destination,days)) {
         count += this.seal(file.id, { forcePending: incompatibleUpload && (file.status === 'open' || !file.lease_token || file.lease_until <= this.now()) });
       }
     }
@@ -361,9 +370,10 @@ class ConversationJsonlStore {
     const current = this.guardStatement.get(file.id);
     const activeStatus = file.streaming ? 'streaming' : 'running';
     if (current?.status !== activeStatus || current.lease_token !== file.lease_token || current.push_version !== policyVersion ||
-      current.archive_version !== archiveVersion) throw new Error('DELIVERY_INVALIDATED');
+      (current.archive_version !== archiveVersion && !this.archive.onlySavingChanged(archiveVersion, current.archive_version))) throw new Error('DELIVERY_INVALIDATED');
     if (current.lease_until - this.now() < 60000 && !this.db.prepare(`UPDATE cl_push_jsonl_files SET lease_until=? WHERE id=? AND status=? AND lease_token=?`)
       .run(this.now() + 270000, file.id, activeStatus, file.lease_token).changes) throw new Error('DELIVERY_INVALIDATED');
+    return current.archive_version;
   }
   uploadId(file, id) {
     return this.db.transaction(() => {

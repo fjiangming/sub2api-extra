@@ -1,5 +1,14 @@
 # 个性化功能维护台账
 
+## 2026-12-12 运营中心对话日志优先补齐大卷与分段回收
+
+- `operations-center/src/services/conversation-jsonl-priority.js`、`src/conversation-jsonl-store.js`、`src/conversation-push-store.js`：计入容量达到保存上限的 60% / 75% / 85% / 95% 时，优先补齐预计最接近满卷的兼容自动任务，每 2 / 4 / 8 / 10 次保留一次按创建顺序处理。只在内存中按页读取轻量元数据，每页至多 256 条、每轮至多 10,000 条，旧数据估算仅供排序。队列名额不足时在原自动扫描页内优先入队，按序推进游标并沿用任务 ID 去重。跨日封卷按目标、指纹、日期批量检查待办、延迟重试和未扫描记录。10 GB 上限和既有尾卷规则不变，不因容量压力提前封卷。
+- `src/app.js`、`src/conversation-log-store.js`、`src/conversation-jsonl-store.js`、`src/services/conversation-jsonl-service.js`：仅开关日志保存时逐版核对策略，保留在途上传；涉及排除、脱敏等变化仍执行原安全复核。已确认分片的优先流式卷在资源许可时可等待追加约 90 秒，仍向就绪上传让位。无需重建队列、重排成员、删除旧分片或迁移数据库，沿用对象 key、UploadId、ETag、完整送达校验、计费和成功后清理条件。
+- `src/services/conversation-push-service.js`：把补卷优先级传给自动扫描；增量回收累计可工作时间，物理占用低于 80% 时每 30 秒最多 128 页，达到 80% / 85% / 95% 后分别每 10 / 5 / 2 秒最多 1024 页。继续避让前台、正文租约、计费和资源保护，恢复后不密集补跑，不修改保存容量或 I/O 阈值。
+- `tests/conversation-jsonl-priority.test.js`、`tests/conversation-jsonl-resume.test.js`、`tests/conversation-logs.test.js`、`tests/conversation-push-cleanup.test.js`：覆盖新旧队列混排、优先级与普通队列配额、延迟任务跨页、游标和去重、过期提示、跨日尾卷、在途分片切换保存开关、策略回滚及分档回收。同步 `package.json` 的 JSONL 语法检查及 `docs/conversation-jsonl-push.md`、`docs/conversation-logs.md`、`docs/conversation-space-recovery.md`。
+
+本地临时归档对照：12 个模型交错排队 10,000 条，其中 5,000 条没有行长索引。目标卷已有 1 条，测试缩小卷上限至 201 行。按创建顺序需处理 2,400 条才能补满目标卷，模拟 98% 压力时为 257 条；仅衡量调度，不代表生产 S3 吞吐量。对话日志测试 639 项全部通过，含 v1 至 v4 断点续传和旧库混合入卷；运营中心 `npm run check` 和 `git diff --check` 通过。未部署服务器。
+
 ## 2026-12-10 新手手册增加无限画布（Infinite Canvas）说明
 
 在保持新手手册现有全部章节文案与结构不变的前提下，于「图片与视频（`#media`）」章节增补可视化节点画布使用与配置指引：

@@ -3,6 +3,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
+const { isDeepStrictEqual } = require('node:util');
 const Database = require('better-sqlite3');
 const { z } = require('zod');
 const { DateTime } = require('luxon');
@@ -193,6 +194,18 @@ class ConversationLogStore {
     const row = version ? this.db.prepare('SELECT * FROM cl_policies WHERE version=?').get(version) : this.db.prepare('SELECT * FROM cl_policies ORDER BY version DESC LIMIT 1').get();
     if (!row) throw invalid('CONVERSATION_POLICY_NOT_FOUND', 409);
     return parse(policySchema, this.open(row.body, 'policy:' + row.version));
+  }
+  onlySavingChanged(from, to) {
+    // Check intervening versions too: an exclusion followed by a rollback
+    // must not be mistaken for two harmless collector toggles.
+    if (!Number.isSafeInteger(from) || !Number.isSafeInteger(to) || to <= from || to - from > 8) return false;
+    let previous = this.policy(from);
+    for (let version = from + 1; version <= to; version++) {
+      const next = this.policy(version);
+      if (previous.enabled === next.enabled || !isDeepStrictEqual({ ...previous, version, enabled: next.enabled }, next)) return false;
+      previous = next;
+    }
+    return true;
   }
   configure(body) {
     return this.db.transaction(() => {

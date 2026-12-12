@@ -11,7 +11,7 @@ const { processingBudgets } = require('./conversation-memory');
 const { CLEANUP_BATCH_BYTES } = require('../conversation-push-cleanup-store');
 
 const RECLAIM_IDLE_MS = 30000;
-const RECLAIM_ACTIVE_MS = 30000;
+const RECLAIM_MIN_MS = 2000;
 const RECLAIM_ACTIVE_PAGES = 128;
 const RECLAIM_PRESSURE_PAGES = 1024;
 const RECLAIM_PRESSURE_RATIO = 0.8;
@@ -27,7 +27,7 @@ class ConversationPushService {
     readDelay=() => 0,memoryBudget=processingBudgets}={}) {
     this.store=store;this.transport=transport;this.stopping=false;this.active=null;this.lastError='';this.lastRun=null;this.testing=false;
     this.canWork=canWork;this.canJsonlWork=canJsonlWork;this.canCleanup=canCleanup;this.memoryBudget=memoryBudget;this.cleanupError='';this.nextCleanup=0;this.nextMaintenance=0;this.nextPrune=0;this.nextReclaim=0;
-    this.pricingPause='';this.pricingError='';this.reclaimIdleSince=null;
+    this.pricingPause='';this.pricingError='';this.reclaimIdleSince=null;this.reclaimCredit=0;
     this.nextAutomaticScanAt=0;
     this.readDelay=readDelay;
     this.jsonl=new ConversationJsonlService(store,transport,{memoryBudget,readDelay,...jsonlOptions,canWork:()=>canJsonlWork()&&!this.active&&!this.testing});
@@ -64,14 +64,14 @@ class ConversationPushService {
   }
   maintain() {
     this.pricingPause=this.stopping?'stopped':!this.canWork()||!this.canCleanup()?'foreground':this.testing?'test':'';
-    if(this.pricingPause==='foreground'||this.pricingPause==='stopped')this.reclaimIdleSince=null;
+    if(this.pricingPause==='foreground'||this.pricingPause==='stopped')this.pauseReclaim();
     if (this.stopping || !this.canWork() || !this.canCleanup()) return;
     try {
       this.reclaimWhenIdle();
       if (!this.pricingPause && this.store.now()>=this.nextMaintenance) {
         this.nextMaintenance=this.store.now()+1000;
         const pricing=this.store.pricing.pending(),policy=this.store.policy();
-        if(pricing)this.reclaimIdleSince=null;
+        if(pricing)this.pauseReclaim();
         if (pricing && (this.pricingTurn!==false || !policy.enabled || !policy.deleteAfterPush)) {
           this.pricingTurn=false;
           try {
@@ -100,26 +100,38 @@ class ConversationPushService {
       this.cleanupError='';
     } catch { this.cleanupError='LOCAL_CLEANUP_RETRY';this.nextCleanup=Math.max(this.nextCleanup,this.store.now()+1000); }
   }
+  pauseReclaim() {
+    if (this.reclaimIdleSince !== null && this.lastReclaimPoll > this.reclaimIdleSince) {
+      this.reclaimCredit = Math.min(RECLAIM_IDLE_MS, this.reclaimCredit + this.lastReclaimPoll - this.reclaimIdleSince);
+    }
+    this.reclaimIdleSince = null;
+  }
   reclaimWhenIdle() {
     const now=this.store.now();
-    const foregroundBlocked=this.stopping||this.pricingPause==='foreground'||this.pricingPause==='stopped'||!this.canWork()||!this.canCleanup()||
+    const foregroundBlocked=this.stopping||this.testing||this.pricingPause==='foreground'||this.pricingPause==='stopped'||!this.canWork()||!this.canCleanup()||
       this.store.pricing.pending()||this.store.db.prepare('SELECT 1 FROM cl_payload_leases WHERE expires_at>? LIMIT 1').get(now);
     if(foregroundBlocked) {
-      this.reclaimIdleSince=null;return;
+      this.pauseReclaim();return;
     }
     if(this.reclaimIdleSince===null)this.reclaimIdleSince=now;
-    // A small vacuum slice can run between network awaits. Payload leases and
-    // foreground gates still make it yield before touching an active reader.
-    const busy=Boolean(this.running||this.active||this.jsonl.running||this.jsonl.active||this.testing);
-    const interval=busy?RECLAIM_ACTIVE_MS:RECLAIM_IDLE_MS;
-    if(now-this.reclaimIdleSince<interval||now<this.nextReclaim)return;
-    this.nextReclaim=now+interval;
+    this.lastReclaimPoll=now;
+    const available = this.reclaimCredit + now - this.reclaimIdleSince;
+    if(available<RECLAIM_MIN_MS||now<this.nextReclaim)return;
+    this.nextReclaim=now+RECLAIM_MIN_MS;
     let freePages, usage;
     try { freePages=this.store.db.pragma('freelist_count',{simple:true}); usage=this.store.archive.storageUsage(); }
     catch(error) { if (/^SQLITE_(?:BUSY|LOCKED)/.test(error.code||'')) return; throw error; }
     if(freePages<=0)return;
     const capacity=this.store.archive.policy().capacity*1024**3;
-    const desired=usage.physicalBytes>=capacity*RECLAIM_PRESSURE_RATIO?RECLAIM_PRESSURE_PAGES:RECLAIM_ACTIVE_PAGES;
+    const ratio = usage.physicalBytes / capacity;
+    const interval = ratio >= .95 ? RECLAIM_MIN_MS : ratio >= .85 ? 5000 : ratio >= RECLAIM_PRESSURE_RATIO ? 10000 : RECLAIM_IDLE_MS;
+    if (available < interval) {
+      this.nextReclaim = now + Math.min(interval - available, RECLAIM_MIN_MS);
+      return;
+    }
+    // Never accumulate a burst of vacuum calls after a busy period.
+    this.reclaimCredit=0;this.reclaimIdleSince=now;this.nextReclaim=now+interval;
+    const desired=ratio>=RECLAIM_PRESSURE_RATIO?RECLAIM_PRESSURE_PAGES:RECLAIM_ACTIVE_PAGES;
     this.store.cleanup.reclaim({pages:Math.min(desired,freePages)});
   }
   preview(input) { return this.store.preview(input); }
@@ -184,13 +196,13 @@ class ConversationPushService {
     if(this.stopping||this.active||this.testing||!this.canWork())return false;
     if(this.jsonl.active) {
       if(performance.now()>=this.nextAutomaticScanAt) {
-        this.nextAutomaticScanAt=performance.now()+1000;this.store.scanAutomatic();
+        this.nextAutomaticScanAt=performance.now()+1000;this.store.scanAutomatic(this.jsonl.store.priority.arrival());
       }
       return false;
     }
-    this.store.scanAutomatic();
+    this.store.scanAutomatic(this.jsonl.store.priority.arrival());
     const job=this.store.claim({single:true,canRead:()=>this.readDelay()===0});if(!job)return false;
-    this.reclaimIdleSince=null;
+    this.pauseReclaim();
     const controller=new AbortController();this.active={job,controller};
     const guard=()=>{
       const valid=this.store.validJob(job),current=this.store.db.prepare('SELECT status,lease_token FROM cl_push_jobs WHERE id=?').get(job.id);
@@ -219,7 +231,7 @@ class ConversationPushService {
   }
   start() {
     if(this.timer)return;
-    this.stopping=false;this.reclaimIdleSince=null;
+    this.stopping=false;this.reclaimIdleSince=null;this.reclaimCredit=0;
     this.jsonl.start();
     this.cleanupTimer=setInterval(()=>this.maintain(),200);this.cleanupTimer.unref();
     this.timer=setInterval(()=>this.wake(),1000);this.timer.unref();this.wake();

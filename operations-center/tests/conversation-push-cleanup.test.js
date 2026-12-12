@@ -431,6 +431,45 @@ test('automatic arrivals and open JSONL tails allow bounded reclaim without a pa
   f.store.db.prepare("UPDATE cl_push_jobs SET status='failed' WHERE jsonl_file_id=?").run(file.id); held();
 });
 
+test('reclaim intervals and page limits follow physical usage, not the smaller active quota', t => {
+  const f = setup(t), calls = [];
+  const row = event('reclaim-bands', { request: Buffer.alloc(4*1024**2,65).toString('base64') });
+  assert(f.store.ingest(row).accepted);
+  f.store.db.prepare('DELETE FROM cl_records WHERE id=?').run(row.id);
+  const capacity = f.store.policy().capacity * 1024**3;
+  f.push.cleanup.reclaim = options => calls.push(options.pages);
+  for (const [ratio, interval, pages] of [[.95,2000,1024],[.85,5000,1024],[.80,10000,1024],[.79,30000,128]]) {
+    f.store.storageUsage = () => ({ physicalBytes: capacity * ratio, quotaBytes: 0 });
+    f.service.reclaimWhenIdle();
+    f.advance(interval - 1); f.service.reclaimWhenIdle();
+    assert.equal(calls.length, 0);
+    f.advance(1); f.service.reclaimWhenIdle();
+    assert.deepEqual(calls.splice(0), [pages]);
+  }
+});
+
+test('high-water reclaim accumulates permission across short interruptions but never runs under a reader or catches up in bursts', t => {
+  const f=setup(t), calls=[];
+  const row=event('pressure-free-pages',{request:Buffer.alloc(4*1024**2,65).toString('base64')});
+  assert(f.store.ingest(row).accepted);
+  f.store.db.prepare('DELETE FROM cl_records WHERE id=?').run(row.id);
+  const usage=f.store.storageUsage();
+  f.store.storageUsage=()=>({...usage,physicalBytes: f.store.policy().capacity*1024**3});
+  const reclaim=f.push.cleanup.reclaim.bind(f.push.cleanup);
+  f.push.cleanup.reclaim=opts=>{calls.push(opts.pages);return reclaim(opts);};
+  let allowed=true;
+  f.service.canCleanup=()=>allowed;
+  f.service.maintain(); f.advance(1200); f.service.maintain();
+  allowed=false; f.advance(200); f.service.maintain(); f.advance(15000);
+  allowed=true; f.service.maintain(); f.advance(600); f.service.maintain();
+  const release=holdPayloads(f.store.db,f.push.now);
+  f.advance(400); f.service.maintain(); assert.equal(calls.length,0);
+  release(); f.service.maintain(); f.advance(200); f.service.maintain();
+  assert.deepEqual(calls,[1024]);
+  for (let i=0;i<5;i++) f.service.maintain();
+  assert.equal(calls.length,1);
+});
+
 test('foreground work, readers, pricing and stop/start reset the physical shrinking window', async t => {
   const f = setup(t), service = f.service;
   const reset = block => {
