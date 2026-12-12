@@ -180,7 +180,7 @@ SUB2API_DATABASE_URL=postgresql://stats_reader:your_password@sub2api-postgres:54
 
 ### Fingerpoint 与数据更新
 
-采用官网同源的官方 `lmfpd-sdk`（当前固定 `0.2.0`），由 SDK 生成挑战、构造请求、解析回答和评分，不自行模拟指纹算法。支持 OpenAI Responses、Chat Completions、Anthropic Messages。推理强度可选默认、None、Low、Medium、High、XHigh、Max；所选模型和接口需要支持对应参数。
+采用官网同源的官方 `lmfpd-sdk`（当前固定 `0.2.2`），由 SDK 生成挑战、构造请求、解析回答和评分，不自行模拟指纹算法。支持 OpenAI Responses、Chat Completions、Anthropic Messages。推理强度可选默认、None、Low、Medium、High、XHigh、Max；所选模型和接口需要支持对应参数。
 
 首次配置路径：
 

@@ -7,7 +7,7 @@ const path = require('node:path');
 const test = require('node:test');
 const { Store } = require('../src/store');
 const { ModelStore } = require('../src/model-store');
-const { FingerpointData, sources, validateBundle } = require('../src/fingerpoint-data');
+const { FingerpointData, sdkVersion, sources, validateBundle } = require('../src/fingerpoint-data');
 const { securedModelFetch, downloadReference } = require('../src/fingerpoint-http');
 const { testConfig } = require('./helpers');
 
@@ -17,11 +17,11 @@ function bundle(version) {
 }
 function setup(t) {
   const config = testConfig(t); const store = new Store(config); const models = new ModelStore(store);
-  const state = { version: 1, calls: [], brokenOfficial: false, brokenAll: false, invalidManifest: false, rejectLoad: false };
+  const state = { version: 1, registryVersion: sdkVersion, calls: [], brokenOfficial: false, brokenAll: false, invalidManifest: false, rejectLoad: false };
   const dependencies = {
     download: async (url, options) => {
       state.calls.push(url); options.signal.throwIfAborted();
-      if (url.includes('registry.npmjs.org')) return Buffer.from('{"version":"0.2.1"}');
+      if (url.includes('registry.npmjs.org')) return Buffer.from(JSON.stringify({ version: state.registryVersion }));
       const item = bundle(state.version);
       if (url.endsWith('bundle.json')) {
         if (state.invalidManifest) item.manifest.detector_schema = 'future-version';
@@ -59,7 +59,7 @@ test('reference updates verify hashes, fail over sources, switch atomically and 
   const first = await data.acquire(new AbortController().signal);
   assert.equal(first.hash, bundle(1).manifest.files['shared_detector.bin'].sha256);
   assert(state.calls.some(url => url.startsWith(sources[1]) && url.endsWith('.zst')), 'corrupt official downloads fail over to mirror');
-  assert.equal(data.status().sdk_status, 'update_available');
+  assert.equal(data.status().sdk_status, 'current');
   assert.doesNotMatch(JSON.stringify(data.status()), /chunks|source.*https:|directory|unified_bank/);
   state.version = 2; await data.check(); await data.apply();
   state.version = 3; await data.check(); await data.apply();
@@ -77,6 +77,29 @@ test('reference updates verify hashes, fail over sources, switch atomically and 
   state.version = 1;
   await assert.rejects(data.check(), { code: 'FINGERPOINT_REFERENCE_STALE' });
   assert.equal(data.status().active.built_at, bundle(3).manifest.built_at, 'stale mirrors cannot automatically downgrade a reference');
+});
+
+test('a new image rechecks the cached SDK version without changing reference data or contacting the registry', async t => {
+  const { data, config, store, models, state, dependencies } = setup(t);
+  await data.check(); await data.apply();
+  const active = data.status().active;
+  data.state.sdk_status = 'update_available'; // The previous image was behind the cached release.
+  data.persist();
+  await data.close();
+  state.calls.length = 0;
+  const reopened = new FingerpointData({ config, store, modelStore: models, ...dependencies });
+  t.after(() => reopened.close());
+  assert.equal(reopened.status().sdk_version, sdkVersion);
+  assert.equal(reopened.status().sdk_status, 'current');
+  assert.deepEqual(state.calls, []);
+
+  const [major, minor, patch] = sdkVersion.split('.').map(Number);
+  state.registryVersion = [major, minor, patch + 1].join('.');
+  const result = await reopened.check();
+  assert.equal(result.sdk_status, 'update_available');
+  assert.equal(result.sdk_available_version, state.registryVersion);
+  assert.deepEqual(result.active, active);
+  assert.equal(result.available, null);
 });
 
 test('failed validation or SDK loading keeps the active reference and never activates corrupt data', async t => {

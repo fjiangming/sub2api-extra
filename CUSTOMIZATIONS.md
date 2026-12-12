@@ -1,5 +1,13 @@
 # 个性化功能维护台账
 
+## 2026-12-12 降智检测升级 Fingerpoint SDK 至 0.2.2
+
+- `degradation-detector/package.json`、`package-lock.json`、`README.md`：将官方 `lmfpd-sdk` 从 `0.2.0` 固定升级至 `0.2.2` 并同步说明，其他依赖不变。SDK 仍随服务镜像发布，参考数据独立更新。
+- `degradation-detector/src/fingerpoint-data.js`：启动时依据镜像内 SDK 和已缓存的发布版本重新判断是否可升级，避免新镜像继续提示升级至已装版本。复用在线检查的版本比较逻辑，保留未检查和格式不兼容状态；不额外访问网络，不修改历史检测记录。
+- `degradation-detector/tests/fingerpoint-data.test.js`：模拟与当前 SDK 一致的发布版本、旧镜像遗留的升级提示及后续新补丁，验证启动时不发请求、仅 SDK 有更新时无待应用的参考数据。
+
+本地验证：指纹专项 25 项、降智检测全量 287 项测试及 84 个 JavaScript 文件语法检查均通过。使用临时目录和内存数据库下载并校验官方 2026-12-11 参考包，SDK 0.2.2 加载成功，三份合成回答离线评分返回全部 84 个候选。未请求真实模型，未部署服务器。
+
 ## 2026-12-12 第三方降智检测队列与可配置并发
 
 - `degradation-detector/src/provider-queue.json`、`src/provider-config.js`、`src/provider-store.js`：集中配置全局并发（默认 5）、平台并发（默认 2）、手动优先（默认开）、后台刷新间隔（默认 5 秒）和校验范围。复用三方配置存储，老库缺省补全、旧客户端保存保留新字段；任务表幂等新增可空 `prioritized_at`，保留历史、任务快照、原始来源、专用 Key 和下次计划。

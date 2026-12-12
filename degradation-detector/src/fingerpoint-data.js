@@ -16,6 +16,13 @@ const metadata = value => value ? { built_at: value.built_at, hash: value.hash, 
 const parse = value => { try { return JSON.parse(value); } catch { return {}; } };
 const failure = () => new AppError('FINGERPOINT_DATA_UNAVAILABLE', '参考数据下载或校验失败，已保留可用版本；请检查网络或切换数据来源', { status: 502 });
 
+function sdkReleaseStatus(version) {
+  if (typeof version !== 'string' || !/^\d+\.\d+\.\d+$/.test(version)) return 'unchecked';
+  const offered = version.split('.').map(Number); const installed = sdkVersion.split('.').map(Number);
+  const difference = offered.map((value, index) => value - installed[index]).find(value => value !== 0) || 0;
+  return difference > 0 ? 'update_available' : 'current';
+}
+
 function validateBundle(bundle) {
   const file = bundle?.files?.['shared_detector.bin'];
   if (bundle?.schema !== 'lmfpd-data-v1' || bundle.detector_schema !== 'shared-detector-v2') throw new AppError('FINGERPOINT_SDK_UPGRADE_REQUIRED', '参考数据格式需要新版 SDK，请升级服务镜像；当前可用版本继续保留', { status: 409 });
@@ -35,6 +42,10 @@ class FingerpointData {
     this.db.exec('CREATE TABLE IF NOT EXISTS fingerpoint_data (id INTEGER PRIMARY KEY CHECK(id=1), settings_json TEXT NOT NULL, state_json TEXT NOT NULL)');
     this.db.prepare('INSERT OR IGNORE INTO fingerpoint_data VALUES (1,?,?)').run(JSON.stringify(defaultFingerprintData), '{}');
     this.state = parse(this.db.prepare('SELECT state_json FROM fingerpoint_data WHERE id=1').get().state_json);
+    // The cached comparison may have been made by a different service image.
+    if (['current', 'update_available'].includes(this.state.sdk_status)) {
+      this.state.sdk_status = sdkReleaseStatus(this.state.sdk_available_version);
+    }
     this.leases = new Map(); this.pending = null; this.controller = null; this.timer = null; this.closed = false; this.phase = '';
   }
   settings() { return { ...defaultFingerprintData, ...parse(this.db.prepare('SELECT settings_json FROM fingerpoint_data WHERE id=1').get().settings_json) }; }
@@ -83,12 +94,8 @@ class FingerpointData {
       try {
         const raw = await this.download('https://registry.npmjs.org/lmfpd-sdk/latest', { signal: AbortSignal.any([jobSignal, AbortSignal.timeout(10000)]), maxBytes: 64 * 1024 });
         const version = JSON.parse(raw.toString('utf8')).version;
-        if (/^\d+\.\d+\.\d+$/.test(version)) {
-          this.state.sdk_available_version = version;
-          const offered = version.split('.').map(Number); const installed = sdkVersion.split('.').map(Number);
-          const difference = offered.map((value, index) => value - installed[index]).find(value => value !== 0) || 0;
-          this.state.sdk_status = difference > 0 ? 'update_available' : 'current';
-        }
+        this.state.sdk_status = sdkReleaseStatus(version);
+        if (this.state.sdk_status !== 'unchecked') this.state.sdk_available_version = version;
       } catch { this.state.sdk_status = 'unchecked'; }
     }, signal);
     return this.status();
