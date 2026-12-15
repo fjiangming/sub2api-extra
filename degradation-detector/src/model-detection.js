@@ -3,7 +3,7 @@
 const { setTimeout: delay } = require('node:timers/promises');
 const { AppError } = require('./errors');
 const { channels, modelGroupContext, publicModelPlatform } = require('./model-config');
-const { fingerprintComparison, modelRunSummary, sanitizeModelResponse } = require('./model-results');
+const { fingerprintComparison, fingerprintFallback, modelRunSummary, sanitizeModelResponse } = require('./model-results');
 const { requestReviewJson, resolveReviewAddress } = require('./review-http');
 const { runFingerprintWorker } = require('./fingerpoint-runner');
 const { demoFingerprintResponse } = require('./fingerpoint-fixture');
@@ -226,9 +226,11 @@ class ModelDetection {
       ensureCurrent();
       response.status = 'done'; response.progress = 1;
       const decision = response.analysis?.decision || 'unscorable';
-      Object.assign(response, fingerprintComparison(response.analysis, run.model));
+      const fallback = fingerprintFallback(response, run.model);
+      Object.assign(response, fallback?.fields || fingerprintComparison(response.analysis, run.model));
       record();
-      this.modelStore.finish(run.id, 'completed', `${response.rounds.length} 轮指纹检测 · ${decision === 'scored' ? '评分完成' : decision === 'partial' ? '部分样本有效，不提供置信度' : '未形成可评分的候选排名'}`);
+      const reason = decision === 'scored' ? '评分完成' : decision === 'partial' ? '部分样本有效，不提供置信度' : '未形成可评分的候选排名';
+      this.modelStore.finish(run.id, 'completed', fallback?.reason || `${response.rounds.length} 轮指纹检测 · ${reason}`);
     } finally { await lease?.release().catch(() => {}); }
   }
 

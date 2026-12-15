@@ -1,7 +1,7 @@
 'use strict';
 
 const { channels, channelNames } = require('./model-config');
-const { modelRunSummary, sanitizeModelResponse } = require('./model-results');
+const { modelResultView, sanitizeModelResponse } = require('./model-results');
 const { AppError } = require('./errors');
 
 function installModelRoutes(app, runtime, { requireAuth, requireAdmin, requireCsrf, runLimiter, historyLimiter, discoverGroups, setNoStore }) {
@@ -73,9 +73,9 @@ function installModelRoutes(app, runtime, { requireAuth, requireAdmin, requireCs
     req.params.groupId = run.group_id;
     req.params.channel = run.channel;
     await requireGroup(req, admin);
-    const response = run.response_json ? sanitizeModelResponse(JSON.parse(run.response_json)) : null;
+    const { summary, response } = modelResultView(run, run.response_json ? JSON.parse(run.response_json) : null);
     const config = JSON.parse(run.snapshot_json);
-    res.json({ ...modelRunSummary(run), response, error_code: run.error_code || null,
+    res.json({ ...summary, response: sanitizeModelResponse(response), error_code: run.error_code || null,
       mode: { attribution_only: config.attribution_only === true, provider: config.provider === 'auto' ? config.platform === 'anthropic' ? 'claude' : 'codex' : config.provider || null } });
   };
   app.get('/api/model-results/:id', requireAuth, handler(detail));

@@ -40,6 +40,50 @@ function fingerprintComparison(analysis, requestedModel) {
   return { verdictKey, comparison: { version: fingerprintComparisonVersion, method, ...(combinedCandidate ? { combined_candidate: true } : {}) } };
 }
 
+function interruptedRound(round) {
+  const { analysis, samples } = round;
+  if (!Array.isArray(samples) || samples.length !== 3) return false;
+  if (analysis && !['partial', 'unscorable'].includes(analysis.decision)) return false;
+  // Only skip a round when transport failures account for every missing SDK output.
+  const failed = samples.filter(sample => sample?.state === 'failed').length;
+  if (!failed || failed + (analysis?.used_outputs ?? 0) !== 3) return false;
+  return samples.every((sample, index) => {
+    const diagnostic = analysis?.diagnostics?.[index];
+    if (sample?.state !== 'failed') return ['complete', 'truncated'].includes(sample?.state) && diagnostic?.accepted !== false;
+    return diagnostic?.accepted !== true && /^(?:Upstream error: |Responses request did not complete: )?Upstream (?:HTTP\/2 stream failed|response stream timed out)\.?$/i.test(sample.error);
+  });
+}
+
+function fingerprintFallback(response, model) {
+  const { rounds, parameters } = response || {};
+  if (parameters?.strict !== false || parameters.count !== 3 || !Array.isArray(rounds)
+    || rounds.length !== parameters.rounds || rounds.length < 2 || !rounds.every((round, i) => round?.round === i + 1)) return null;
+  let index = rounds.length - 1;
+  while (index > 0 && interruptedRound(rounds[index])) index--;
+  const { round, analysis } = rounds[index];
+  if (index === rounds.length - 1 || analysis?.decision !== 'scored' || analysis.used_outputs !== 3
+    || !analysis.prediction || !Array.isArray(analysis.results) || !analysis.results.length) return null;
+  const lastUsed = rounds.at(-1).analysis?.used_outputs ?? 0;
+  return {
+    fields: { summary_round: round, analysis, ...fingerprintComparison(analysis, model) },
+    reason: `${rounds.length} 轮指纹检测 · 末轮上游流中断，有效样本 ${lastUsed}/3 · 采用第 ${round} 轮完整评分`
+  };
+}
+
+// Older runs stored the last round as the summary. Project their retained evidence without rewriting it.
+function modelResultView(row, response) {
+  const summary = modelRunSummary(row);
+  if (row.channel === 'fingerpoint' && row.status === 'completed' && ['partial', 'unscorable'].includes(row.conclusion)
+    && response?.status === 'done' && response.summary_round == null) {
+    const fallback = fingerprintFallback(response, row.model);
+    if (fallback) {
+      response = { ...response, ...fallback.fields };
+      Object.assign(summary, { conclusion: response.verdictKey, item_count: response.analysis.results.length, reason: fallback.reason });
+    }
+  }
+  return { summary, response };
+}
+
 function sanitizeModelResponse(value, secrets = [], depth = 0) {
   if (depth > 64) throw new Error('MODEL_RESPONSE_INVALID');
   if (typeof value === 'string') {
@@ -78,4 +122,4 @@ function modelRunSummary(row) {
   };
 }
 
-module.exports = { fingerprintComparison, fingerprintComparisonVersion, modelConclusion, modelRunSummary, sanitizeModelResponse };
+module.exports = { fingerprintComparison, fingerprintComparisonVersion, fingerprintFallback, modelConclusion, modelResultView, modelRunSummary, sanitizeModelResponse };

@@ -4,7 +4,7 @@ const crypto = require('node:crypto');
 const { setImmediate: yieldToRequests } = require('node:timers/promises');
 const { nextScheduledRunAt } = require('./schedule');
 const { defaultModelPlatform, defaultSchedule, modelGroupContext } = require('./model-config');
-const { fingerprintComparison, fingerprintComparisonVersion, modelConclusion, modelRunSummary } = require('./model-results');
+const { fingerprintComparison, fingerprintComparisonVersion, modelConclusion, modelResultView } = require('./model-results');
 
 const summaryColumns = 'id, group_id, channel, status, model, conclusion, total, item_count, started_at, created_at, finished_at, duration_ms, trigger_type, progress, reason, (response_json IS NOT NULL) AS has_response';
 const parse = (value, fallback = null) => { try { return JSON.parse(value); } catch { return fallback; } };
@@ -170,8 +170,12 @@ class ModelStore {
       .run(status, modelConclusion(row.channel, parse(row.response_json), status), reason, code || null, Date.now(), Date.now() - (row.started_at || row.created_at), id);
   }
   history(groupId, channel, before = Number.MAX_SAFE_INTEGER, limit = 51) {
-    return this.db.prepare(`SELECT ${summaryColumns} FROM model_runs WHERE group_id=? AND channel=? AND id<? ORDER BY id DESC LIMIT ?`)
-      .all(String(groupId), channel, before, limit).map(modelRunSummary);
+    const rows = this.db.prepare(`SELECT ${summaryColumns},
+      CASE WHEN channel='fingerpoint' AND status='completed' AND conclusion IN ('partial','unscorable')
+        THEN response_json END AS evidence
+      FROM model_runs WHERE group_id=? AND channel=? AND id<? ORDER BY id DESC LIMIT ?`)
+      .iterate(String(groupId), channel, before, limit);
+    return Array.from(rows, row => modelResultView(row, row.evidence ? parse(row.evidence) : null).summary);
   }
   latest(groupId, channel) { return this.history(groupId, channel, Number.MAX_SAFE_INTEGER, 1)[0] || null; }
   counts(groupId, channel) { return { total: this.db.prepare('SELECT COUNT(*) AS n FROM model_runs WHERE group_id=? AND channel=?').get(String(groupId), channel).n, archived: this.db.prepare('SELECT count FROM model_archives WHERE group_id=? AND channel=?').get(String(groupId), channel)?.count || 0 }; }

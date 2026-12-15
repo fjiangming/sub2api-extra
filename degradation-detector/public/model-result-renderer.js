@@ -127,7 +127,14 @@
   }
   function fingerprintSamples(round) {
     const samples = Array.isArray(round.samples) ? round.samples : [];
-    return `<div class="data-scroll"><table class="model-table fp-samples"><thead><tr><th>样本</th><th>状态</th><th>有效整数</th><th>首字节</th><th>返回模型 / 异常</th></tr></thead><tbody>${samples.map((sample, index) => `<tr><td>${index + 1}</td><td>${badge(sample.error ? '失败' : sample.state === 'complete' ? '完整' : sample.state || '未返回', sample.error ? 'warning' : 'neutral')}</td><td>${html(sample.count ?? '未返回')} / ${html(sample.expected_count ?? '未返回')}</td><td>${html(sample.first_byte_ms == null ? '未收到' : `${sample.first_byte_ms} ms`)}</td><td>${html(sample.error || sample.response_model || '未返回')}</td></tr>`).join('')}</tbody></table></div>${samples.map((sample, index) => block(`样本 ${index + 1} · 挑战与完整回答`, `<p class="model-footnote">挑战提示词</p><pre>${html(sample.prompt || round.challenges?.[index]?.prompt || '未保留')}</pre><p class="model-footnote">原始回答</p><pre>${html(sample.raw_text ?? sample.text ?? sample.error ?? '未返回')}</pre>${block('该样本全部返回字段', fieldList(sample))}`)).join('')}`;
+    const diagnostics = Array.isArray(round.analysis?.diagnostics) ? round.analysis.diagnostics : [];
+    const rows = samples.map((sample, index) => {
+      const diagnostic = diagnostics.find((item, i) => (item?.index ?? i) === index);
+      const state = ({ complete: '完整', truncated: '截断', failed: '失败', cancelled: '已取消', queued: '待执行' })[sample.state] || sample.state;
+      const accepted = diagnostic?.accepted === true ? '已采纳' : diagnostic?.accepted === false ? '未采纳' : '';
+      return `<tr><td>${index + 1}</td><td>${badge(state || '未返回', sample.error || accepted === '未采纳' ? 'warning' : 'neutral')}<small>${accepted}</small></td><td>${html(sample.count ?? '未返回')} / ${html(sample.expected_count ?? '未返回')}</td><td>${html(sample.first_byte_ms == null ? '未收到' : `${sample.first_byte_ms} ms`)}</td><td>${html(sample.error || sample.response_model || '未返回')}</td></tr>`;
+    }).join('');
+    return `<div class="data-scroll"><table class="model-table fp-samples"><thead><tr><th>样本</th><th>传输 / 评分</th><th>有效整数</th><th>首字节</th><th>返回模型 / 异常</th></tr></thead><tbody>${rows}</tbody></table></div>${samples.map((sample, index) => block(`样本 ${index + 1} · 挑战与完整回答`, `<p class="model-footnote">挑战提示词</p><pre>${html(sample.prompt || round.challenges?.[index]?.prompt || '未保留')}</pre><p class="model-footnote">原始回答</p><pre>${html(sample.raw_text ?? sample.text ?? sample.error ?? '未返回')}</pre>${block('该样本全部返回字段', fieldList(sample))}`)).join('')}`;
   }
   function renderFingerprint(response, mode = {}) {
     const analysis = response.analysis;
@@ -136,7 +143,21 @@
     const data = response.data || {};
     const result = verdict('fingerpoint', { ...response, status: mode.local_status || response.status, error: mode.local_reason });
     const comparisonNote = [({ version_separator: '版本号分隔符写法等价，按同一候选名称比较。', reference_name: '请求名称对应参考库中的候选显示名称。', combined_reference: '请求名称属于参考库明确列出的组合候选名称。', ambiguous: '请求名称对应多个参考候选，暂不判断名称是否相符。' })[response.comparison?.method], response.comparison?.combined_candidate ? '该参考候选包含多个模型名称，本次结果无法区分组合内的具体型号。' : ''].filter(Boolean).join('');
-    return `<div class="fp-result" data-fingerprint-detail><div class="model-verdict"><div><h3>${icon('fingerprint')}Fingerpoint ${badge(result.text, result.tone)}</h3><p>最相近候选：<strong>${html(analysis?.prediction_name || analysis?.prediction || '未提供')}</strong> · ${rounds.length} 轮检测</p>${comparisonNote ? `<p>${html(comparisonNote)}</p>` : ''}</div></div><p class="fp-scope-note">${icon('info')}排名和置信度仅在参考库收录模型之间比较，不能单独证明模型身份，也不代表智商或能力评分。</p>${facts([['请求模型', response.requested_model || '未指定'], ['最新一轮有效样本', `${analysis?.used_outputs ?? 0} / ${params.count ?? '未返回'}`], ['参考库内置信度', percent(analysis?.probability)], ['检测程序', `SDK ${response.sdk_version || '未返回'}`], ['参考数据版本', data.built_at || '未返回'], ['参考模型数', data.models == null ? '未返回' : `${data.models} 个`]])}${section('全部候选排名', ranking(analysis), `${Array.isArray(analysis?.results) ? analysis.results.length : 0} 个返回候选`)}${analysis?.decision === 'partial' ? '<p class="model-footnote">有效样本不足三条，本轮只提供排名，不提供置信度。</p>' : ''}${section('逐轮结果与样本', rounds.map((round, index) => block(`第 ${round.round || index + 1} 轮 · ${round.analysis?.used_outputs ?? 0}/${params.count ?? '?'} 个有效样本 · ${percent(round.analysis?.probability)}`, `${facts([['最相近候选', round.analysis?.prediction_name || round.analysis?.prediction || '未提供'], ['判定类型', round.analysis?.decision || '未返回'], ['概率范围', '仅参考库内']])}${ranking(round.analysis)}${fingerprintSamples(round)}${block('该轮全部评分、诊断与序列特征', fieldList(round))}`, index === 0)).join('') || '<p>尚未取得完整轮次结果。</p>', '每轮独立评分')}${facts([['请求协议', ({ responses: 'OpenAI Responses', chat_completions: 'Chat Completions', messages: 'Anthropic Messages' })[params.api] || '未返回'], ['推理强度', params.effort || '默认'], ['数据指纹', data.hash || '未返回']])}${block('完整脱敏响应 JSON', `<pre>${html(json(redact(response)))}</pre>`)}<p class="model-footnote">检测使用执行时的固定数据版本。更新参考数据不会覆盖这条历史记录的原始结论。</p></div>`;
+    const source = response.summary_round;
+    const heading = facts([
+      ['请求模型', response.requested_model || '未指定'],
+      [source ? `第 ${source} 轮有效样本` : '最新一轮有效样本', `${analysis?.used_outputs ?? 0} / ${params.count ?? '未返回'}`],
+      ['参考库内置信度', percent(analysis?.probability)], ['检测程序', `SDK ${response.sdk_version || '未返回'}`],
+      ['参考数据版本', data.built_at || '未返回'], ['参考模型数', data.models == null ? '未返回' : `${data.models} 个`]
+    ]);
+    const details = rounds.map((round, index) => {
+      const selected = source != null && source === round.round;
+      const title = `第 ${round.round || index + 1} 轮${selected ? ' · 摘要采用' : ''} · ${round.analysis?.used_outputs ?? 0}/${params.count ?? '?'} 个有效样本 · ${percent(round.analysis?.probability)}`;
+      const info = facts([['最相近候选', round.analysis?.prediction_name || round.analysis?.prediction || '未提供'], ['判定类型', round.analysis?.decision || '未返回'], ['概率范围', '仅参考库内']]);
+      return block(title, info + fingerprintSamples(round) + ranking(round.analysis) + block('该轮全部评分、诊断与序列特征', fieldList(round)), source ? index === rounds.length - 1 : index === 0);
+    }).join('');
+    const rankings = section(source ? `第 ${source} 轮候选排名` : '全部候选排名', ranking(analysis), `${Array.isArray(analysis?.results) ? analysis.results.length : 0} 个返回候选`);
+    return `<div class="fp-result" data-fingerprint-detail><div class="model-verdict"><div><h3>${icon('fingerprint')}Fingerpoint ${badge(result.text, result.tone)}</h3><p>最相近候选：<strong>${html(analysis?.prediction_name || analysis?.prediction || '未提供')}</strong> · ${rounds.length} 轮检测</p>${comparisonNote ? `<p>${html(comparisonNote)}</p>` : ''}</div></div><p class="fp-scope-note">${icon('info')}排名和置信度仅在参考库收录模型之间比较，不能单独证明模型身份，也不代表智商或能力评分。</p>${heading}${rankings}${analysis?.decision === 'partial' ? '<p class="model-footnote">有效样本不足三条，本轮只提供排名，不提供置信度。</p>' : ''}${section('逐轮结果与样本', details || '<p>尚未取得完整轮次结果。</p>', '每轮独立评分')}${facts([['请求协议', ({ responses: 'OpenAI Responses', chat_completions: 'Chat Completions', messages: 'Anthropic Messages' })[params.api] || '未返回'], ['推理强度', params.effort || '默认'], ['数据指纹', data.hash || '未返回']])}${block('完整脱敏响应 JSON', `<pre>${html(json(redact(response)))}</pre>`)}<p class="model-footnote">检测使用执行时的固定数据版本。更新参考数据不会覆盖这条历史记录的原始结论。</p></div>`;
   }
 
   window.ModelResultRenderer = { renderProbe, renderCheck, renderFingerprint, platformSections, verdict, badge, html, icon, formatDate, duration };

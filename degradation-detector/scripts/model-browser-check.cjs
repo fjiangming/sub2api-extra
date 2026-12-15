@@ -171,7 +171,8 @@ async function main() {
     await admin.locator('#model-admin-channel').selectOption('fingerpoint');
     await admin.locator('#model-admin-detail [data-fingerprint-detail]').waitFor();
     assert.equal(await admin.locator('#model-admin-detail .fp-rankings').first().locator('tbody tr').count(), 6);
-    assert.match(await admin.locator('#model-admin-detail').innerText(), /SDK 0\.2\.0/);
+    const sdkVersion = require('../package.json').dependencies['lmfpd-sdk'];
+    assert((await admin.locator('#model-admin-detail').innerText()).includes(`SDK ${sdkVersion}`));
     await shot(admin, 'desktop-admin-fingerpoint');
     await admin.locator('#model-admin-history-close').click();
     await panel.locator('[data-model-run-platform]').click();
@@ -277,10 +278,24 @@ async function main() {
     assert.match(await rawBlock.innerText(), /"baselineTotalCost": null/);
     await rawBlock.locator('summary').click();
     await shot(page, 'desktop-cctest-detail');
+    const interrupted = preview.runtime.modelStore.latest('8', 'fingerpoint');
+    const evidence = JSON.parse(preview.runtime.modelStore.run(interrupted.id).response_json);
+    const last = evidence.rounds.at(-1);
+    Object.assign(last.samples[0], { state: 'failed', count: 0, text: '', raw_text: '', error: 'Upstream error: Upstream HTTP/2 stream failed' });
+    last.samples[1].state = 'truncated';
+    Object.assign(last.analysis.diagnostics[0], { accepted: false, parsed_numbers: 0 });
+    Object.assign(last.analysis, { decision: 'partial', used_outputs: 2, probability: null, results: [] });
+    evidence.analysis = last.analysis;
+    evidence.verdictKey = 'partial';
+    preview.runtime.modelStore.updateResponse(interrupted.id, evidence, 'completed');
     await page.locator('[data-channel-tab="fingerpoint"]').click();
     await page.locator('[data-fingerprint-detail]').waitFor();
     assert.equal(await page.locator('#model-detail .fp-rankings').first().locator('tbody tr').count(), 6);
     assert.equal(await page.locator('#model-detail > .fp-result > .model-section').nth(1).locator(':scope > .data-block').count(), 3);
+    assert.match(await page.locator('#model-detail .model-notice').innerText(), /末轮上游流中断.*2\/3.*采用第 2 轮/);
+    assert.match(await page.locator('#model-detail .identity-facts').first().innerText(), /第 2 轮有效样本/);
+    assert.match(await page.locator('#model-detail .fp-samples').last().innerText(), /未采纳[\s\S]*HTTP\/2 stream failed[\s\S]*截断\s*已采纳/);
+    await fit(page);
     await shot(page, 'desktop-fingerpoint-detail');
     for (const decision of ['partial','unscorable','not_model',null]) {
       const rendered = await page.evaluate(decision => window.ModelResultRenderer.renderFingerprint({ status: 'done', analysis: decision ? { decision, results: [], probability: null } : null, rounds: [{ round: 1, analysis: null, samples: [] }], parameters: { count: 3 }, data: {} }), decision);
