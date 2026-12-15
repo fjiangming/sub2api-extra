@@ -3,6 +3,7 @@
 const dns = require('dns').promises;
 const https = require('https');
 const net = require('net');
+const { pinnedConnection } = require('./pinned-https');
 const { readEventStream, retryAfterMs } = require('./sub2api-client');
 
 const ipv4Blocked = new net.BlockList();
@@ -95,16 +96,16 @@ function reviewUrl(value) {
   return url;
 }
 
-async function resolveReviewAddress(url, signal, lookup = dns.lookup) {
+async function resolveReviewAddress(url, signal, lookup = dns.lookup, family = 0) {
+  if (signal.aborted) throw new ReviewError('REVIEW_TIMEOUT');
   const hostname = url.hostname.replace(/^\[|\]$/g, '');
   let abort;
   try {
     const cancelled = new Promise((_resolve, reject) => {
       abort = () => reject(new ReviewError('REVIEW_TIMEOUT'));
       signal.addEventListener('abort', abort, { once: true });
-      if (signal.aborted) abort();
     });
-    const addresses = await Promise.race([lookup(hostname, { all: true, verbatim: true }), cancelled]);
+    const addresses = await Promise.race([lookup(hostname, { all: true, verbatim: true, family }), cancelled]);
     if (!addresses.length || addresses.some((entry) => !publicAddress(entry.address))) {
       throw new ReviewError('REVIEW_URL_UNSAFE');
     }
@@ -112,6 +113,10 @@ async function resolveReviewAddress(url, signal, lookup = dns.lookup) {
   } finally {
     signal.removeEventListener('abort', abort);
   }
+}
+
+function reviewConnection(url, signal, { resolve = resolveReviewAddress, lookup }) {
+  return pinnedConnection(url, family => resolve(url, signal, lookup, family));
 }
 
 async function readReviewJson(response, maxResponseBytes) {
@@ -131,7 +136,7 @@ async function readReviewJson(response, maxResponseBytes) {
 
 async function requestReview(value, { method, body, apiKey, signal, taskKey, sessionId, maxResponseBytes = 256 * 1024, secrets = [], accept = 'application/json' }, dependencies, read) {
   const url = reviewUrl(value);
-  const address = await resolveReviewAddress(url, signal, dependencies.lookup);
+  const connect = await reviewConnection(url, signal, dependencies);
   const raw = body == null ? null : Buffer.from(JSON.stringify(body));
   if (raw?.length > 2 * 1024 * 1024) throw new ReviewError('REVIEW_INPUT_TOO_LARGE');
   const request = dependencies.request || https.request;
@@ -141,8 +146,7 @@ async function requestReview(value, { method, body, apiKey, signal, taskKey, ses
       method,
       signal,
       agent: false,
-      autoSelectFamily: false,
-      family: address.family,
+      ...connect,
       headers: {
         accept,
         'accept-encoding': 'identity',
@@ -150,8 +154,7 @@ async function requestReview(value, { method, body, apiKey, signal, taskKey, ses
         ...(apiKey ? { authorization: `Bearer ${apiKey}` } : {}),
         ...(sessionId ? { 'session-id': sessionId } : {}),
         ...(method === 'POST' && taskKey ? { 'Idempotency-Key': taskKey } : {})
-      },
-      lookup: (_hostname, _options, callback) => callback(null, address.address, address.family)
+      }
     }, async (response) => {
       responseStarted = true;
       try {
@@ -198,4 +201,4 @@ function requestReviewEvents(value, options, onEvent, dependencies = {}) {
   });
 }
 
-module.exports = { ReviewError, publicAddress, requestReviewJson, requestReviewEvents, resolveReviewAddress, reviewUrl, sanitizeReviewDiagnostic };
+module.exports = { ReviewError, publicAddress, requestReviewJson, requestReviewEvents, resolveReviewAddress, reviewConnection, reviewUrl, sanitizeReviewDiagnostic };

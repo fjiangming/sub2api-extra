@@ -8,6 +8,7 @@ const net = require('net');
 const path = require('path');
 const { validationSchema } = require('./config');
 const { AppError } = require('./errors');
+const { pinnedConnection } = require('./pinned-https');
 const { isTransientModelFailure, isUncertainModelFailure } = require('./sub2api-client');
 const { evaluateOutput, imageDimensions } = require('./validation');
 const { VisualReviewer, combineReview, reviewFailure } = require('./visual-review');
@@ -175,14 +176,14 @@ function isPrivateAddress(address) {
     normalized.startsWith('ff') || normalized.startsWith('2001:db8:');
 }
 
-async function assertPublicHttps(url) {
+async function assertPublicHttps(url, family = 0) {
   if (url.protocol !== 'https:') {
     throw new AppError('ARTIFACT_URL_UNSAFE', '远程产物必须使用 HTTPS', { status: 502 });
   }
   if (url.username || url.password) {
     throw new AppError('ARTIFACT_URL_UNSAFE', '远程产物地址不能包含凭据', { status: 502 });
   }
-  const addresses = await dns.lookup(url.hostname, { all: true, verbatim: true });
+  const addresses = await dns.lookup(url.hostname, { all: true, verbatim: true, family });
   if (addresses.length === 0 || addresses.some((entry) => isPrivateAddress(entry.address))) {
     throw new AppError('ARTIFACT_URL_UNSAFE', '远程产物地址解析到受限网络', { status: 502 });
   }
@@ -209,13 +210,14 @@ async function readIncomingLimited(response, maxBytes) {
   return Buffer.concat(chunks, total);
 }
 
-function downloadPinnedHttps(url, address, timeoutMs, maxBytes) {
+function downloadPinnedHttps(url, connect, timeoutMs, maxBytes) {
   return new Promise((resolve, reject) => {
     let timedOut = false;
     const request = https.request(url, {
       method: 'GET',
       headers: { accept: 'image/*,application/octet-stream;q=0.8' },
-      lookup: (_hostname, _options, callback) => callback(null, address.address, address.family)
+      agent: false,
+      ...connect
     }, async (response) => {
       try {
         if (response.statusCode < 200 || response.statusCode >= 300) {
@@ -473,10 +475,13 @@ class DetectionRunner {
     } catch {
       throw new AppError('ARTIFACT_URL_INVALID', '远程产物地址无效', { status: 502 });
     }
-    const addresses = await assertPublicHttps(url);
+    const connect = await pinnedConnection(url, async family => {
+      const addresses = await assertPublicHttps(url, family);
+      return addresses.find(entry => entry.family === 4) || addresses[0];
+    });
     return downloadPinnedHttps(
       url,
-      addresses[0],
+      connect,
       Math.min(this.config.requestTimeoutMs, 120000),
       this.config.maxResponseBytes
     );

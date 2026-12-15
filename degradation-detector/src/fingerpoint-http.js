@@ -2,15 +2,14 @@
 
 const https = require('node:https');
 const { Agent, fetch: fetchPinned } = require('undici');
-const { resolveReviewAddress, reviewUrl } = require('./review-http');
+const { reviewConnection, reviewUrl } = require('./review-http');
 
 async function downloadReference(value, { signal, maxBytes }, dependencies = {}) {
   const url = reviewUrl(value);
-  const address = await (dependencies.resolve || resolveReviewAddress)(url, signal);
+  const connect = await reviewConnection(url, signal, dependencies);
   return new Promise((resolve, reject) => {
     const request = (dependencies.request || https.request)(url, {
-      method: 'GET', signal, agent: false, autoSelectFamily: false, family: address.family,
-      lookup: (_host, _options, callback) => callback(null, address.address, address.family),
+      method: 'GET', signal, agent: false, ...connect,
       headers: { accept: 'application/json, application/octet-stream', 'user-agent': 'sub2api-fingerpoint' }
     }, async response => {
       try {
@@ -38,8 +37,8 @@ function securedModelFetch(endpoint, jobSignal, dependencies = {}) {
       const url = reviewUrl(String(input));
       if (url.href !== expected || options.method !== 'POST') throw new Error('FINGERPOINT_ENDPOINT_REJECTED');
       const signal = options.signal ? AbortSignal.any([jobSignal, options.signal]) : jobSignal;
-      const address = await (dependencies.resolve || resolveReviewAddress)(url, signal);
-      const agent = new Agent({ connect: { autoSelectFamily: false, family: address.family, lookup: (_host, _options, callback) => callback(null, address.address, address.family) } });
+      const connect = await reviewConnection(url, signal, dependencies);
+      const agent = new Agent({ connect });
       agents.add(agent);
       const release = () => { agents.delete(agent); agent.destroy().catch(() => {}); };
       try {

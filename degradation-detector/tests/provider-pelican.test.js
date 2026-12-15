@@ -358,6 +358,18 @@ test('generation HTTP failures preserve the prompt and stage without classifying
   }
 });
 
+test('an unreachable generation endpoint is reported separately and never starts classification', async t => {
+  const { providers, service, calls, enqueue } = setup(t, { generate: async () => {
+    throw Object.assign(new Error('connect failed'), { code: 'EHOSTUNREACH' });
+  } });
+  const run = enqueue();
+  await service.execute(providers.run(run.id));
+  const saved = providers.run(run.id);
+  assert.equal(saved.error_code, 'EHOSTUNREACH');
+  assert.match(saved.reason, /无法连接作品生成接口.*未提交分类/);
+  assert.equal(calls.length, 0);
+});
+
 test('restart resumes saved artwork or a known classifier ID, while uncertain generation and classification POSTs never replay', async t => {
   const { providers, service, generations, calls, enqueue, store } = setup(t);
   const seedArtwork = run => {
@@ -375,6 +387,8 @@ test('restart resumes saved artwork or a known classifier ID, while uncertain ge
     const uncertain = enqueue(); seedArtwork(uncertain); providers.part(uncertain.id, phase, { state: 'submitting' });
     new ProviderStore(store);
     assert.equal(providers.run(uncertain.id).error_code, 'SERVICE_RESTARTED');
+    assert.match(providers.run(uncertain.id).reason, phase === 'generation'
+      ? /作品生成.*结果未知.*未自动重发.*尚未提交分类.*核对上游请求/ : /未自动重发.*核对第三方任务/);
     assert.equal(JSON.parse(providers.run(uncertain.id).response_json).result.html, html);
   }
   const missing = enqueue(); providers.part(missing.id, 'generation', { state: 'done' });

@@ -81,7 +81,10 @@ class ProviderStore {
     this.migrateGroupKeys();
     // A crash between sending a POST and saving its ID must never replay that POST.
     this.db.prepare(`UPDATE degradation_provider_runs SET status='error', conclusion='error', error_code='SERVICE_RESTARTED',
-      reason='服务重启中断了提交，结果未知；未自动重发，请核对第三方任务后再检测', finished_at=?,duration_ms=MAX(0,?-COALESCE(started_at,created_at))
+      reason=CASE WHEN channel='pelican' AND json_extract(parts_json,'$.generation.state')='submitting'
+        THEN '服务重启中断了作品生成，模型请求结果未知，未自动重发。尚未提交分类，请核对上游请求记录'
+        ELSE '服务重启中断了提交，结果未知；未自动重发，请核对第三方任务后再检测' END,
+      finished_at=?,duration_ms=MAX(0,?-COALESCE(started_at,created_at))
       WHERE status='running' AND EXISTS (SELECT 1 FROM json_each(parts_json) WHERE json_extract(value,'$.state')='submitting')`).run(Date.now(), Date.now());
   }
 

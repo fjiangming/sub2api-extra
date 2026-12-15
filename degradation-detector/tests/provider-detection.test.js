@@ -88,6 +88,29 @@ test('candy keeps direct generation and pelican submits locally saved HTML witho
   assert.equal(conclusion('candy', { candy: { status: 'error' } }), 'error');
 });
 
+test('unreachable submissions do not interrupt other groups or replay a POST after restart', async t => {
+  const posts = [];
+  const { service, providers, store, generations } = setup(t, { request: async (_url, options) => {
+    posts.push(options.body.benchmark);
+    if (options.body.benchmark === 'candy') throw Object.assign(new Error('connect failed'), { code: 'ENETUNREACH' });
+    return { id: 'classified', benchmark: 'html', status: 'succeeded', assessment: { quality: 'normal' } };
+  } });
+  const failed = service.enqueue('1', 'candy');
+  const other = service.enqueue('2', 'pelican');
+  service.pump();
+  assert.equal(service.active.size, 2);
+  await Promise.all([...service.active.values()].map(task => task.promise));
+  assert.equal(providers.run(failed.id).error_code, 'ENETUNREACH');
+  assert.match(providers.run(failed.id).reason, /无法连接第三方.*未自动重发/);
+  assert.equal(providers.run(other.id).conclusion, 'passed');
+  assert.equal(generations.length, 1);
+  assert.deepEqual(posts, ['candy', 'html']);
+  const reopened = new ProviderStore(store);
+  assert.equal(reopened.queued().length, 0);
+  assert.equal(reopened.run(failed.id).error_code, 'ENETUNREACH');
+  await reopened.close();
+});
+
 test('Manxue reasoning efforts preserve all presets, custom defaults and group overrides in saved settings and requests', async t => {
   const posts = [];
   const { service, providers, generations } = setup(t, { request: async (_url, options) => {

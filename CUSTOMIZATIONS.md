@@ -1,5 +1,16 @@
 # 个性化功能维护台账
 
+## 2026-12-15 降智检测隔离 HTTPS 连接失败与 IPv4 回查
+
+当 IPv6 连接立即返回 `ENETUNREACH` 时，同步地址回调可能在 Node.js 安装 TLS 错误监听前触发连接失败。未处理的 `TLSSocket` 错误会导致进程退出，同时中断多个分组的在途检测。
+
+- `degradation-detector/src/pinned-https.js`、`src/review-http.js` 新增共用的固定地址连接选项，异步返回已校验地址，避免立即失败的连接早于 TLS 错误监听。保留全量公网校验及 IPv4 优先。仅有 IPv6 解析且本机没有可用 IPv6 接口时，域名在建连前单独回查一次 IPv4 并重新校验，不重新提交 POST。保留 IPv6 可用环境和远端目标的独立地址校验，取消时停止等待解析。
+- `src/provider-http.js`、`src/fingerpoint-http.js`、`src/detection-runner.js` 统一 TestLLM 事件流、Fingerpoint 下载和模型请求、旧版远程产物下载的连接处理。远程产物下载独立建连，避免复用未按本次解析结果建立的连接。
+- `src/provider-detection.js`、`src/provider-store.js` 按生成、提交、查询阶段提示网络不可达。实际重启中断本地题目生成时提示核对上游模型记录，分类提交中断仍提示核对第三方任务。保留未知结果不重发和已知任务只续查的规则，不改历史记录。同步 `degradation-detector/README.md`。
+- `tests/pinned-https.test.js`、`tests/provider-detection.test.js`、`tests/provider-pelican.test.js` 覆盖双栈地址选择、IPv4 回查和取消、混合受限地址拦截、真实 HTTPS 和 Undici 监听器下的即时连接失败、并发分组隔离、生成与分类阶段提示及重启不重发。
+
+本地 Node.js 24.13.0 全量测试 292 项通过，`npm run check` 检查 86 个文件。另用与线上相同版本的 Node.js 22.24.0 复测网络和生成恢复专项 15 项，按每轮 30 个并发模拟 10 轮 IPv4 与 IPv6 立即连接失败，300 个错误均由对应请求接收。没有调用真实模型或第三方检测，未改配置、依赖或数据库结构，未部署。
+
 ## 2026-12-13 运营中心隔离归档回收并核对 S3 整卷回执
 
 - `operations-center/src/services/conversation-reclaim-worker.js`、`conversation-push-worker.js`、`conversation-push-service.js`、`src/conversation-push-cleanup-store.js`：将推送后台的增量回收和 WAL checkpoint 放入单独的低优先级子进程。一次只派发一项，复查读取租约和资源许可，重放已确认分片期间不启动新回收。按空闲页规模缩小单批上限，约 2,000 万空闲页时单批最多 3 页；子进程启动限时 5 秒、执行限时 1.5 秒，超时只结束回收进程，失败至少退避 30 秒。原有清理送达校验和主站保护不变。

@@ -14,6 +14,7 @@ const fail = (code, message, status = 400) => new AppError(code, message, { stat
 const remoteId = value => typeof value === 'string' && /^[a-zA-Z0-9_-]{1,128}$/.test(value) ? value : null;
 function failure(error, stage, attempts = []) {
   const code = error.code || error.message;
+  const unreachable = code === 'ENETUNREACH' || code === 'EHOSTUNREACH';
   if (code === 'PROVIDER_CONFIG_CHANGED') return '配置已变更或停用，任务已停止';
   if (code === 'PROVIDER_ARTIFACT_MISSING') return '已生成作品不可读取，为避免重复调用模型，任务已停止';
   if (stage === 'generate') {
@@ -21,11 +22,17 @@ function failure(error, stage, attempts = []) {
     const retries = attempts.filter(attempt => attempt.kind === 'retry').length;
     const progress = (retries ? `；已重连 ${retries} 次` : '') + (recoveries ? `；已自动补测 ${recoveries} 次` : '');
     if (code === 'PROVIDER_SUBMISSION_UNKNOWN') return '作品生成请求结果未知，为避免重复调用模型，任务已停止';
+    if (unreachable) return '无法连接作品生成接口，未提交分类' + progress;
     if (error.httpStatus === 401 || error.httpStatus === 403) return '作品生成鉴权失败，请检查分组专用 Key' + progress;
     if (['REVIEW_TIMEOUT', 'PROVIDER_TIMEOUT'].includes(code) || ['AbortError', 'TimeoutError'].includes(error.name)) return '作品生成超时，未提交分类' + progress;
     if (code === 'PROVIDER_GENERATION_INCOMPLETE' || code === 'PROVIDER_GENERATION_FAILED') return '模型响应未完整完成，未提交分类' + progress;
     if (code === 'REVIEW_INPUT_TOO_LARGE') return '完整作品超过 1 MiB 的分类上限，未截断或提交' + progress;
     return '作品生成失败，未提交分类' + progress;
+  }
+  if (unreachable) {
+    if (stage === 'submit') return '无法连接第三方检测服务，未取得任务编号，未自动重发';
+    if (stage === 'poll') return '无法连接第三方检测服务，保留已取得的结果';
+    return '检测服务或上游网络不可达，请检查网络配置';
   }
   if (code === 'PROVIDER_CREATIVE_EFFORT_UNSUPPORTED') return '满血 AI 官方自由创作支持 low、medium、high，请调整思考等级';
   if (code === 'PROVIDER_PELICAN_EFFORT_UNSUPPORTED') return '满血 AI 出题的鹈鹕检测支持 low、medium、high，请调整思考等级';

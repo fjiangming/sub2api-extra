@@ -2,16 +2,15 @@
 
 const https = require('node:https');
 const { StringDecoder } = require('node:string_decoder');
-const { ReviewError, reviewUrl, resolveReviewAddress } = require('./review-http');
+const { ReviewError, reviewUrl, reviewConnection } = require('./review-http');
 
 async function waitForTestLLM(value, { signal }, dependencies = {}) {
   const url = reviewUrl(value);
-  const address = await resolveReviewAddress(url, signal, dependencies.lookup);
+  const connect = await reviewConnection(url, signal, dependencies);
   return new Promise((resolve, reject) => {
     const request = (dependencies.request || https.request)(url, {
-      method: 'GET', signal, agent: false, autoSelectFamily: false, family: address.family,
-      headers: { accept: 'text/event-stream' },
-      lookup: (_host, _options, callback) => callback(null, address.address, address.family)
+      method: 'GET', signal, agent: false, ...connect,
+      headers: { accept: 'text/event-stream' }
     }, async response => {
       try {
         if (response.statusCode !== 200) throw new ReviewError('REVIEW_HTTP_ERROR', { httpStatus: response.statusCode });
