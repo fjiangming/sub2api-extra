@@ -253,6 +253,11 @@ function backfillMissingValuations(db) {
 }
 
 function refreshPendingBaseCostAttributions(db) {
+  // Until the first mapping exists, every ledger row is necessarily unmapped.
+  // Avoid scanning the full historical ledger on every monitor restart.
+  if (!db.prepare('SELECT 1 FROM sub2api_mapping_history LIMIT 1').get()) {
+    return { accountCount: 0, entryCount: 0, attributed: 0, ambiguous: 0, updated: 0 };
+  }
   const accountIds = db.prepare(`
     SELECT DISTINCT ledger.account_id
     FROM sub2api_account_cost_ledger ledger
@@ -310,7 +315,7 @@ function rebuildAttributedCostRollups(db, accountIds) {
   }
 }
 
-function refreshBaseCostAttributions(db, accountIds = null) {
+function refreshBaseCostAttributions(db, accountIds = null, { changedLogs, correctedAttributions } = {}) {
   const ids = accountIds == null
     ? db.prepare('SELECT DISTINCT account_id FROM sub2api_account_cost_ledger').all()
       .map((row) => String(row.account_id))
@@ -320,12 +325,30 @@ function refreshBaseCostAttributions(db, accountIds = null) {
     SELECT * FROM sub2api_mapping_history
     WHERE account_id = ? ORDER BY valid_from, id
   `);
-  const entries = db.prepare(`
+  const selectEntries = `
     SELECT source_log_id, account_id, occurred_at, context_json,
       connection_id, key_id, mapping_id, mapping_version_id, group_id,
       base_group_rate, provider_group_rate, attribution_status
-    FROM sub2api_account_cost_ledger WHERE account_id = ?
-  `);
+    FROM sub2api_account_cost_ledger
+  `;
+  const entries = db.prepare(`${selectEntries} WHERE account_id = ?`);
+  function* accountEntries(accountId) {
+    if (!changedLogs) {
+      yield* entries.all(accountId);
+      return;
+    }
+    // Use the unique log ID index. An additional account_id predicate makes
+    // SQLite scan this account's entire history for large IN lists.
+    const logIds = [...changedLogs.get(accountId)];
+    for (let offset = 0; offset < logIds.length; offset += 400) {
+      const batch = logIds.slice(offset, offset + 400);
+      const placeholders = batch.map(() => '?').join(',');
+      const rows = db.prepare(`${selectEntries} WHERE source_log_id IN (${placeholders})`).all(...batch);
+      for (const row of rows) {
+        if (row.account_id === accountId) yield row;
+      }
+    }
+  }
   const update = db.prepare(`
     UPDATE sub2api_account_cost_ledger SET
       connection_id = ?, key_id = ?, mapping_id = ?, mapping_version_id = ?,
@@ -337,12 +360,14 @@ function refreshBaseCostAttributions(db, accountIds = null) {
   let attributed = 0;
   let ambiguous = 0;
   let updated = 0;
-  const changedAccountIds = new Set();
+  const changedAccountIds = new Set(correctedAttributions);
   const updatedAt = nowIso();
   db.transaction(() => {
     for (const accountId of ids) {
       const versions = histories.all(accountId);
-      for (const entry of entries.all(accountId)) {
+      // A log moved from a mapped account may still have the old key.
+      if (changedLogs && !versions.length && !correctedAttributions?.has(accountId)) continue;
+      for (const entry of accountEntries(accountId)) {
         entryCount += 1;
         const occurred = Date.parse(entry.occurred_at);
         const active = versions.filter((version) => {
@@ -407,8 +432,8 @@ function refreshBaseCostAttributions(db, accountIds = null) {
         changedAccountIds.add(accountId);
       }
     }
+    if (changedAccountIds.size) rebuildAttributedCostRollups(db, [...changedAccountIds]);
   })();
-  rebuildAttributedCostRollups(db, [...changedAccountIds]);
   return { accountCount: ids.length, entryCount, attributed, ambiguous, updated };
 }
 

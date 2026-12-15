@@ -1,10 +1,40 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const http = require('node:http');
+const net = require('node:net');
+const tls = require('node:tls');
 const { HttpClient } = require('../src/http/client');
 
 const config = { queryTimeoutMs: 65, maxResponseBytes: 1024 * 1024, allowedHosts: [], allowPrivateNetworks: true };
 const resolve = async input => ({ url: new URL(input), hostname: 'upstream.example', addresses: [{ address: '1.1.1.1', family: 4 }] });
+
+test('pinned lookup defers immediate TLS errors, prefers IPv4 and retains IPv6-only targets', async t => {
+  const v6 = { address: '::1', family: 6 };
+  const v4 = { address: '127.0.0.1', family: 4 };
+  let addresses = [v6, v4];
+  const attempts = [];
+  t.mock.method(tls, 'connect', options => {
+    const socket = new net.Socket();
+    options.lookup(options.host, { all: addresses.length > 1 }, (error, value, family) => {
+      assert.ifError(error);
+      attempts.push({ ready: socket.listenerCount('error') > 0, value, family });
+      socket.destroy(Object.assign(new Error('simulated connection failure'), { code: 'ENETUNREACH' }));
+    });
+    return socket;
+  });
+  const client = new HttpClient({ ...config, queryTimeoutMs: 1000 }, {
+    resolve: async input => ({ url: new URL(input), hostname: 'upstream.example', addresses })
+  });
+  const request = () => client.requestJson('https://upstream.example', { retries: 0 });
+  await assert.rejects(request, { code: 'NETWORK_UNREACHABLE' });
+  assert.deepEqual(addresses, [v6, v4]);
+  addresses = [v6];
+  await assert.rejects(request, { code: 'NETWORK_UNREACHABLE' });
+  assert.deepEqual(attempts, [
+    { ready: true, value: [v4, v6], family: undefined },
+    { ready: true, value: v6.address, family: 6 }
+  ]);
+});
 
 test('DNS lookup and ignored fetch cancellation have bounded deadlines and late completion cannot continue', async () => {
   let resume, calls = 0;

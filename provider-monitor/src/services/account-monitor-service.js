@@ -34,6 +34,10 @@ const REQUEST_PAIR_MIN_SAMPLES = 30;
 const REQUEST_PAIR_MIN_MATCH_RATE = 95;
 const UNGROUPED_GROUP_ID = '__ungrouped__';
 const GROUPS_PENDING_GROUP_ID = '__groups_pending__';
+// The admin API accepts whole dates. The overlap determines which local days
+// to revisit while a previous backfill is still incomplete.
+const TRUNCATED_USAGE_OVERLAP_MS = 2 * 60 * 60 * 1000;
+const TRUNCATED_USAGE_BACKFILL_INTERVAL_MS = 6 * 60 * 60 * 1000;
 
 function finite(value) {
   if (value == null || value === '') return null;
@@ -1522,18 +1526,34 @@ class AccountMonitorService {
       const oldestAllowed = Date.parse(usageCoverageTo) - lookbackDays * 86400000;
       const previousSummary = this.state().lastSyncSummary || {};
       const previousCoverageFrom = Date.parse(previousSummary.usageCoverageFrom || '');
-      const previousCoverageVerified = previousSummary.usageExactTotal === true &&
-        !previousSummary.usageTruncated && Number.isFinite(previousCoverageFrom) &&
-        previousCoverageFrom <= oldestAllowed;
+      const previousCoverageTo = Date.parse(previousSummary.usageCoverageTo || '');
+      const previousWasTruncated = previousSummary.usageTruncated === true;
+      const previousTruncatedDates = Array.isArray(previousSummary.truncatedDates)
+        ? previousSummary.truncatedDates : [];
+      const previousFullBackfillMarker = previousSummary.usageLastFullBackfillAt ||
+        (previousSummary.usageFullBackfill ? previousSummary.completedAt : null);
+      const previousFullBackfillAt = Date.parse(previousFullBackfillMarker || '');
+      const truncatedBackfillDue = previousWasTruncated && (
+        !previousTruncatedDates.length || !Number.isFinite(previousFullBackfillAt) ||
+        Date.parse(usageCoverageTo) - previousFullBackfillAt >= TRUNCATED_USAGE_BACKFILL_INTERVAL_MS
+      );
+      const usageFullBackfill = previousSummary.usageExactTotal !== true ||
+        !Number.isFinite(previousCoverageFrom) || previousCoverageFrom > oldestAllowed ||
+        !Number.isFinite(previousCoverageTo) || previousCoverageTo < oldestAllowed ||
+        truncatedBackfillDue;
       const latest = this.db.prepare(
         'SELECT MAX(last_at) AS value FROM sub2api_account_cost_rollups'
       ).get()?.value;
-      const incrementalStart = latest ? Date.parse(latest) - 86400000 : oldestAllowed;
-      const usageFullBackfill = !previousCoverageVerified;
+      const incrementalTimestamp = previousWasTruncated
+        ? previousCoverageTo - TRUNCATED_USAGE_OVERLAP_MS
+        : Date.parse(latest || '') - 86400000;
       const startAt = new Date(usageFullBackfill
         ? oldestAllowed
-        : Math.max(oldestAllowed, Number.isFinite(incrementalStart) ? incrementalStart : oldestAllowed));
-      const guaranteedCoverageFrom = usageFullBackfill ? oldestAllowed : previousCoverageFrom;
+        : Math.max(oldestAllowed, Number.isFinite(incrementalTimestamp)
+          ? incrementalTimestamp
+          : oldestAllowed));
+      const guaranteedCoverageFrom = usageFullBackfill || previousWasTruncated
+        ? oldestAllowed : previousCoverageFrom;
       const ensureAccount = this.db.prepare(`
         INSERT OR IGNORE INTO sub2api_monitored_accounts(
           account_id, name, platform, account_type, status, schedulable,
@@ -1559,14 +1579,40 @@ class AccountMonitorService {
           cache_creation_tokens = excluded.cache_creation_tokens,
           cache_read_tokens = excluded.cache_read_tokens, actual_cost = excluded.actual_cost,
           created_at = excluded.created_at, ingested_at = excluded.ingested_at
+        WHERE sub2api_account_request_samples.user_id IS NOT excluded.user_id
+          OR sub2api_account_request_samples.account_id IS NOT excluded.account_id
+          OR sub2api_account_request_samples.request_id IS NOT excluded.request_id
+          OR sub2api_account_request_samples.model IS NOT excluded.model
+          OR sub2api_account_request_samples.upstream_model IS NOT excluded.upstream_model
+          OR sub2api_account_request_samples.model_mapping_chain IS NOT excluded.model_mapping_chain
+          OR sub2api_account_request_samples.request_type IS NOT excluded.request_type
+          OR sub2api_account_request_samples.stream IS NOT excluded.stream
+          OR sub2api_account_request_samples.duration_ms IS NOT excluded.duration_ms
+          OR sub2api_account_request_samples.first_token_ms IS NOT excluded.first_token_ms
+          OR sub2api_account_request_samples.input_tokens IS NOT excluded.input_tokens
+          OR sub2api_account_request_samples.output_tokens IS NOT excluded.output_tokens
+          OR sub2api_account_request_samples.cache_creation_tokens IS NOT excluded.cache_creation_tokens
+          OR sub2api_account_request_samples.cache_read_tokens IS NOT excluded.cache_read_tokens
+          OR sub2api_account_request_samples.actual_cost IS NOT excluded.actual_cost
+          OR sub2api_account_request_samples.created_at IS NOT excluded.created_at
+      `);
+      const previousCost = this.db.prepare(`
+        SELECT account_id, key_id,
+          (user_id IS ? AND account_id IS ? AND currency = 'USD' AND cost IS ?
+            AND request_count = 1 AND occurred_at IS ?
+            AND cash_revenue IS (cost / recharge_multiplier)
+            AND source_status = 'observed') AS unchanged
+        FROM sub2api_account_cost_ledger WHERE source_log_id = ?
       `);
       const insertCost = this.db.prepare(`
         INSERT INTO sub2api_account_cost_ledger(
           source_log_id, user_id, account_id, currency, cost, request_count,
           occurred_at, ingested_at, updated_at, recharge_multiplier,
           recharge_source, cash_currency, cash_revenue, valuation_status,
+          source_status, source_missing_at, source_last_checked_at,
           context_json, revision, first_observed_at, last_observed_at
-        ) VALUES (?, ?, ?, 'USD', ?, 1, ?, ?, ?, ?, ?, ?, ?, 'observed', ?, 1, ?, ?)
+        ) VALUES (?, ?, ?, 'USD', ?, 1, ?, ?, ?, ?, ?, ?, ?, 'observed',
+          'observed', NULL, ?, ?, 1, ?, ?)
         ON CONFLICT(source_log_id) DO UPDATE SET
           user_id = excluded.user_id,
           account_id = excluded.account_id,
@@ -1576,6 +1622,8 @@ class AccountMonitorService {
           occurred_at = excluded.occurred_at,
           cash_revenue = CASE WHEN excluded.cost IS NULL THEN NULL
             ELSE excluded.cost / sub2api_account_cost_ledger.recharge_multiplier END,
+          source_status = 'observed',
+          source_last_checked_at = excluded.source_last_checked_at,
           revision = sub2api_account_cost_ledger.revision + CASE WHEN
             sub2api_account_cost_ledger.user_id IS NOT excluded.user_id OR
             sub2api_account_cost_ledger.account_id IS NOT excluded.account_id OR
@@ -1588,6 +1636,9 @@ class AccountMonitorService {
           updated_at = excluded.updated_at
       `);
       const valuation = baseValuationContext(this.db);
+      const valuationJson = stringifyJson({
+        recharge: { source: valuation.source, observedAt: valuation.observedAt }
+      });
       this.db.exec(`
         CREATE TEMP TABLE IF NOT EXISTS sub2api_usage_log_presence (
           source_log_id TEXT PRIMARY KEY
@@ -1596,14 +1647,6 @@ class AccountMonitorService {
       const clearPresence = this.db.prepare('DELETE FROM sub2api_usage_log_presence');
       const recordPresence = this.db.prepare(`
         INSERT OR IGNORE INTO sub2api_usage_log_presence(source_log_id) VALUES (?)
-      `);
-      const markObserved = this.db.prepare(`
-        UPDATE sub2api_account_cost_ledger AS ledger SET
-          source_status = 'observed', source_last_checked_at = ?, updated_at = ?
-        WHERE EXISTS (
-          SELECT 1 FROM sub2api_usage_log_presence presence
-          WHERE presence.source_log_id = ledger.source_log_id
-        )
       `);
       const markMissing = this.db.prepare(`
         UPDATE sub2api_account_cost_ledger AS ledger SET
@@ -1614,12 +1657,12 @@ class AccountMonitorService {
           AND NOT EXISTS (
             SELECT 1 FROM sub2api_usage_log_presence presence
             WHERE presence.source_log_id = ledger.source_log_id
-          )
+          ) AND (ledger.source_status IS NOT 'missing_upstream' OR ledger.source_missing_at IS NULL)
       `);
       let fetchedSampleCount = 0;
       let insertedSamples = 0;
-      const affectedAccountIds = new Set();
-      const truncatedDates = [];
+      const truncatedDates = new Set(usageFullBackfill ? [] : previousTruncatedDates);
+      const ensuredAccountIds = new Set(accounts.map((account) => String(account.accountId)));
       const startDate = dateInTimezone(startAt, this.config.timezone);
       const endDate = dateInTimezone(new Date(usageCoverageTo), this.config.timezone);
       for (const date of dateKeysBetween(startDate, endDate)) {
@@ -1633,18 +1676,25 @@ class AccountMonitorService {
         }, { maxItems: 50000 });
         const samples = usageResult.items.map(normalizeUsageSample).filter(Boolean);
         fetchedSampleCount += samples.length;
-        if (usageResult.truncated) truncatedDates.push(date);
+        if (usageResult.truncated) truncatedDates.add(date);
+        else truncatedDates.delete(date);
         clearPresence.run();
         this.db.transaction(() => {
+          const changedLogs = new Map();
+          const correctedAccounts = new Set();
+          const correctedAttributions = new Set();
           for (const sample of samples) {
-            recordPresence.run(sample.sourceLogId);
-            ensureAccount.run(
-              sample.accountId,
-              `Account ${sample.accountId}`,
-              now,
-              now,
-              now
-            );
+            if (!usageResult.truncated) recordPresence.run(sample.sourceLogId);
+            if (!ensuredAccountIds.has(sample.accountId)) {
+              ensureAccount.run(
+                sample.accountId,
+                `Account ${sample.accountId}`,
+                now,
+                now,
+                now
+              );
+              ensuredAccountIds.add(sample.accountId);
+            }
             const result = insertSample.run(
               sample.sourceLogId, sample.userId, sample.accountId, sample.requestId, sample.model,
               sample.upstreamModel, sample.modelMappingChain, sample.requestType,
@@ -1652,6 +1702,11 @@ class AccountMonitorService {
               sample.inputTokens, sample.outputTokens, sample.cacheCreationTokens,
               sample.cacheReadTokens, sample.actualCost, sample.createdAt, now
             );
+            insertedSamples += result.changes;
+            const old = previousCost.get(
+              sample.userId, sample.accountId, sample.actualCost, sample.createdAt, sample.sourceLogId
+            );
+            if (old?.unchanged) continue;
             insertCost.run(
               sample.sourceLogId,
               sample.userId,
@@ -1664,19 +1719,22 @@ class AccountMonitorService {
               valuation.source,
               valuation.cashCurrency,
               sample.actualCost == null ? null : Number(sample.actualCost) / valuation.multiplier,
-              stringifyJson({
-                recharge: {
-                  source: valuation.source,
-                  observedAt: valuation.observedAt
-                }
-              }),
+              now,
+              valuationJson,
               now,
               now
             );
-            affectedAccountIds.add(String(sample.accountId));
-            insertedSamples += result.changes;
+            if (!changedLogs.has(sample.accountId)) changedLogs.set(sample.accountId, new Set());
+            changedLogs.get(sample.accountId).add(sample.sourceLogId);
+            // The ledger INSERT trigger maintains base totals. Corrections may
+            // change the amount without changing the mapping, or move accounts.
+            if (old) {
+              correctedAccounts.add(old.account_id);
+              correctedAccounts.add(sample.accountId);
+              if (old.key_id != null) correctedAttributions.add(old.account_id);
+              if (old.account_id !== sample.accountId) correctedAttributions.add(sample.accountId);
+            }
           }
-          markObserved.run(now, now);
           if (!usageResult.truncated) {
             const dateFrom = startOfDateInTimezone(date, this.config.timezone).toISOString();
             const dateTo = startOfDateInTimezone(
@@ -1685,17 +1743,25 @@ class AccountMonitorService {
             ).toISOString();
             markMissing.run(now, now, now, dateFrom, dateTo);
           }
+          // Commit each day together with its derived totals. A later page
+          // may time out, and retries intentionally skip identical records.
+          if (correctedAccounts.size) rebuildBaseCostRollups(this.db, [...correctedAccounts]);
+          if (changedLogs.size) refreshBaseCostAttributions(this.db, [...changedLogs.keys()], {
+            changedLogs, correctedAttributions
+          });
         })();
       }
       clearPresence.run();
-      rebuildBaseCostRollups(this.db, [...affectedAccountIds]);
-      refreshBaseCostAttributions(this.db, [...affectedAccountIds]);
       const cleanup = this.cleanup();
       const completedAt = nowIso();
       const retainedCoverageFrom = new Date(Math.max(
         guaranteedCoverageFrom,
         Date.parse(cleanup.before)
       )).toISOString();
+      const retainedDate = dateInTimezone(new Date(retainedCoverageFrom), this.config.timezone);
+      for (const date of truncatedDates) {
+        if (date < retainedDate || date > endDate) truncatedDates.delete(date);
+      }
       const summary = {
         accountCount: accounts.length,
         accountCatalogTruncated: Boolean(accountResult.truncated),
@@ -1706,10 +1772,11 @@ class AccountMonitorService {
         storedSampleChanges: insertedSamples,
         usageExactTotal: true,
         usageFullBackfill,
+        usageLastFullBackfillAt: usageFullBackfill ? completedAt : previousFullBackfillMarker,
         usageCoverageFrom: retainedCoverageFrom,
         usageCoverageTo,
-        usageTruncated: truncatedDates.length > 0,
-        truncatedDates,
+        usageTruncated: truncatedDates.size > 0,
+        truncatedDates: [...truncatedDates].sort(),
         deletedSamples: cleanup.samples,
         deletedProbes: cleanup.probes,
         startedAt,

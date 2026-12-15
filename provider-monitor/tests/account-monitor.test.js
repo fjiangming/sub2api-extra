@@ -59,10 +59,11 @@ function setBaseLogCoverage(db, from, to) {
   }), to);
 }
 
-function createSub2ApiMock() {
+function createSub2ApiMock({ stable = false, truncated = false } = {}) {
   const calls = [];
   let usageReturned = false;
   let groupCatalogReturned = false;
+  const usageAnchor = Date.now() - 60000;
   return {
     calls,
     authenticationStatus() {
@@ -103,7 +104,7 @@ function createSub2ApiMock() {
         };
       }
       if (endpoint === '/api/v1/admin/usage') {
-        if (usageReturned) return { items: [], total: 0, truncated: false };
+        if (usageReturned && !stable) return { items: [], total: 0, truncated: false };
         usageReturned = true;
         return {
           items: [
@@ -122,7 +123,7 @@ function createSub2ApiMock() {
               cache_read_tokens: 900,
               cache_creation_tokens: 0,
               actual_cost: 0.02,
-              created_at: new Date(Date.now() - 60000).toISOString()
+              created_at: new Date(usageAnchor).toISOString()
             },
             {
               id: 102,
@@ -138,7 +139,7 @@ function createSub2ApiMock() {
               cache_read_tokens: 0,
               cache_creation_tokens: 0,
               actual_cost: 0.03,
-              created_at: new Date(Date.now() - 30000).toISOString()
+              created_at: new Date(usageAnchor + 30000).toISOString()
             },
             {
               id: 103,
@@ -150,11 +151,11 @@ function createSub2ApiMock() {
               duration_ms: 50,
               first_token_ms: 0,
               output_tokens: 100,
-              created_at: new Date(Date.now() - 15000).toISOString()
+              created_at: new Date(usageAnchor + 45000).toISOString()
             }
           ],
-          total: 3,
-          truncated: false
+          total: truncated ? 50001 : 3,
+          truncated
         };
       }
       throw new Error(`Unexpected endpoint ${endpoint}`);
@@ -162,7 +163,7 @@ function createSub2ApiMock() {
     async data(endpoint) {
       calls.push({ type: 'data', endpoint });
       if (endpoint === '/api/v1/admin/groups/all') {
-        if (groupCatalogReturned) throw new Error('Group catalog unavailable');
+        if (groupCatalogReturned && !stable) throw new Error('Group catalog unavailable');
         groupCatalogReturned = true;
         return [
           { id: 101, name: '高速组', platform: 'openai', status: 'active', rate_multiplier: 1.2 },
@@ -287,6 +288,140 @@ test('account monitor syncs redacted metrics and scores dynamic capability probe
   assert.equal(detail.metrics.probeSuccessRate, 100);
   assert.equal(detail.metrics.intelligenceScore, 100);
   assert.ok(detail.metrics.qualityScore > 90);
+});
+
+test('account monitor avoids rebuilding unchanged rows', async (t) => {
+  const context = createTestContext();
+  t.after(() => context.cleanup());
+  const sub2api = createSub2ApiMock({ stable: true });
+  const monitor = new AccountMonitorService({ db: context.db, config: context.config, sub2api });
+
+  const first = await monitor.sync({ lookbackDays: 1 });
+  const rollupBefore = context.db.prepare(`
+    SELECT updated_at, request_count, cost FROM sub2api_account_cost_rollups
+    WHERE account_id = ? AND currency = 'USD'
+  `).get('11');
+  assert.equal(first.storedSampleChanges, 3);
+  assert.ok(rollupBefore);
+
+  const second = await monitor.sync({ lookbackDays: 1 });
+  const rollupAfter = context.db.prepare(`
+    SELECT updated_at, request_count, cost FROM sub2api_account_cost_rollups
+    WHERE account_id = ? AND currency = 'USD'
+  `).get('11');
+  assert.equal(second.storedSampleChanges, 0);
+  assert.deepEqual(rollupAfter, rollupBefore);
+  assert.equal(
+    context.db.prepare('SELECT COUNT(*) AS count FROM sub2api_account_cost_ledger_revisions').get().count,
+    0
+  );
+});
+
+test('account monitor tails a previously truncated window between periodic backfills', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: new Date('2026-12-15T00:30:00+08:00') });
+  const context = createTestContext();
+  t.after(() => context.cleanup());
+  const sub2api = createSub2ApiMock({ stable: true, truncated: true });
+  const monitor = new AccountMonitorService({ db: context.db, config: context.config, sub2api });
+
+  const first = await monitor.sync({ lookbackDays: 7 });
+  const firstUsageCalls = sub2api.calls.filter((call) => call.endpoint === '/api/v1/admin/usage');
+  assert.equal(first.usageFullBackfill, true);
+  assert.equal(first.usageTruncated, true);
+  assert.ok(firstUsageCalls.length >= 7);
+
+  const second = await monitor.sync({ lookbackDays: 7 });
+  const secondUsageCalls = sub2api.calls
+    .filter((call) => call.endpoint === '/api/v1/admin/usage')
+    .slice(firstUsageCalls.length);
+  assert.equal(second.usageFullBackfill, false);
+  assert.equal(second.usageTruncated, true);
+  assert.deepEqual(secondUsageCalls.map(call => call.query.start_date), ['2026-12-14', '2026-12-15']);
+  assert.deepEqual(second.truncatedDates, first.truncatedDates);
+  assert.equal(second.storedSampleChanges, 0);
+
+  t.mock.timers.tick(6 * 3600000);
+  const periodic = await monitor.sync({ lookbackDays: 7 });
+  assert.equal(periodic.usageFullBackfill, true);
+  assert.equal(periodic.usageTruncated, true);
+  const expanded = await monitor.sync({ lookbackDays: 14 });
+  assert.equal(expanded.usageFullBackfill, true);
+  assert.equal(expanded.truncatedDates.length, 15);
+});
+
+test('old truncated dates expire without certifying more than the remaining window', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: new Date('2026-12-15T12:00:00Z') });
+  const context = createTestContext({ PROVIDER_MONITOR_TIMEZONE: 'UTC' });
+  t.after(() => context.cleanup());
+  const sub2api = createSub2ApiMock({ stable: true });
+  const list = sub2api.listAll;
+  sub2api.listAll = async (endpoint, query) => {
+    if (endpoint.endsWith('/usage')) return { items: [], truncated: query.start_date === '2026-12-08' };
+    return list(endpoint, query);
+  };
+  const monitor = new AccountMonitorService({ ...context, sub2api });
+  const first = await monitor.sync({ lookbackDays: 7 });
+  assert.deepEqual(first.truncatedDates, ['2026-12-08']);
+  const shorter = await monitor.sync({ lookbackDays: 1 });
+  assert.deepEqual(shorter.truncatedDates, []);
+  assert.equal(shorter.usageTruncated, false);
+  assert.equal(shorter.usageCoverageFrom, '2026-12-14T12:00:00.000Z');
+  assert.equal((await monitor.sync({ lookbackDays: 7 })).usageFullBackfill, true);
+  t.mock.timers.tick(24 * 3600000);
+  const next = await monitor.sync({ lookbackDays: 7 });
+  assert.equal(next.usageFullBackfill, true);
+  assert.equal(next.usageTruncated, false);
+});
+
+test('a later timeout, retry and reassignment keep account and key totals consistent', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: new Date('2026-12-15T12:00:00Z') });
+  const context = createTestContext({ PROVIDER_MONITOR_TIMEZONE: 'UTC' });
+  t.after(() => context.cleanup());
+  const { db } = context;
+  const sub2api = createSub2ApiMock({ stable: true });
+  const list = sub2api.listAll;
+  const sample = { id: 1, account_id: 11, actual_cost: 2, created_at: '2026-12-14T18:00:00Z' };
+  let timeout = false;
+  sub2api.listAll = async (endpoint, query) => {
+    if (!endpoint.endsWith('/usage')) return list(endpoint, query);
+    if (query.start_date === '2026-12-14') return { items: [sample], truncated: false };
+    if (timeout) throw new Error('today timed out');
+    return { items: [], truncated: false };
+  };
+  const monitor = new AccountMonitorService({ ...context, sub2api });
+  db.exec(`
+    INSERT INTO sub2api_mapping_history(mapping_id, connection_id, key_id, account_id,
+      role, enabled, source, valid_from, observed_at)
+    VALUES ('map', 'provider', 'key', '11', 'primary', 1, 'manual',
+      '2026-12-01T00:00:00Z', '2026-12-01T00:00:00Z');
+    UPDATE sub2api_account_monitor_settings SET base_recharge_multiplier = 2 WHERE id = 1;
+  `);
+  const totals = () => db.prepare(
+    'SELECT account_id, request_count, cost FROM sub2api_account_cost_rollups'
+  ).all();
+  const attributed = () => db.prepare(
+    'SELECT key_id, raw_cost, cash_revenue FROM sub2api_attributed_cost_rollups'
+  ).all();
+  await monitor.sync({ lookbackDays: 1 });
+  assert.deepEqual(attributed(), [{ key_id: 'key', raw_cost: 2, cash_revenue: 1 }]);
+  db.exec('UPDATE sub2api_account_monitor_settings SET base_recharge_multiplier = 4 WHERE id = 1');
+  sample.actual_cost = 6;
+  timeout = true;
+  await assert.rejects(monitor.sync({ lookbackDays: 1 }), /today timed out/);
+  assert.deepEqual(totals(), [{ account_id: '11', request_count: 1, cost: 6 }]);
+  assert.deepEqual(attributed(), [{ key_id: 'key', raw_cost: 6, cash_revenue: 3 }]);
+  timeout = false;
+  assert.equal((await monitor.sync({ lookbackDays: 1 })).storedSampleChanges, 0);
+  assert.deepEqual(attributed(), [{ key_id: 'key', raw_cost: 6, cash_revenue: 3 }]);
+  assert.equal(db.prepare('SELECT revision FROM sub2api_account_cost_ledger').get().revision, 2);
+
+  sample.account_id = 12;
+  await monitor.sync({ lookbackDays: 1 });
+  assert.deepEqual(totals(), [{ account_id: '12', request_count: 1, cost: 6 }]);
+  assert.deepEqual(attributed(), []);
+  assert.deepEqual(db.prepare(
+    'SELECT key_id, attribution_status FROM sub2api_account_cost_ledger'
+  ).get(), { key_id: null, attribution_status: 'unmapped' });
 });
 
 function checkMappedAccountComparison(t, current, expectedTrendDays) {
