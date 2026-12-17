@@ -53,8 +53,16 @@ function jsonlBytes(envelope) {
 }
 
 const EMPTY_V4_BYTES = jsonlBytes({ request_id: '0'.repeat(32), request: '', response: '' });
+// The timestamp is validated when a v5 line is planned or written.
+const REQUEST_TIME_BYTES = Buffer.byteLength(',"request_time":"1970-01-01T00:00:00.000Z"');
 const MAX_SIZE_HINT_INPUT = 16 * 1024 ** 2;
 const COUNT_CHUNK = 64 * 1024;
+
+function originalLineBytes(v4Bytes, version) {
+  if (!Number.isSafeInteger(v4Bytes) || v4Bytes <= 0) return 0;
+  if (version === 5) return v4Bytes + REQUEST_TIME_BYTES;
+  return version === 4 ? v4Bytes : 0;
+}
 
 function originalV4JsonlBytes(event, raw) {
   const length = raw.request.length + raw.response.length;
@@ -73,4 +81,4 @@ function originalV4JsonlBytes(event, raw) {
   return bytes;
 }
 
-module.exports = { dayAt, objectKey, jsonChunks, jsonlChunks, jsonlBytes, originalV4JsonlBytes };
+module.exports = { dayAt, objectKey, jsonChunks, jsonlChunks, jsonlBytes, originalV4JsonlBytes, originalLineBytes };

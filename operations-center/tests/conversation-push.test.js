@@ -385,7 +385,7 @@ test('Webhook and individual S3 JSON actually deliver marked originals when mask
   const value=batch(f,{},['webhook','s3']);assert.equal(value.preview.fallbacks,1);assert.equal(value.result.created,2);
   const service=new ConversationPushService(f.push);t.after(()=>service.stop());await service.tick();await service.tick();
   assert.deepEqual(received.map(row=>row.method).sort(),['POST','PUT']);
-  for(const {body} of received){assert.deepEqual(Object.keys(body),['request_id','request','response']);assert.equal(body.request_id,row.request_id);
+  for(const {body} of received){assert.deepEqual(Object.keys(body),['request_id','request_time','request','response']);assert.equal(body.request_id,row.request_id);
     assert.equal(body.request,Buffer.from(row.request,'base64').toString());assert.equal(body.response,'{invalid');}
   assert.equal(f.push.list({status:'sent'}).total,2);
   assert(f.push.list().items.every(job=>job.delivery_source==='original'&&job.delivery_fallback_reason==='PROCESSING_FAILED'));
@@ -421,7 +421,7 @@ test('attempted masked deliveries cannot silently change into original on retry'
   assert.equal(f.push.list().items[0].status,'cancelled');assert.equal(f.push.list().items[0].error_code,'REDACTION_OUTDATED');
 });
 
-for (const legacyVersion of [1,2,3]) test(`legacy v${legacyVersion} Webhook and S3 retries stay identical while new batches include the gateway request ID`,async t=>{
+for (const legacyVersion of [1,2,3,4]) test(`legacy v${legacyVersion} Webhook and S3 retries stay identical while new batches include the gateway request ID`,async t=>{
   let now=Date.now();const f=setup(t,{now:()=>now});
   configure(f,{source:'original',retrySeconds:5,s3:{...f.push.policy().s3,enabled:true,format:'json',endpoint:'https://s3.example/',
     bucket:'test-bucket',accessKeyId:'test-id',secretAccessKey:'test-secret'}});
@@ -451,16 +451,17 @@ for (const legacyVersion of [1,2,3]) test(`legacy v${legacyVersion} Webhook and 
   for(const payloads of Object.values(serialized)) {
     assert.equal(payloads[1],payloads[0]);
     if(legacyVersion===3)assert.deepEqual(JSON.parse(payloads[1]),{request:rawRequest,response:rawResponse});
+    else if(legacyVersion===4)assert.deepEqual(JSON.parse(payloads[1]),{request_id:row.request_id,request:rawRequest,response:rawResponse});
     else assert.equal(JSON.parse(payloads[1]).metadata.request_id,row.request_id);
   }
   const next=batch(f,{},['webhook','s3']);assert.equal(next.result.created,2);
   await after.tick();await after.tick();
   for(const attempts of Object.values(received)) {
-    assert.equal(attempts.length,3);assert.equal(attempts[2].schema,'sub2api.conversation.v4');
+    assert.equal(attempts.length,3);assert.equal(attempts[2].schema,'sub2api.conversation.v5');
     assert.equal(attempts[2].body_encoding,'utf-8');assert.equal(attempts[2].request,rawRequest);
     assert.notEqual(attempts[2].delivery_id,attempts[1].delivery_id);
   }
-  for(const payloads of Object.values(serialized))assert.deepEqual(JSON.parse(payloads[2]),{request_id:row.request_id,request:rawRequest,response:rawResponse});
+  for(const payloads of Object.values(serialized))assert.deepEqual(JSON.parse(payloads[2]),{request_id:row.request_id,request_time:new Date(row.at).toISOString(),request:rawRequest,response:rawResponse});
 });
 
 test('Webhook and S3 send the gateway request ID with exact decompressed bodies and retain delivery idempotency',async t=>{
@@ -471,22 +472,36 @@ test('Webhook and S3 send the gateway request ID with exact decompressed bodies 
   const text='data: {"id":9007199254740993,"n":1.2300}\r\n\r\ndata: [DONE]\r\n\r\n';
   const row=event('compressed-http',{encoding:'gzip',response:zlib.gzipSync(Buffer.from(text)).toString('base64')});f.store.ingest(row);batch(f,{},['webhook','s3']);
   const service=new ConversationPushService(f.push);t.after(()=>service.stop());await service.tick();await service.tick();
-  assert.equal(received.length,2);for(const delivery of received)assert.deepEqual(delivery.body,{request_id:row.request_id,request:rawRequest,response:text});
+  assert.equal(received.length,2);for(const delivery of received)assert.deepEqual(delivery.body,{request_id:row.request_id,request_time:new Date(row.at).toISOString(),request:rawRequest,response:text});
   const jobs=f.push.list({status:'sent'}).items;
   assert(received.some(delivery=>jobs.some(job=>delivery.headers['idempotency-key']===job.id)));
   assert(received.some(delivery=>jobs.some(job=>new URL(delivery.url,url).pathname.endsWith(job.id+'.json'))));
   assert.deepEqual(f.store.payload(row.id,'original','response',{decodeText:false}).body,Buffer.from(row.response,'base64'));
 });
 
-test('invalid archived request IDs fail both Webhook and S3 once without sending or network retries',async t=>{
+test('an automatic cursor that revisits a v4 lookahead job keeps one attempt while explicit history can send v5',t=>{
+  const f=setup(t);configure(f,{automatic:true,source:'original'});
+  const row=event('lookahead-upgrade');f.store.ingest(row);
+  const metadata=f.push.metadata(row.id),policy=f.push.policy();
+  f.push.insert(metadata,policy,'webhook','');
+  const oldId=f.push.jobId(metadata,policy,'webhook',4);
+  f.store.db.prepare('UPDATE cl_push_jobs SET id=?,envelope_version=4 WHERE record_id=?').run(oldId,row.id);
+  assert.equal(f.push.scanAutomatic().created,0);
+  assert.equal(f.push.list().total,1);assert.equal(f.push.list().items[0].id,oldId);
+  assert.equal(batch(f).result.created,1);assert.equal(f.push.list().total,2);
+});
+
+for (const [field, code] of [["request_id='resp_supplier'",'EXPORT_REQUEST_ID'],['at=0','EXPORT_REQUEST_TIME']])
+test(`invalid ${field} fails both Webhook and S3 once without sending or network retries`,async t=>{
   let requests=0;const url=await receiver(t,(_req,res)=>{requests++;res.writeHead(200);res.end();});
   const f=setup(t);configure(f,{source:'original',allowPrivateNetwork:true,webhook:{enabled:true,url,token:'fictional-token'},
     s3:{...f.push.policy().s3,enabled:true,format:'json',endpoint:url,region:'us-east-1',bucket:'test-bucket',accessKeyId:'fictional-id',secretAccessKey:'fictional-secret'}});
   const row=event('push-invalid-id');assert(f.store.ingest(row).accepted);
-  f.store.db.prepare("UPDATE cl_records SET request_id='resp_supplier' WHERE id=?").run(row.id);batch(f,{},['webhook','s3']);
+  f.store.db.prepare(`UPDATE cl_records SET ${field} WHERE id=?`).run(row.id);batch(f,{},['webhook','s3']);
   const service=new ConversationPushService(f.push);t.after(()=>service.stop());await service.tick();await service.tick();
   assert.equal(requests,0);assert.equal(f.push.list({status:'failed'}).total,2);
-  for(const job of f.push.list().items){assert.equal(job.error_code,'EXPORT_REQUEST_ID');assert.equal(job.attempts,1);}
+  for(const job of f.push.list().items){assert.equal(job.error_code,code);assert.equal(job.attempts,1);}
+  assert.deepEqual(f.store.payload(row.id,'original','response',{decodeText:false}).body,Buffer.from(row.response,'base64'));
   assert.equal(await service.tick(),false);assert.equal(requests,0);
 });
 
@@ -709,5 +724,5 @@ test('push admin endpoints enforce authentication, CSRF and collector separation
   assert.equal((await request('conversation-logs/push/batches','POST',headers,body)).status,403);
   const queued=await request('conversation-logs/push/batches','POST',writes,body);assert.equal(queued.status,202);
   assert.equal((await queued.json()).created,1);
-  await worker.running;assert.equal(sent[1].schema,'sub2api.conversation.v4');assert.equal(f.push.list().items[0].status,'sent');
+  await worker.running;assert.equal(sent[1].schema,'sub2api.conversation.v5');assert.equal(f.push.list().items[0].status,'sent');
 });

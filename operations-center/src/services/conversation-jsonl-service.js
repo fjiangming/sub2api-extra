@@ -22,7 +22,7 @@ const STREAMING_WARM_IDLE_MS = 30000;
 function localFailure(error) {
   if (error.pushCode) return error;
   if (/^SQLITE_(?:BUSY|LOCKED)/.test(error.code || '')) return failure('ARCHIVE_BUSY', true);
-  if (['EXPORT_MEMORY', 'EXPORT_REQUEST_ID'].includes(error.code)) return failure(error.code, error.code === 'EXPORT_MEMORY');
+  if (['EXPORT_MEMORY', 'EXPORT_REQUEST_ID', 'EXPORT_REQUEST_TIME'].includes(error.code)) return failure(error.code, error.code === 'EXPORT_MEMORY');
   return failure(error.message === 'DELIVERY_INVALIDATED' ? 'DELIVERY_INVALIDATED' : 'COPY_UNAVAILABLE', true);
 }
 
@@ -291,7 +291,7 @@ class ConversationJsonlService {
       if (uploadId && result.httpStatus === 404) {
         await local(() => this.store.clearUpload(file.id, uploadId, file.lease_token));
         Object.assign(result, { errorCode: 'MULTIPART_RESTART', retryable: true });
-      } else if (uploadId && ['MULTIPART_CHECKPOINT_INVALID','JSONL_CONTENT_CHANGED','EXPORT_REQUEST_ID'].includes(result.errorCode)) {
+      } else if (uploadId && ['MULTIPART_CHECKPOINT_INVALID','JSONL_CONTENT_CHANGED','EXPORT_REQUEST_ID','EXPORT_REQUEST_TIME'].includes(result.errorCode)) {
         await local(() => this.store.abandonUpload(file, uploadId));
         if (result.errorCode === 'MULTIPART_CHECKPOINT_INVALID') result.retryable = true;
       }

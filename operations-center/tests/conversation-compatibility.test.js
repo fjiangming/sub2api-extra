@@ -347,7 +347,7 @@ test('completion checks recognize real SSE despite JSON metadata without accepti
   const response = sse([{type:'response.created',response:{id:'resp_demo',status:'in_progress'}},terminal()]);
   for (const prefix of ['',': ping\r\n\r\n','\r\n\r\n']) {
     const result = inspect(prefix + response,{protocol:'JSON'});
-    assert.equal(result.upstream_status,'completed');assert.equal(result.upstream_evidence,'response.completed');assert.equal(result.completion_version,2);
+    assert.equal(result.upstream_status,'completed');assert.equal(result.upstream_evidence,'response.completed');assert.equal(result.completion_version,3);
   }
   assert.equal(inspect(zlib.gzipSync(Buffer.from(response)),{protocol:'JSON',encoding:'gzip'}).upstream_status,'completed');
   assert.equal(inspect(response,{protocol:'JSON'},{maxOutputBytes:1}).upstream_evidence,'resource');

@@ -144,7 +144,7 @@ class ConversationPushTransport {
       }
       return {status:'sent',httpStatus,bytes:body.length,sha256:Buffer.from(body.checksum,'base64').toString('hex'),objectKey};
     } catch(error) {
-      if(preparing&&error.code==='EXPORT_REQUEST_ID')return {status:'failed',errorCode:'EXPORT_REQUEST_ID',retryable:false};
+      if(preparing&&['EXPORT_REQUEST_ID','EXPORT_REQUEST_TIME'].includes(error.code))return {status:'failed',errorCode:error.code,retryable:false};
       if(preparing&&error.code==='EXPORT_MEMORY')return {status:'failed',errorCode:'EXPORT_MEMORY',retryable:true};
       if(timedOut)return {status:'failed',errorCode:'TIMEOUT',retryable:true};
       if(controller.signal.aborted)return {status:'failed',errorCode:'ABORTED',retryable:true};

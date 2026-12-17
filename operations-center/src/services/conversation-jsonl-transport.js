@@ -118,7 +118,7 @@ async function session(transport, policy, outerSignal, guard, operation) {
   try {
     if (baseUrl.protocol !== 'https:' && !(baseUrl.protocol === 'http:' && policy.allowPrivateNetwork)) throw failure('ADDRESS_BLOCKED');
     return await operation(request);
-  } catch (error) { return failureResult(!error.$metadata?.httpStatusCode && ['EXPORT_MEMORY','EXPORT_REQUEST_ID'].includes(error.code) ? failure(error.code, error.code === 'EXPORT_MEMORY') : error); }
+  } catch (error) { return failureResult(!error.$metadata?.httpStatusCode && ['EXPORT_MEMORY','EXPORT_REQUEST_ID','EXPORT_REQUEST_TIME'].includes(error.code) ? failure(error.code, error.code === 'EXPORT_MEMORY') : error); }
   finally { outerSignal?.removeEventListener('abort', abort); client.destroy(); httpAgent.destroy(); httpsAgent.destroy(); }
 }
 

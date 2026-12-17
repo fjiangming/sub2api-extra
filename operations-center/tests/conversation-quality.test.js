@@ -61,6 +61,39 @@ test('unknown request structures do not masquerade as short human conversations 
   assert.equal(result.responseThinking, false);
 });
 
+test('native Responses, Claude and Gemini structures expose prompts, tools and visible text without conversion', () => {
+  const toolOnly = raw({ messages: [{ role: 'user', content: 'find it' }] }, JSON.stringify({ object: 'chat.completion', choices: [{ index: 0, finish_reason: 'tool_calls', message: { role: 'assistant', tool_calls: [{ id: 'call_1', type: 'function' }] } }] }));
+  const toolResult = inspectConversationQuality(toolOnly, { protocol: 'JSON' });
+  assert(toolResult.toolCallsPresent && toolResult.toolOnlyResponse && toolResult.assistantResponseTurns === 1);
+  assert.equal(toolResult.chainIncomplete, false);
+  const interrupted = raw({}, 'event: message_start\ndata: {"type":"message_start","message":{"type":"message"}}\n\nevent: message_delta\ndata: {"type":"message_delta","delta":{"stop_reason":"max_tokens"}}\n\n');
+  assert.equal(inspectConversationQuality(interrupted, { protocol: 'SSE' }).chainIncomplete, true);
+
+  const responses = raw({
+    instructions: 'You are a careful assistant',
+    tools: [{ type: 'function', name: 'lookup' }],
+    input: [{ role: 'user', content: [{ type: 'input_text', text: 'hello' }] }],
+    reasoning: { effort: 'high' }
+  }, 'data: {"type":"response.output_item.added","item":{"type":"function_call","call_id":"c1","name":"lookup","arguments":"{}"}}\n\ndata: {"type":"response.output_text.delta","delta":"done"}\n\ndata: {"type":"response.completed","response":{"id":"r1","status":"completed","output":[]}}\n\n');
+  const responseResult = inspectConversationQuality(responses, { protocol: 'SSE' });
+  assert(responseResult.parsed && responseResult.developerPromptPresent && responseResult.toolDefinitionsPresent);
+  assert(responseResult.toolCallsPresent && responseResult.assistantTextPresent);
+  assert.equal(responseResult.toolOnlyResponse, false); assert.equal(responseResult.chainIncomplete, false);
+
+  const claude = raw({ system: 'system', tools: [{ name: 'lookup' }], messages: [{ role: 'user', content: 'hello' }] },
+    'event: content_block_start\ndata: {"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"t1","name":"lookup","input":{}}}\n\nevent: content_block_start\ndata: {"type":"content_block_start","index":1,"content_block":{"type":"text","text":"final"}}\n\nevent: message_stop\ndata: {"type":"message_stop"}\n\n');
+  const claudeResult = inspectConversationQuality(claude, { protocol: 'SSE' });
+  assert(claudeResult.parsed && claudeResult.systemPromptPresent && claudeResult.toolDefinitionsPresent);
+  assert(claudeResult.toolCallsPresent && claudeResult.assistantTextPresent);
+
+  const gemini = raw({ systemInstruction: { parts: [{ text: 'system' }] }, tools: [{ functionDeclarations: [{ name: 'lookup' }] }],
+    contents: [{ role: 'user', parts: [{ text: 'hello' }] }] },
+    JSON.stringify({ candidates: [{ content: { role: 'model', parts: [{ functionCall: { name: 'lookup', args: {} } }, { text: 'final' }] }, finishReason: 'STOP' }] }));
+  const geminiResult = inspectConversationQuality(gemini, { protocol: 'JSON' });
+  assert(geminiResult.parsed && geminiResult.systemPromptPresent && geminiResult.toolDefinitionsPresent);
+  assert(geminiResult.toolCallsPresent && geminiResult.assistantTextPresent);
+});
+
 test('real loopback S3 JSONL keeps Claude thinking and signatures byte-for-byte; diagnostics never modify delivery', async t => {
   const { fixture, event } = require('./conversation-logs-fixture'), { s3Receiver } = require('./conversation-s3-fixture');
   const { ConversationPushStore } = require('../src/conversation-push-store'), { ConversationPushService } = require('../src/services/conversation-push-service');

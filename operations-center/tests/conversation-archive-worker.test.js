@@ -26,6 +26,32 @@ async function setup(t, options) {
     headers: { authorization: 'Bearer ' + f.token, 'content-type': 'application/json' } };
 }
 
+test('archive workers start while a writer holds the migrated database without schema writes or weaker durability', async t => {
+  const f = fixture(), archive = new ConversationArchiveService(f.store);
+  t.after(async () => { await archive.stop(); f.close(); });
+  const schema = () => f.store.db.pragma('schema_version', { simple: true });
+  const before = schema();
+  f.store.db.exec('BEGIN IMMEDIATE');
+  let worker;
+  try {
+    worker = new ConversationLogStore(f.directory).openArchiveWorker();
+    await archive.start();
+    await waitFor(() => archive.port && archive.processor.port);
+    for (const [key, expected] of Object.entries({ synchronous: 2, secure_delete: 1, foreign_keys: 1, busy_timeout: 250, wal_autocheckpoint: 1000 })) {
+      assert.equal(worker.db.pragma(key, { simple: true }), expected);
+    }
+    assert.equal(schema(), before);
+  } finally {
+    f.store.db.exec('ROLLBACK');
+    worker?.close();
+  }
+  const row = event('after-writer');
+  const response = await fetch('http://127.0.0.1:' + archive.port + '/ingest', { method: 'POST',
+    headers: { authorization: 'Bearer ' + archive.secret, 'content-type': 'application/json' }, body: JSON.stringify(row) });
+  assert.equal((await response.json()).accepted, true);
+  assert.equal(f.store.payload(row.id, 'original', 'request').body.toString('base64'), row.request);
+});
+
 test('isolated archive worker preserves v2 bytes, encrypted fallback and authenticated reprocessing', async t => {
   const f = await setup(t), row = event('worker-exact', { capture_version: 2 });
   row.body_sha256 = bodyDigest({ request: Buffer.from(row.request, 'base64'), response: Buffer.from(row.response, 'base64'), frames: [] });

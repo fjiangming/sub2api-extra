@@ -129,12 +129,12 @@ test('native JSONL retains stored request IDs and every attempt, decompresses SS
   const response=await f.download(value);assert.equal(response.status,200);assert.match(response.headers.get('content-type'),/application\/x-ndjson/);
   assert.match(response.headers.get('content-disposition'),/\.jsonl"$/);assert.equal(response.headers.get('cache-control'),'no-store');
   const body=Buffer.from(await response.arrayBuffer()),records=lines(body);assert(body.at(-1)===10);assert.notEqual(body.subarray(0,3).toString('hex'),'efbbbf');
-  assert.equal(records.length,3);for(const record of records)assert.deepEqual(Object.keys(record),['request_id','request','response']);
+  assert.equal(records.length,3);for(const record of records)assert.deepEqual(Object.keys(record),['request_id','request_time','request','response']);
   assert.deepEqual(records.map(record=>record.request_id),rows.toReversed().map(row=>row.request_id));assert.equal(new Set(records.map(record=>record.request_id)).size,2);
-  assert.deepEqual(records[0],{request_id:rows[2].request_id,request:[Buffer.from(rows[2].request,'base64').toString(),'{ "id":9007199254740993,"n":1.2300 }'],
+  assert.deepEqual(records[0],{request_id:rows[2].request_id,request_time:new Date(rows[2].at).toISOString(),request:[Buffer.from(rows[2].request,'base64').toString(),'{ "id":9007199254740993,"n":1.2300 }'],
     response:[Buffer.from(rows[2].response,'base64').toString(),'data:application/octet-stream;base64,AP8ByA==']});
   assert.equal(records[1].request,Buffer.from(transport.request,'base64').toString());assert.equal(records[1].response,zlib.gunzipSync(compressed).toString());
-  assert.deepEqual(records[2],{request_id:rows[0].request_id,request:Buffer.from(rows[0].request,'base64').toString(),response:Buffer.from(rows[0].response,'base64').toString()});
+  assert.deepEqual(records[2],{request_id:rows[0].request_id,request_time:new Date(rows[0].at).toISOString(),request:Buffer.from(rows[0].request,'base64').toString(),response:Buffer.from(rows[0].response,'base64').toString()});
   const saved=f.store.db.prepare('SELECT complete,reason,status,transport_diagnostics FROM cl_records WHERE id=?').get(transport.id);
   assert.equal(saved.complete,0);assert.equal(saved.reason,'read_error');assert.equal(saved.status,502);assert.deepEqual(JSON.parse(saved.transport_diagnostics),transport.transport_diagnostics);
   const result=await f.done(value.job);assert.equal(result.status,'completed');assert.equal(result.bytes,body.length);assert.equal(result.sha256,checksum(body));assert.equal(result.exported,3);
@@ -146,7 +146,7 @@ test('masked native export preserves latest N with marked original fallbacks and
   for (let n=0;n<4;n++) f.store.ingest(event('export-mask-'+n,{at:at+n}));
   f.store.db.prepare("UPDATE cl_records SET masked=NULL,processing_error='INVALID_JSON' WHERE id=?").run(id('export-mask-3'));
   const value=await f.start({limit:2}),response=await f.download(value),body=await response.text();assert.equal(response.status,200);
-  assert.equal(lines(body).length,2);for(const row of lines(body))assert.deepEqual(Object.keys(row),['request_id','request','response']);
+  assert.equal(lines(body).length,2);for(const row of lines(body))assert.deepEqual(Object.keys(row),['request_id','request_time','request','response']);
   assert.deepEqual(lines(body).map(row=>row.request_id),[event('export-mask-3').request_id,event('export-mask-2').request_id]);
   assert.equal(lines(body)[0].request,Buffer.from(event().request,'base64').toString());assert(!lines(body)[1].request.includes('alice@example.com'));
   const result=await f.done(value.job);assert.equal(result.selected,2);assert.equal(result.exported,2);assert.deepEqual(result.skipped,{});
@@ -232,7 +232,7 @@ test('a 24 MiB WebSocket copy retains every large text, empty and binary message
   assert(copyBytes>=24*1024**2);
   const value=await f.start({limit:1,source:'original'}),response=await f.download(value);assert.equal(response.status,200);
   const bytes=Buffer.from(await response.arrayBuffer()),records=lines(bytes),result=await f.done(value.job);
-  assert.deepEqual(records,[{request_id:row.request_id,request:[Buffer.from(row.request,'base64').toString(),text,'data:application/octet-stream;base64,AP8B'],
+  assert.deepEqual(records,[{request_id:row.request_id,request_time:new Date(row.at).toISOString(),request:[Buffer.from(row.request,'base64').toString(),text,'data:application/octet-stream;base64,AP8B'],
     response:[Buffer.from(row.response,'base64').toString(),'']}]);
   assert.equal(result.status,'completed');assert.equal(result.exported,1);assert.equal(result.sha256,checksum(bytes));
   await until(()=>!f.exporter.child);assert.equal(f.exporter.current,null);
@@ -261,7 +261,7 @@ test('download tickets require CSRF to create, bind the original live admin sess
   assert(!JSON.stringify(value).includes(f.session.sessionToken));assert(!JSON.stringify(value.job).includes('ticket'));
   const altered=await fetch(f.base+value.downloadUrl.replace(/ticket=.+/,'ticket=bad'));assert.equal(altered.status,401);
   const response=await fetch(f.base+value.downloadUrl+'&source=original&limit=10000');assert.equal(response.status,200);
-  const downloaded=lines(await response.text())[0];assert.deepEqual(Object.keys(downloaded),['request_id','request','response']);assert.equal(downloaded.request_id,event('export-auth').request_id);
+  const downloaded=lines(await response.text())[0];assert.deepEqual(Object.keys(downloaded),['request_id','request_time','request','response']);assert.equal(downloaded.request_id,event('export-auth').request_id);
   assert(!downloaded.request.includes('alice@example.com'));await f.done(value.job);
   assert.equal((await f.download(value)).status,401);
   const revoked=await f.start({limit:1});
@@ -365,13 +365,14 @@ for(const action of ['recover','timeout','cancel','policy']) test('temporary exp
   await until(()=>!f.exporter.child);assert.equal(f.exporter.current,null);
 });
 
-test('missing archived request ID explicitly fails download without inventing an ID or modifying saved bodies',async t=>{
+for (const [field, code] of [["request_id=''",'CONVERSATION_EXPORT_REQUEST_ID'],['at=0','CONVERSATION_EXPORT_REQUEST_TIME']])
+test(`invalid ${field} explicitly fails download without inventing metadata or modifying saved bodies`,async t=>{
   const f=await setup(t),row=event('export-missing-id');assert(f.store.ingest(row).accepted);
   const before=f.store.db.prepare('SELECT original,masked FROM cl_records WHERE id=?').get(row.id);
-  f.store.db.prepare("UPDATE cl_records SET request_id='' WHERE id=?").run(row.id);
+  f.store.db.prepare(`UPDATE cl_records SET ${field} WHERE id=?`).run(row.id);
   const value=await f.start({source:'original',limit:1}),response=await f.download(value);assert.equal(response.status,409);
-  assert.equal((await response.json()).error.code,'CONVERSATION_EXPORT_REQUEST_ID');
-  const result=await f.done(value.job);assert.equal(result.status,'failed');assert.equal(result.errorCode,'CONVERSATION_EXPORT_REQUEST_ID');assert.equal(result.exported,0);assert(!result.sha256);
+  assert.equal((await response.json()).error.code,code);
+  const result=await f.done(value.job);assert.equal(result.status,'failed');assert.equal(result.errorCode,code);assert.equal(result.exported,0);assert(!result.sha256);
   assert.deepEqual(f.store.db.prepare('SELECT original,masked FROM cl_records WHERE id=?').get(row.id),before);
   assert.equal((await fetch(f.base+'/healthz')).status,200);
 });

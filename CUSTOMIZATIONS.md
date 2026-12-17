@@ -1,5 +1,38 @@
 # 个性化功能维护台账
 
+## 2026-12-17 运营中心上游请求时间与对话验收核对
+
+按用户要求只读核对生产归档。仅修改运营中心本地代码，保留已有无关工作区改动，不更改线上策略、正文、账本和主站，不部署或重发历史。
+
+- `operations-center/src/services/conversation-envelope.js`、`conversation-export-worker.js`、`conversation-push-service.js`、`conversation-push-transport.js`、`conversation-jsonl-{format,priority,service,transport}.js`、`src/conversation-{push,jsonl}-store.js` 对新下载和新任务使用 v5 四字段，按采集器记录的上游请求起点输出毫秒 UTC 时间。旧任务和已确认分片保持原格式，时间异常明确失败并保留归档。
+- `src/services/conversation-quality.js`、`scripts/conversation-quality-audit.cjs`、`tests/conversation-quality.test.js` 按协议核对系统指令、工具、历史轮数、签名、可见输出与终止证据。仅检查真实存在的字段，不合成对话、不更改用户请求，不自动丢弃中间轮。
+- `tests/conversation-envelope.test.js` 等下载、推送、续传测试及交付文档同步更新，具体验证结果在完成后补记。
+- `operations-center/src/services/conversation-completion.js` 升级完成证据版本，兼容真实 SSE / JSON / Chat / Claude / Gemini 数组及 Claude `message_delta.stop_reason`，不覆盖采集侧传输状态。`conversation-quality.js` 增加请求 / 响应工具调用、系统提示、工具定义、可见文本、推理签名、工具步骤和当前响应回合的结构诊断；`conversation-quality-audit.cjs` 只读、限量、跳过排除用户和模型，输出聚合结果，不输出正文或标识。
+- 归档子进程改用已由父进程初始化后的只读启动路径，避免重启时重复执行 DDL、竞争大 WAL 写锁；保留 FULL durability、WAL、短 busy timeout 和周期 checkpoint。新增并通过写锁并发启动回归。Dockerfile 包含离线质量审计脚本。
+- 只读生产核对使用服务器现有数据卷的限量抽样，没有写入数据库、修改策略、部署或清理数据。最新归档游标在检查时追平。抽样 100 条原始正文中，27 条标记 `read_error`，原有 `complete=1` 的 73 条；原始正文中工具 / 系统 / 开发者字段均有实际命中，但工具中间响应需要按后续请求关联，不能单条视作最终回答。12 月 15 日截止前在当前数据卷只找到 1 条记录，不能把当前抽样换算为验收的 1141 GiB 通过率。
+- 本次检查期间曾发生约 65 分钟的归档空档，时间晚于验收截止日，重查询造成的 IO / WAL 压力是可疑因素。已停止所有长查询，归档进程恢复、WAL 回落、游标继续推进。无法恢复未写入归档的字节，线上变更需另行确认。
+- 服务器最近 500 条元数据中 499 个 `request_id` 唯一、仅 1 个请求 ID 有 2 次尝试，HTTP 记录的 `session_id` 均为空；因此不能只按现有 ID 把不同请求拼成多轮链路。抽样原始正文中的工具结果和历史消息应由接收方解析每条 request 的完整 messages / input，不能以单条 tool-only response 判定最终回答丢失。
+
+## 2026-12-15 运营中心与供应商监控上线及 12 月上游分组复核
+
+用户随后要求先备份，再部署两个服务并重算本月。使用 SQLite 在线备份保存供应商监控、运营中心分组、日利润、核算四个库到服务器 `/root/cost-backup-20261215-2240/`，另存写入前分组库 `before-write.sqlite`。已核对备份，分组、日利润、核算完整性和监控库相关两张表检查通过，监控整库 quick_check 也返回 ok。保留两个服务的 `local/sub2api-extra:<服务名>-before-sg-1215-2240` 回滚镜像。基于在用镜像仅替换下条记录中的十个运行文件，通过原 Compose 逐个重建，监控为 `934fec0be3c1`、运营中心为 `2df036377c34`。未推送镜像或更改生产配置。大库校验和服务启动期间供应商监控出现健康检查超时，降低校验优先级并暂缓扫描后完成，两服务及主站复核健康。
+
+一次性维护脚本 `recheck.cjs`、`reconcile.cjs`、`verify.cjs` 随备份保留，未加入常驻采集。只读重查 12 月 1 至 14 日共 119 个供应商日，限流后分批重试。按同账号、原币金额、人民币金额、请求数及日志分组交叉核验。对 12 月 10 日 fuelapi 的日志只按真实 token_id 关联目录编号，未用次日指纹推断主站账号。隔离试写及报表回读通过后，校验计划摘要和全部原始日记录指纹，在单个事务中只更新运营中心分组库 `sg_days` 的 14 个日记录。调整 41 个供应商日，其中 21 个按 Key 核对，20 个按分组核对。日利润 14 个日记录与原备份逐条一致，未修改主站用量、余额或计费。
+
+北京时间 23:17 后台补查后再次从历史报表路径复核。98 个供应商日的分组合计含未定位金额与账号总额一致，其中 18 个仍有未定位金额。其余 21 个上游记录缩短，保留原值，9 个原有金额已对平。仍有缺口的是 lingsu 1 至 4 日、xcmapi 2 日、ailzd 2 至 5 日及 7 至 9 日。14 日 xigong 账号 493 仍为 58.97719080，未定位 13 笔 0.08263412。15 日为实时采集，未提前归档。
+
+## 2026-12-15 供应商上游分组复核、归档续查与清理后原值保护
+
+本轮按用户要求仅修改本地代码和测试，未部署、未回填线上历史数据。沿用资金日和昨日后台归档窗口。更早的历史页面只读已有归档。
+
+- `provider-monitor/src/adapters/sub2api.js` 在昨日归档和今日增量超限时，按资金日读取账号分组统计，与账号日汇总交叉核验请求数和实际消费。保留逐 Key 明细核验。`provider-monitor/src/adapters/one-api-family.js` 新增 New API 账号消费日志分页，按真实 token_id 和日志分组统计，校验日期、记录 ID、消费类型及额度单位。
+- `provider-monitor/src/services/group-day-pages.js` 新增昨日分页续查，首页、配置和账号汇总一致才可复用进度，校验连续页、全局重复 ID 和整数额度合计。每轮首页外最多追加 48 页，单日限 20 万条。`provider-monitor/src/services/group-daily-cost-service.js` 自动创建独立的 SQLite 进度表 `provider_group_page_progress`，轮换采集顺序，昨日归档放宽到整份 30 秒、单供应商 15 秒，保留原今日预算。分组折算沿用原倍率和汇率。已知 Key 缺失时保留小计并允许重试。`provider-monitor/src/services/daily-cost-service.js` 防止明显清理或缩短的账号记录覆盖已核验的日汇总，日内小计不能冒充全天消费。
+- `operations-center/src/provider-monitor-client.js` 配套调整昨日分组读取超时。`operations-center/src/services/supplier-group-service.js` 保留首次归档及重试前的账号、分组及 Key 记录。核验分组金额和请求数后仅用于当日已观察的分组，计算未定位消费时去重。明细缺失、分布冲突或仅有旧快照时禁止计算受影响的差额、收益率和提醒。未向 Key 分摊组内消费。
+- `operations-center/public/cost-accounting-ui.js`、`operations-center/public/supplier-group-ui.js` 区分分组已核验、上次已知小计及缺失状态，`operations-center/public/index.html` 更新脚本版本，配套更新 `operations-center/docs/supplier-group-costs.md`。
+- `provider-monitor/tests/daily-cost.test.js`、`provider-monitor/tests/group-daily-cost.test.js` 覆盖清理、部分记录、410,779 笔大额日、38,551 条日志跨轮续查、页中断、首页变化、重复记录和额度不符。`operations-center/tests/supplier-groups.test.js` 覆盖金额与请求数冲突、原值保留、无 Key 明细时的分组核验和未定位余量。`operations-center/scripts/provider-group-browser-check.cjs` 同步已有收益率表头并验证清理后原值、未知及零消费展示。
+
+本地运营中心专项 141 项、供应商监控专项 84 项、运营中心 `npm run check` 及分组明细桌面、嵌入、390px、320px、深色浏览器回归均通过。没有新增依赖或环境变量，未改主站和计费。
+
 ## 2026-12-15 降智检测 Fingerpoint 末轮流中断时保留最近完整轮评分
 
 生产只读核对 GPT 不降智特惠（105）第 699 次指纹检测。北京时间 20:16:05 和 20:20:03 同一上游账号的 Responses 请求报 HTTP/2 流中断，第 1 轮样本 3 和第 3 轮样本 1 均无有效整数。SDK 三轮分别采纳 2、3、2 个样本，末轮截断的另一份回答已被采纳。原摘要只取末轮，遗漏第 2 轮完整评分。
@@ -11,6 +44,20 @@
 用户明确要求仅部署降智检测服务。基于在用镜像构建 `local/sub2api-extra:degradation-detector-fp-20261215`，只替换上列五个运行文件，保留 `local/sub2api-extra:degradation-detector-before-fp-20261215` 回滚镜像。通过现有通道限流机制暂缓 Fingerpoint 出队至 20:52，20:50:33 确认所有在途任务结束后，用原 Compose 配置单独重建该容器。上线前断网只读预演及上线后复核第 699 条均采用第 2 轮，首位候选为 `gpt-5.6-luna`，原始响应 SHA-256 一致。第 706 条定时检测三轮均采纳全部样本，候选与请求的 `gpt-6.3-astra` 相符。健康检查和页面资源正常。未改生产配置、主站、数据库结构或计费，未手动发起付费检测，未推送镜像。
 
 上线后 20:52:10 排队任务 708 自动开始，三轮各 3 个样本均完成评分并保存，通道临时限流已失效。主站和降智检测容器均健康。生产使用服务器本地镜像，远端同名标签未更新。
+
+## 2026-12-15 运营中心供应商分组日内旧快照重试与全天核对
+
+12 月 14 日 xigong 的 UltraFast 分组日内最后成功快照为 6,325 笔、50.34316841。归档时账号日汇总限流，分组读取失败回退到日内快照。按 Key、分组查询上游和本地逐笔汇总均为 7,195 笔、58.97719080，差 870 笔、8.63402239。原分组后台跳过旧快照，后续金额增长也可能被误判为归档冲突。
+
+- `operations-center/src/services/supplier-group-service.js` 保留供应商取数时间，区分日内小计与已核实的历史值，兼容无时间戳且账号覆盖和各 Key 金额完整的旧快照。昨天的旧快照触发后台重试，持续失败时按 1、2、4、8、15 分钟退避，间隔随归档保存。复用已完整的主站数据和已确认的账号日汇总，失败不降级其他已核验供应商。仅在完整核验 Key 身份、分组、金额和请求数，且与可用的账号汇总一致后更新日内小计。真实冲突保留原值，历史页继续只读，跨日不再补查。
+- `provider-monitor/src/services/group-daily-cost-service.js` 对比日内逐笔累加和归档汇总时容许受限浮点尾差，绝对容差上限 0.000000001，仍拒绝真实金额下降。
+- `operations-center/tests/supplier-groups.test.js` 复现日内缓存、限流和恢复，覆盖已核验账号保护、部分返回、指纹及分组变化、金额和请求数回退、汇总不符、重启退避和跨日停止。`provider-monitor/tests/group-daily-cost.test.js` 覆盖 79.48738393000002 与 79.48738393 的浮点差异和下降 0.00000001 的拒绝归档。同步 `operations-center/docs/supplier-group-costs.md`。
+
+按用户随后明确提出的部署及核验要求，先备份运营中心分组归档库并核验 SQLite 完整性，再以两个在用镜像为基础，用临时 Dockerfile 分别替换对应的单个服务文件，通过原 Compose 配置只重建这两个服务。已保留两个服务的 `local/sub2api-extra:<服务名>-before-cost-20261215` 回滚镜像及各自的 `-cost-20261215` 修复镜像。供应商监控启动读库期间一度未通过健康检查，随后恢复。线上单独运行供应商监控原有昨日归档读取流程，核对发现 xigong 全部目录 Key 的 20,034 笔合计 253.53265113，上游另有分组 16 的 13 笔 0.08263412 未被目录覆盖。
+
+据此在同一运营中心服务和测试文件中补充分组小计恢复与残差保护，更新上列文档并再次仅更新运营中心。所有返回 Key 通过全天核验、供应商账号金额与笔数均有正向残差时，只更新已知小计，保留覆盖缺口、退避重试和差额 / 收益率禁算。北京时间 20:28 自动补查后，使用运营中心实际历史报表读取路径核验账号 493 为 7,195 笔、58.97719080，待核对 0.08263412，日利润归档中 xigong 仍为 20,047 笔、253.61528525。两个服务和主站均健康。未直接改写账务数据，未修改生产 Compose 或拉取、推送远端镜像。
+
+本地运营中心分组、成本消费、日利润、核算和监控客户端专项 136 项及 `npm run check` 通过，供应商监控日汇总与分组专项 51 项通过。未改依赖、数据库结构、主站或扣费逻辑。
 
 ## 2026-12-15 降智检测隔离 HTTPS 连接失败与 IPv4 回查
 

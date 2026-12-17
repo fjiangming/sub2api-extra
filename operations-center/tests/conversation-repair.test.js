@@ -76,7 +76,7 @@ test('history explicitly upgrades old completion evidence for SSE recorded as JS
   f.store.db.prepare("UPDATE cl_records SET completion_version=1,upstream_status='unverified',upstream_evidence='invalid_format' WHERE id=?").run(row.id);
   const before = snapshot(f,row.id),store = new ConversationRepairStore(f.store).initialize();assert.equal(store.pending(),null);
   store.request({policy_version:f.store.policy().version});finish(store);const saved = f.store.detail(row.id);
-  assert.equal(saved.upstream_status,'completed');assert.equal(saved.upstream_evidence,'response.completed');assert.equal(saved.completion_version,2);
+  assert.equal(saved.upstream_status,'completed');assert.equal(saved.upstream_evidence,'response.completed');assert.equal(saved.completion_version,3);
   assert.equal(saved.protocol,'JSON');assert(!saved.complete);assert.equal(saved.reason,'read_error');assert.deepEqual(snapshot(f,row.id),before);
   assert.equal(store.latest().analyzed,1);assert.equal(store.latest().repaired,0);
   const push = new ConversationPushStore(f.store).initialize();assert(!push.copyReady(push.metadata(row.id),'original',f.store.policy()));

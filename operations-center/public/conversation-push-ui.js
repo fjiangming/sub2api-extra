@@ -9,7 +9,7 @@
     Object.assign(errors,{S3_REQUEST_TIMEOUT:'S3 接收请求超时',S3_INVALID_PART:'S3 分片无效或顺序错误',S3_BAD_DIGEST:'S3 分片摘要不符',
       S3_INVALID_REQUEST:'S3 请求参数无效',S3_AUTH_HEADER:'S3 签名请求头或区域错误',S3_PART_SIZE:'S3 分片大小不符合要求',
       S3_RECEIPT_MISMATCH:'远端对象与本地卷不匹配，已保留原文',S3_RECEIPT_UNVERIFIED:'无法核实远端完整对象，已保留原文'});
-    Object.assign(errors,{MASKED_READ_FAILED:'脱敏副本读取失败',EXPORT_REQUEST_ID:'归档请求 ID 缺失或无效，请检查对应日志'});
+    Object.assign(errors,{MASKED_READ_FAILED:'脱敏副本读取失败',EXPORT_REQUEST_ID:'归档请求 ID 缺失或无效，请检查对应日志',EXPORT_REQUEST_TIME:'上游请求时间缺失或无效，请检查对应日志'});
     Object.assign(errors,{ARCHIVE_BUSY:'归档暂忙，正文与进度保留，将自动重试',UPLOAD_STALLED:'上传后台失去响应，保留进度并自动恢复',JSONL_RECOVERY_RETRY:'上传恢复暂缓，将自动重试'});
     const fileStates={open:'汇总中',streaming:'边汇总边上传',pending:'待上传',running:'上传中',sent:'已送达',failed:'失败',cancelled:'已取消'};
     const pressureLabels={io_pressure:'磁盘 I/O 繁忙，上传暂缓',cpu_pressure:'处理器繁忙，上传暂缓',memory_pressure:'可用内存偏低，上传暂缓',resource_unavailable:'等待读取主机资源状态'};

@@ -152,6 +152,24 @@ class ConversationLogStore {
     this.db.pragma('wal_autocheckpoint = 0');
     return this;
   }
+  openArchiveWorker() {
+    // The parent migrated the archive before forking. A restart must not
+    // reacquire schema write locks or checkpoint a large WAL during startup.
+    try {
+      this.openReader();
+      this.db.pragma('busy_timeout = 250');
+      if (this.db.pragma('journal_mode', { simple: true }) !== 'wal') throw new Error('CONVERSATION_WAL_REQUIRED');
+      this.db.pragma('synchronous = FULL');
+      this.db.pragma('secure_delete = ON');
+      this.db.pragma('foreign_keys = ON');
+      this.db.pragma('wal_autocheckpoint = 1000');
+      this.policy();
+      return this;
+    } catch (error) {
+      this.db?.close();
+      throw error;
+    }
+  }
   storageUsage() {
     const size = suffix => {
       try { return fs.statSync(this.file + suffix).size; }

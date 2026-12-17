@@ -118,8 +118,8 @@ class ConversationJsonlStore {
     }
     catch (error) {
       if (/^SQLITE_(?:BUSY|LOCKED)/.test(error.code || '')) throw error;
-      const code = ['EXPORT_MEMORY','EXPORT_REQUEST_ID'].includes(error.code) ? error.code : 'COPY_UNAVAILABLE';
-      this.defer(job, code, code !== 'EXPORT_REQUEST_ID'); return true;
+      const code = ['EXPORT_MEMORY','EXPORT_REQUEST_ID','EXPORT_REQUEST_TIME'].includes(error.code) ? error.code : 'COPY_UNAVAILABLE';
+      this.defer(job, code, !['EXPORT_REQUEST_ID','EXPORT_REQUEST_TIME'].includes(code)); return true;
     }
     if (bytes > limit) { this.defer(job, 'JSONL_RECORD_TOO_LARGE', false); return true; }
     const day = dayAt(envelope.metadata.at, policy.s3.jsonl.timezone);
@@ -133,15 +133,16 @@ class ConversationJsonlStore {
       if (current?.status !== 'pending' || this.push.policy().version !== policy.version) return true;
       const latest = this.push.validJob(job);
       if (latest.paused || latest.cancel) return true;
+      if (job.envelope_version === 5 && latest.row.at !== valid.row.at) return true;
       if (indexed && (current.delivery_source || current.frozen || !this.db.prepare(
         'SELECT 1 FROM cl_jsonl_original_sizes WHERE record_id=? AND fingerprint=? AND v4_bytes=?'
-      ).get(job.record_id, latest.row.fingerprint, bytes))) return true;
+      ).get(job.record_id, latest.row.fingerprint, indexed.v4Bytes))) return true;
       if (envelope.measuredBytes) {
         if (current.delivery_source || current.frozen || latest.row.fingerprint !== valid.row.fingerprint) return true;
         // Never resurrect a hint invalidated by another writer during measurement.
         if (this.db.pragma('data_version', {simple:true}) === dataVersion) {
           this.db.prepare('INSERT OR IGNORE INTO cl_jsonl_original_sizes(record_id,fingerprint,v4_bytes) VALUES(?,?,?)')
-            .run(job.record_id, latest.row.fingerprint, bytes);
+            .run(job.record_id, latest.row.fingerprint, envelope.v4Bytes);
         }
       }
       let file = this.db.prepare("SELECT * FROM cl_push_jsonl_files WHERE destination=? AND target_hash=? AND source=? AND model=? AND day=? AND status IN ('open','streaming') AND sealed_at=0 AND (upload_id='' OR upload_version=1) ORDER BY CASE status WHEN 'streaming' THEN 0 ELSE 1 END,created_at,id LIMIT 1")

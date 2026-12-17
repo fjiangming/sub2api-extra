@@ -205,7 +205,7 @@ test('daily JSONL batches span automatic scans without premature sealing and pre
   const bodies = file.body.toString('utf8').trimEnd().split('\n').map(JSON.parse);
   assert.equal(bodies.length, rows.length);
   assert.deepEqual(bodies.map(row => row.request_id).sort(), rows.map(row => row.request_id).sort());
-  for (const body of bodies) assert.deepEqual(body, { request_id: body.request_id, request: rawRequest, response: rawResponse });
+  for (const body of bodies) assert.deepEqual(body, { request_id: body.request_id, request_time: new Date(rows.find(row => row.request_id === body.request_id).at).toISOString(), request: rawRequest, response: rawResponse });
   assert.equal(f.service.status({}).automatic.waiting, 60);
   assert.equal(f.push.list({ status: 'sent' }).total, 126);
 });
@@ -240,7 +240,7 @@ test('realtime rollover uploads yesterday intact while today still has pending j
   assert.equal(receiver.completed.length, 1);
   assert.match(receiver.completed[0].path, /^\/fictional-rollover\/2026-11-20\/Opus5\.5\/Opus5\.5-.*\.jsonl$/);
   const bodies = receiver.completed[0].body.toString().trimEnd().split('\n').map(JSON.parse);
-  assert.deepEqual(bodies, [first, late].map(row => ({ request_id: row.request_id, request: rawRequest, response: rawResponse })));
+  assert.deepEqual(bodies, [first, late].map(row => ({ request_id: row.request_id, request_time: new Date(row.at).toISOString(), request: rawRequest, response: rawResponse })));
   assert(f.push.list({ status: 'pending' }).total > 0);
   assert(f.service.jsonl.store.list().files.some(file => file.day === '2026-11-21' && file.status === 'open'));
 });
@@ -264,7 +264,7 @@ test('unscanned late arrivals and delayed same-day jobs hold a realtime tail unt
   f.clock.value += 3600000; await f.service.jsonl.tick();
   assert.equal(receiver.completed.length, 1);
   const bodies = receiver.completed[0].body.toString().trimEnd().split('\n').map(JSON.parse);
-  assert.deepEqual(bodies, [first, late].map(row => ({ request_id: row.request_id, request: rawRequest, response: rawResponse })));
+  assert.deepEqual(bodies, [first, late].map(row => ({ request_id: row.request_id, request_time: new Date(row.at).toISOString(), request: rawRequest, response: rawResponse })));
   assert.equal(f.push.list({ status: 'sent' }).total, 2);
   assert.equal(f.push.list({ status: 'buffered' }).total, 60);
 });

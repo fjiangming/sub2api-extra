@@ -13,8 +13,7 @@ process.once('message', async settings => {
   try {
     const budget = () => processingBudget(settings.memoryBudgetBytes);
     store = new ConversationLogStore(settings.directory, { timezone: settings.timezone,
-      processingLimits: () => ({ maxOutputBytes: Math.min(256 * 1024 ** 2, Math.floor(budget() / 8)) }) }).initialize();
-    store.db.pragma('busy_timeout = 250');
+      processingLimits: () => ({ maxOutputBytes: Math.min(256 * 1024 ** 2, Math.floor(budget() / 8)) }) }).openArchiveWorker();
     const app = express(); app.disable('x-powered-by');
     let busy = false;
     app.use((req, res, next) => {

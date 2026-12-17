@@ -57,12 +57,30 @@ test('legacy formatting retains the exact old property order and Base64 payload 
   assert.deepEqual(Object.keys(envelope),['body_encoding','request','response','frames','checksums']);
   assert.equal(envelope.body_encoding,'base64');assert.equal(envelope.request,raw.request);assert.equal(envelope.response,raw.response);
   assert(!envelope.body_encodings);verify(envelope,'request',raw.request);verify(envelope,'response',raw.response);
-  assert.throws(()=>formatBodies(raw,{version:5}),/UNSUPPORTED_ENVELOPE_VERSION/);
+  assert.throws(()=>formatBodies(raw,{version:6}),/UNSUPPORTED_ENVELOPE_VERSION/);
 });
 
 function current(raw, encoding = '') {
   return {schema:'sub2api.conversation.v4',delivery_id:'private-id',source:'original',metadata:{request_id:requestId,encoding,user_id:123},...formatBodies(raw,{encoding})};
 }
+
+function currentV5(raw, at = Date.parse('2026-12-16T08:30:15.123Z'), encoding = '') {
+  return {schema:'sub2api.conversation.v5',delivery_id:'private-id',source:'original',metadata:{request_id:requestId,at,encoding,user_id:123},...formatBodies(raw,{version:5,encoding})};
+}
+
+test('v5 adds the real request time while v4 keeps its original three-field body', () => {
+  const raw = { request: encoded('{"model":"gpt"}'), response: encoded('{"ok":true}'), frames: [] };
+  const body = deliveryBody(currentV5(raw));
+  assert.deepEqual(Object.keys(body), ['request_id','request_time','request','response']);
+  assert.equal(body.request_time, '2026-12-16T08:30:15.123Z');
+  assert.deepEqual(Object.keys(deliveryBody(current(raw))), ['request_id','request','response']);
+  for (const at of [undefined,null,0,-1,1.1,NaN,Infinity,253402300800000,Number.MAX_SAFE_INTEGER,'2026','2026-12-16']) {
+    const envelope = currentV5(raw);
+    Object.assign(envelope.metadata, { at, archived_at: Date.now(), created_at: Date.now() });
+    assert.throws(() => deliveryBody(envelope), { code: 'EXPORT_REQUEST_TIME' });
+    assert.throws(() => deliveryBodyFromRaw(raw, { version: 5, requestId, at }), { code: 'EXPORT_REQUEST_TIME' });
+  }
+});
 
 test('public JSON retains the gateway request ID and exact compressed text with only three fields', () => {
   const text='\uFEFF{\r\n "id":9007199254740993,"n":1.2300,"text":"\u4e2d\u6587"\r\n}\r\n';
@@ -153,9 +171,9 @@ test('direct raw downloads retain the exact shared delivery bytes for text, comp
   for (const [encoding,compress] of [['gzip',zlib.gzipSync],['br',zlib.brotliCompressSync],['deflate',zlib.deflateSync],['zstd',zlib.zstdCompressSync]]) {
     cases.push({raw:{request:encoded(text),response:compress(Buffer.from(text)).toString('base64'),frames:[]},encoding});
   }
-  for (const version of [3,4]) for (const {raw,encoding=''} of cases) {
-    const before=JSON.stringify(raw),options={version,encoding,requestId};
-    const envelope={schema:'sub2api.conversation.v'+version,metadata:{request_id:requestId,encoding},...formatBodies(raw,options)};
+  for (const version of [3,4,5]) for (const {raw,encoding=''} of cases) {
+    const at = 1797350400123, before=JSON.stringify(raw),options={version,encoding,requestId,at};
+    const envelope={schema:'sub2api.conversation.v'+version,metadata:{request_id:requestId,encoding,at},...formatBodies(raw,options)};
     assert.equal([...jsonlChunks(deliveryBodyFromRaw(raw,options))].join(''),[...jsonlChunks(deliveryBody(envelope))].join(''));
     const optimized={...envelope,...formatDeliveryBodies(raw,options)};
     assert.equal([...jsonlChunks(deliveryBody(optimized))].join(''),[...jsonlChunks(deliveryBody(envelope))].join(''));
@@ -175,6 +193,6 @@ test('direct raw downloads enforce request identity and decompression memory pro
   for (const maxOutputBytes of [0,100]) assert.throws(()=>deliveryBodyFromRaw(raw,options,{maxOutputBytes}),{code:'EXPORT_MEMORY'});
   assert.deepEqual(deliveryBodyFromRaw(raw,options,{maxOutputBytes:20000}),{request_id:requestId,request:'',response:'x'.repeat(10000)});
   assert.deepEqual(deliveryBodyFromRaw(raw,{...options,version:3,requestId:undefined},{maxOutputBytes:20000}),{request:'',response:'x'.repeat(10000)});
-  assert.throws(()=>deliveryBodyFromRaw(raw,{...options,version:5}),/UNSUPPORTED_ENVELOPE_VERSION/);
+  assert.throws(()=>deliveryBodyFromRaw(raw,{...options,version:5}),{code:'EXPORT_REQUEST_TIME'});
   assert.equal(JSON.stringify(raw),before);
 });

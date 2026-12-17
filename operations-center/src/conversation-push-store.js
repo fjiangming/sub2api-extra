@@ -5,8 +5,8 @@ const { z } = require('zod');
 const { DateTime } = require('luxon');
 const { modelAllowed } = require('./services/conversation-models');
 const { REDACTION_VERSION, redactionPolicyHash } = require('./services/conversation-sensitive');
-const { ENVELOPE_VERSION, formatBodies, formatDeliveryBodies } = require('./services/conversation-envelope');
-const { originalV4JsonlBytes } = require('./services/conversation-jsonl-format');
+const { ENVELOPE_VERSION, formatBodies, formatDeliveryBodies, requestTime } = require('./services/conversation-envelope');
+const { originalV4JsonlBytes, originalLineBytes } = require('./services/conversation-jsonl-format');
 const { processingBudgets } = require('./services/conversation-memory');
 const { defaults,normalizePolicy,parsePolicy,publicPolicy,targetHash,targets:policyTargets,target,platformIdSchema,invalid,
   ioPressureDefaults,parseIoPressure } = require('./services/conversation-push-policy');
@@ -151,7 +151,7 @@ class ConversationPushStore {
   copyReady(row,source,policy,pushPolicy=this.policy()) {
     return !this.blockedReason(row,source,policy,pushPolicy);
   }
-  jobId(row,policy,destination) { return hash([row.id,destination,targetHash(policy,destination),this.version(row,policy.source),ENVELOPE_VERSION]); }
+  jobId(row,policy,destination,version=ENVELOPE_VERSION) { return hash([row.id,destination,targetHash(policy,destination),this.version(row,policy.source),version]); }
   pendingCount() { return this.db.prepare("SELECT COUNT(*) n FROM cl_push_jobs WHERE status IN ('pending','running')").get().n; }
   insert(row,policy,destination,batchId) {
     if (this.db.prepare('SELECT 1 FROM cl_push_receipts WHERE id=?').get(this.jobId(row,policy,destination))) return 0;
@@ -279,6 +279,10 @@ class ConversationPushStore {
       if(!policy.enabled||!policy.automatic){this.setCursor(this.latest());return {created:0};}
       const cutoff=this.automaticCutoff(policy);
       const archivePolicy=this.archive.policy(),targets=policyTargets(policy).filter(item=>item.enabled).map(item=>item.id);
+      // A v4 lookahead job can be ahead of the durable cursor at upgrade.
+      // Only an explicit history batch may resend the same copy as v5.
+      const alreadyQueued=this.db.prepare(`SELECT 1 FROM cl_push_jobs WHERE id IN (@current,@previous)
+        UNION ALL SELECT 1 FROM cl_push_receipts WHERE id IN (@current,@previous) LIMIT 1`);
       let created=0,pending=this.pendingCount();
       const publish=(row,lookahead=false)=>{
         if (!row.id || !row.fingerprint) return 'preparing';
@@ -290,7 +294,7 @@ class ConversationPushStore {
         if (row.processing_pending && !originalReady) return 'processing';
         const reason=!this.allowed(row,archivePolicy)?'COLLECTION_EXCLUDED':this.blockedReason(row,policy.source,archivePolicy,policy);
         if(!reason){
-          const needed=targets.filter(target=>!this.db.prepare(`SELECT 1 FROM ${historySource} WHERE id=?`).get(this.jobId(row,policy,target)));
+          const needed=targets.filter(target=>!alreadyQueued.get({current:this.jobId(row,policy,target),previous:this.jobId(row,policy,target,4)}));
           if(pending+needed.length>policy.queueLimit)return 'full';
           for(const target of needed){created+=this.insert(row,policy,target,'');pending++;}
           const fallback=this.copySelection(row,policy.source,archivePolicy).fallbackReason;
@@ -476,33 +480,36 @@ class ConversationPushStore {
         // A pre-index archive still needs one authenticated read. Measure the
         // already decoded bytes instead of building and serializing a second copy.
         if (measureOriginal && !pinnedCopy && job.source === 'original' && !job.delivery_source &&
-          !job.delivery_metadata && options.version === 4 && !raw.frames.length &&
+          !job.delivery_metadata && [4,5].includes(options.version) && !raw.frames.length &&
           (!metadata.encoding || metadata.encoding === 'identity') &&
           raw.request.length + raw.response.length <= 24 * 1024 ** 2) {
-          const measuredBytes = originalV4JsonlBytes(metadata, {
+          if (options.version === 5) requestTime(metadata.at);
+          const v4Bytes = originalV4JsonlBytes(metadata, {
             request: Buffer.from(raw.request, 'base64'), response: Buffer.from(raw.response, 'base64'), frames: []
           });
-          if (measuredBytes) return { measuredBytes };
+          if (v4Bytes) return { v4Bytes, measuredBytes:originalLineBytes(v4Bytes,options.version) };
         }
         return formatDeliveryBodies(raw,{...options,maxOutputBytes:Number.isFinite(limit)?limit:undefined});
       }});
     });
   }
   indexedOriginalPlan(job, fingerprint, memoryBudget) {
-    if (job.envelope_version !== 4 || job.source !== 'original' || job.delivery_source || job.delivery_metadata) return null;
+    if (![4, 5].includes(job.envelope_version) || job.source !== 'original' || job.delivery_source || job.delivery_metadata) return null;
     this.originalPlanStatement ||= this.db.prepare(`SELECT ${compactEnvelopeFields},s.v4_bytes FROM cl_jsonl_original_sizes s
       JOIN cl_record_metadata m ON m.id=s.record_id AND m.fingerprint=s.fingerprint
       WHERE s.record_id=? AND s.fingerprint=? AND m.original=1`);
     const row = this.originalPlanStatement.get(job.record_id, fingerprint);
-    if (!row || !Number.isSafeInteger(row.v4_bytes) || row.v4_bytes <= 0 || !/^[a-f0-9]{32}$/.test(row.request_id)) return null;
+    const bytes = originalLineBytes(row?.v4_bytes, job.envelope_version);
+    if (!bytes || !/^[a-f0-9]{32}$/.test(row.request_id)) return null;
+    if (job.envelope_version === 5) requestTime(row.at);
     prepareWithMemoryRetry(() => this.admit(job, undefined, memoryBudget()));
     const {v4_bytes, ...metadata} = row;
-    return {bytes:v4_bytes, envelope:{source:'original', metadata:envelopeMetadata(metadata, 'original')}};
+    return {bytes, v4Bytes:v4_bytes, envelope:{source:'original', metadata:envelopeMetadata(metadata, 'original')}};
   }
   envelope(job, pinnedCopy, { format = formatBodies, compactMetadata = false } = {}) {
     const version=job.envelope_version ?? ENVELOPE_VERSION;
     let row;
-    if (compactMetadata && [3,4].includes(version)) {
+    if (compactMetadata && [3,4,5].includes(version)) {
       row=this.db.prepare(`SELECT ${compactEnvelopeFields},processing_pending,redaction_policy_hash,original,masked FROM cl_record_metadata WHERE id=?`).get(job.record_id);
     }
     row ||= this.db.prepare(`SELECT ${envelopeFields},processing_pending,redaction_policy_hash,original IS NOT NULL AS original,masked IS NOT NULL AS masked FROM cl_records WHERE id=?`).get(job.record_id);
@@ -528,7 +535,7 @@ class ConversationPushStore {
     const outputMetadata=!pinnedCopy && job.delivery_metadata?this.archive.open(job.delivery_metadata,'push-metadata:'+job.id):envelopeMetadata(row,copy.source);
     return {schema:'sub2api.conversation.v'+version,delivery_id:job.id,source:copy.source,
       ...(copy.fallbackReason?{requested_source:job.source,fallback_reason:copy.fallbackReason}:{}),
-      metadata:outputMetadata,...format(raw,{version,encoding:outputMetadata.encoding,requestId:outputMetadata.request_id},outputMetadata)};
+      metadata:outputMetadata,...format(raw,{version,encoding:outputMetadata.encoding,requestId:outputMetadata.request_id,at:outputMetadata.at},outputMetadata)};
   }
 }
 module.exports={ConversationPushStore,filterSchema};

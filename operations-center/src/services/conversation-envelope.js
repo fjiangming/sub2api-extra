@@ -5,10 +5,21 @@ const { isUtf8 } = require('node:buffer');
 const zlib = require('node:zlib');
 const { processingBudget } = require('./conversation-memory');
 
-const ENVELOPE_VERSION = 4;
+// v5 adds the gateway request time to the public delivery body. Keep v4
+// byte-for-byte compatible because existing multipart uploads may resume.
+const ENVELOPE_VERSION = 5;
+
+function requestTime(at) {
+  // The collector supplies Unix milliseconds. Four-digit years keep every
+  // timestamp the same length, including when planning from a v4 size hint.
+  if (!Number.isSafeInteger(at) || at <= 0 || at >= 253402300800000) {
+    throw Object.assign(new Error('EXPORT_REQUEST_TIME'), { code: 'EXPORT_REQUEST_TIME' });
+  }
+  return new Date(at).toISOString();
+}
 
 function formatBodies(raw, { version = ENVELOPE_VERSION, encoding = '' } = {}) {
-  if (![1, 2, 3, ENVELOPE_VERSION].includes(version)) throw new Error('UNSUPPORTED_ENVELOPE_VERSION');
+  if (![1, 2, 3, 4, ENVELOPE_VERSION].includes(version)) throw new Error('UNSUPPORTED_ENVELOPE_VERSION');
   const convert = (value, reason = '') => {
     const bytes = Buffer.from(value, 'base64');
     const checksum = { bytes: bytes.length, sha256: crypto.createHash('sha256').update(bytes).digest('hex') };
@@ -32,14 +43,17 @@ function formatBodies(raw, { version = ENVELOPE_VERSION, encoding = '' } = {}) {
 }
 
 function deliveryBody(envelope, { maxOutputBytes } = {}) {
-  if (!['sub2api.conversation.v3', 'sub2api.conversation.v4'].includes(envelope.schema)) return envelope;
+  if (!['sub2api.conversation.v3', 'sub2api.conversation.v4', 'sub2api.conversation.v5'].includes(envelope.schema)) return envelope;
   const identity = {};
-  if (envelope.schema === 'sub2api.conversation.v4') {
+  if (['sub2api.conversation.v4', 'sub2api.conversation.v5'].includes(envelope.schema)) {
     const requestId = envelope.metadata?.request_id;
     if (typeof requestId !== 'string' || !/^[a-f0-9]{32}$/.test(requestId)) {
       throw Object.assign(new Error('EXPORT_REQUEST_ID'), { code: 'EXPORT_REQUEST_ID' });
     }
     identity.request_id = requestId;
+  }
+  if (envelope.schema === 'sub2api.conversation.v5') {
+    identity.request_time = requestTime(envelope.metadata?.at);
   }
   const dataUri = (body, encoding = '') => 'data:application/octet-stream' +
     (encoding && encoding !== 'identity' ? ';content-encoding=' + encodeURIComponent(encoding) : '') + ';base64,' + body;
@@ -76,20 +90,21 @@ function deliveryBody(envelope, { maxOutputBytes } = {}) {
   return { ...identity, request: outgoing, response: incoming };
 }
 
-function deliveryBodyFromRaw(raw, { version = ENVELOPE_VERSION, requestId, encoding = '' }, options) {
-  if (![3, 4].includes(version)) throw new Error('UNSUPPORTED_ENVELOPE_VERSION');
+function deliveryBodyFromRaw(raw, { version = ENVELOPE_VERSION, requestId, at, encoding = '' }, options) {
+  if (![3, 4, 5].includes(version)) throw new Error('UNSUPPORTED_ENVELOPE_VERSION');
+  const metadata = { request_id: requestId, at, encoding };
   // Downloads need the public body only; avoid building unused checksums and intermediate decoded envelopes.
-  return deliveryBody({ schema: 'sub2api.conversation.v' + version, metadata: { request_id: requestId, encoding },
+  return deliveryBody({ schema: 'sub2api.conversation.v' + version, metadata,
     request: raw.request, response: raw.response, frames: raw.frames,
     body_encodings: { request: 'base64', response: 'base64', frames: raw.frames.map(() => 'base64') } }, options);
 }
 
 function formatDeliveryBodies(raw, options) {
-  if (![3, 4].includes(options.version)) return formatBodies(raw, options);
+  if (![3, 4, 5].includes(options.version)) return formatBodies(raw, options);
   const body = deliveryBodyFromRaw(raw, options, { maxOutputBytes: options.maxOutputBytes });
   // Keep routing metadata separate while reusing the decoded public body without another conversion.
   return { body_encoding: 'utf-8', body_encodings: { request: 'utf-8', response: 'utf-8', frames: [] },
     request: body.request, response: body.response, frames: [] };
 }
 
-module.exports = { ENVELOPE_VERSION, formatBodies, deliveryBody, deliveryBodyFromRaw, formatDeliveryBodies };
+module.exports = { ENVELOPE_VERSION, requestTime, formatBodies, deliveryBody, deliveryBodyFromRaw, formatDeliveryBodies };

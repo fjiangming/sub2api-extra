@@ -2,6 +2,7 @@
 
 const { DateTime } = require('luxon');
 const { target, targetHash } = require('./conversation-push-policy');
+const { originalLineBytes } = require('./conversation-jsonl-format');
 
 const PAGE = 256;
 const LOOKAHEAD = 10000;
@@ -76,8 +77,8 @@ class JsonlPriority {
       if (!group) continue;
       // Legacy encrypted sizes are only a ranking estimate. assignOne still
       // measures the actual line and enforces the exact object boundary.
-      group.planned += row.source === 'original' && row.envelope_version === 4 && row.v4_bytes > 0
-        ? row.v4_bytes : Math.max(1, (row.bytes - 2048) * .75);
+      const exactBytes = row.source === 'original' && originalLineBytes(row.v4_bytes, row.envelope_version);
+      group.planned += exactBytes > 0 ? exactBytes : Math.max(1, (row.bytes - 2048) * .75);
       group.ids.push(row.id);
     }
     plan.seen += rows.length;
