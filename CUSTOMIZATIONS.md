@@ -1,5 +1,12 @@
 # 个性化功能维护台账
 
+## 2026-12-20 降智检测升级 Fingerpoint SDK 至 0.4.0
+
+- `degradation-detector/package.json`、`package-lock.json`、`README.md`：将官方 `lmfpd-sdk` 从 `0.3.0` 固定升级至 `0.4.0`，其他依赖不变。新版主要增加 `rerank_version=2` 参考数据的校准兼容，并保持现有 `loadDetector`、`buildRequest`、`detect` 和 `onSample` 公共接口不变。
+- 保留已应用的 Fingerpoint 参考数据、历史结果、模型配置和分组专用 Key。升级镜像不会自动切换参考数据；当前官网和镜像数据仍为 `lmfpd-data-v1` / `shared-detector-v2`，最新清单为 84 个模型，需管理员在“指纹检测数据与更新”中检查并应用候选数据后才会启用。
+
+本地验证：降智检测 `npm test` 的 294 项全部通过，`node scripts/check.cjs` 语法检查通过，Fingerpoint 请求构造、SDK Worker、缓存状态恢复和离线评分回归通过。未部署服务器，未修改其他服务或线上配置。
+
 ## 2026-12-18 降智检测升级 Fingerpoint SDK 至 0.3.0
 
 - `degradation-detector/package.json`、`package-lock.json`、`README.md`：将官方 `lmfpd-sdk` 从 `0.2.2` 固定升级至 `0.3.0`，同步新版 SDK 说明，其他依赖不变。新版包含参考数据重排校准、更多挑战语言及 OpenCode 请求会话兼容；服务现有 Worker 仍使用公开的 `loadDetector`、`buildRequest`、`detect` 和 `onSample` 接口，不在本地复制 SDK 逻辑。
