@@ -13,6 +13,7 @@ const FAILURE_MESSAGES = {
   AUTH_FAILED: '上游账号认证失败，请检查供应商凭据',
   AUTH_EXPIRED: '上游用户 Token 已过期，请更新供应商凭据',
   RATE_LIMITED: '上游日汇总请求被限流，请稍后刷新',
+  DAY_USAGE_DECREASED: '上游记录减少，保留上次已知金额，等待核验全天消费',
   TIMEOUT: '上游日汇总请求超时，请稍后刷新',
   NETWORK_UNREACHABLE: '无法连接上游日汇总接口',
   SCHEMA_MISMATCH: '上游日汇总缺少有效的实际消费金额或额度单位',
@@ -133,6 +134,15 @@ class DailyCostService {
         account_key: this.#hash([current.adapter_type, new URL(current.base_url).origin, String(summary.subjectId)]),
         amount: summary.amount, currency: summary.currency, requests: summary.requests,
         fetched_at: this.now().toISOString() };
+      const saved = this.db.prepare(`SELECT * FROM provider_daily_cost_summaries
+        WHERE connection_id=? AND usage_date=? AND timezone=?`).get(current.id, period.periodKey, timezone);
+      if (saved && saved.account_key === row.account_key && saved.currency === row.currency &&
+          ((saved.requests !== null && row.requests !== null && row.requests < saved.requests) ||
+           (row.amount < saved.amount && (row.amount === 0 || row.requests === null)))) {
+        // A pre-midnight snapshot is evidence, but cannot certify the entire day.
+        if (Date.parse(saved.fetched_at) >= Date.parse(period.to)) return { ...saved, cached: true, retained: true };
+        throw new AppError('DAY_USAGE_DECREASED', 'Daily usage decreased', { status: 409 });
+      }
       this.db.prepare(`INSERT INTO provider_daily_cost_summaries (
         connection_id, usage_date, timezone, config_key, account_key, amount, currency, requests, fetched_at
       ) VALUES (@connection_id, @usage_date, @timezone, @config_key, @account_key, @amount, @currency, @requests, @fetched_at)
@@ -215,7 +225,8 @@ class DailyCostService {
             const connection = this.providers.get(id, { forAdapter: true });
             const snapshot = await this.#snapshot(connection, period, query.timezone, budget, refresh);
             const valuation = this.valueCost(connection, snapshot, period, settings);
-            return { ...base, ...valuation, recordedCost: valuation.cost, complete: valuation.cost != null,
+            return { ...base, ...valuation, ...(snapshot.retained ? { retained: true } : {}),
+              recordedCost: valuation.cost, complete: valuation.cost != null,
               requests: snapshot.requests, lastSyncedAt: snapshot.fetched_at, cached: snapshot.cached,
               upstreamCost: snapshot.amount, upstreamCurrency: snapshot.currency, accountKey: snapshot.account_key };
           } catch (error) { return { ...base, reasons: [failureMessage(error)] }; }

@@ -1294,21 +1294,39 @@ class Sub2ApiAdapter extends ProviderAdapter {
     throw invalid();
   }
 
-  async getKeyDailyGroupUsage({ key, date, timezone }) {
-    if (usesApiKey(this.connection) || !/^[1-9]\d*$/.test(String(key.remote_id))) {
-      throw new AppError('CAPABILITY_UNSUPPORTED', 'Key group usage requires account credentials', { status: 409 });
-    }
-    const query = new URLSearchParams({ start_date: date, end_date: date, timezone,
-      api_key_id: String(key.remote_id), include_trend: 'false', include_model_stats: 'false', include_group_stats: 'true' });
+  async readDailyGroups(query) {
     const response = await this.authenticatedRequest(`/api/v1/usage/dashboard/snapshot-v2?${query}`, { retries: 0 });
     const data = unwrapEnvelope(response.data);
-    if (!Array.isArray(data?.groups)) throw new AppError('SCHEMA_MISMATCH', 'Missing historical group usage', { status: 502 });
+    if (!Array.isArray(data?.groups) || data.groups.length > 1000) throw new AppError('SCHEMA_MISMATCH', 'Missing historical group usage', { status: 502 });
     const rows = data.groups.map(row => ({ groupRef: String(row.group_id), groupName: row.group_name,
       amount: summaryNumber(row.actual_cost), requests: summaryNumber(row.requests), currency: 'USD' }));
     if (new Set(rows.map(r => r.groupRef)).size !== rows.length || rows.some(r => !/^[1-9]\d*$/.test(r.groupRef) || r.amount == null || r.amount < 0 ||
         !Number.isSafeInteger(r.requests) || r.requests < 0)) {
       throw new AppError('SCHEMA_MISMATCH', 'Invalid historical group usage', { status: 502 });
     }
+    return rows;
+  }
+
+  async getAccountDailyGroups({ date, timezone, account }) {
+    if (usesApiKey(this.connection) || account?.scope !== 'account' || !Number.isSafeInteger(account.requests)) {
+      throw new AppError('CAPABILITY_UNSUPPORTED', 'Account summary required for group usage', { status: 409 });
+    }
+    const rows = await this.readDailyGroups(new URLSearchParams({ start_date: date, end_date: date, timezone,
+      include_trend: 'false', include_model_stats: 'false', include_group_stats: 'true' }));
+    if (rows.reduce((sum, r) => sum + r.requests, 0) !== account.requests ||
+        Math.abs(rows.reduce((sum, r) => sum + r.amount, 0) - account.amount) > 1e-7) {
+      throw new AppError('SCHEMA_MISMATCH', 'Group totals do not cover account usage', { status: 502 });
+    }
+    return rows;
+  }
+
+  async getKeyDailyGroupUsage({ key, date, timezone }) {
+    if (usesApiKey(this.connection) || !/^[1-9]\d*$/.test(String(key.remote_id))) {
+      throw new AppError('CAPABILITY_UNSUPPORTED', 'Key group usage requires account credentials', { status: 409 });
+    }
+    const query = new URLSearchParams({ start_date: date, end_date: date, timezone,
+      api_key_id: String(key.remote_id), include_trend: 'false', include_model_stats: 'false', include_group_stats: 'true' });
+    const rows = await this.readDailyGroups(query);
     const totals = await this.authenticatedRequest(`/api/v1/usage/stats?${query}`, { retries: 0 });
     const stats = unwrapEnvelope(totals.data), amount = summaryNumber(stats?.total_actual_cost);
     const requests = summaryNumber(stats?.total_requests);

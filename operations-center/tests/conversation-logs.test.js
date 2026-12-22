@@ -14,6 +14,9 @@ const { AuthService } = require('../src/auth');
 test('raw archive keeps bytes, unknown fields and numeric spelling; disk bodies and policies are encrypted', t => {
   const f = fixture(); t.after(() => f.close());
   const row = event(); assert.equal(f.store.ingest(row).accepted,true);
+  // The gateway HTTP status is persisted with the archive row and is later
+  // projected as status_code by every v6 export / delivery path.
+  assert.equal(f.store.db.prepare('SELECT status FROM cl_records WHERE id=?').get(row.id).status, row.status);
   assert.equal(f.store.payload(row.id,'original','request').body.toString(),rawRequest);
   assert.equal(f.store.payload(row.id,'original','response').body.toString(),rawResponse);
   const masked = f.store.payload(row.id,'masked','request').text;

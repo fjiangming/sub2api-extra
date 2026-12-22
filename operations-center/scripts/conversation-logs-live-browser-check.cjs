@@ -67,14 +67,14 @@ async function main() {
         await page.locator('#cl-next').click();await page.locator('#cl-page-label').filter({hasText:'2 /'}).waitFor();
         await page.locator('#cl-export-limit').fill('2');await page.locator('#cl-export-source').selectOption('original');
         const original=await jsonlDownload();assert.equal(original.length,2);
-        for(const row of original)assert.deepEqual(Object.keys(row),['request_id','request','response']);
+        for(const row of original)assert.deepEqual(Object.keys(row),['request_id','request_time','request','response']);
         assert.deepEqual(original.map(row=>row.request_id),[preview.raw.request_id,event('signature-case').request_id]);
         assert.equal(original[1].request,preview.fixture.store.payload(id('signature-case'),'original','request').body.toString());
         assert.equal(original[0].request,Buffer.from(preview.raw.request,'base64').toString());assert(original[0].request.includes('1.2300'));
         assert(original[0].request.includes('9007199254740993'));
         await page.locator('#cl-export-limit').fill('3');await page.locator('#cl-export-source').selectOption('masked');
         const masked=await jsonlDownload();assert.equal(masked.length,3);
-        for(const row of masked)assert.deepEqual(Object.keys(row),['request_id','request','response']);
+        for(const row of masked)assert.deepEqual(Object.keys(row),['request_id','request_time','request','response']);
         const expectedIds=preview.fixture.store.db.prepare('SELECT request_id FROM cl_record_metadata ORDER BY at DESC,id LIMIT 3').all().map(row=>row.request_id);
         assert.deepEqual(masked.map(row=>row.request_id),expectedIds);
         assert(!masked[0].request.includes('alice@example.com'));assert(!JSON.stringify(masked[2]).includes('alice@example.com'));
@@ -127,7 +127,7 @@ async function main() {
           await route.fulfill({ response, json: value });
         };
         await page.route('**/api/conversation-logs/status', spaceRoute);
-        for (const [reason, notice] of [['', ''], ['capacity', '归档已达容量上限'], ['disk_reserve', '磁盘可用空间不足预留值']]) {
+        for (const [reason, notice] of [['', ''], ['capacity', '对话日志实际占用已达容量上限'], ['disk_reserve', '磁盘可用空间不足预留值']]) {
           spacePause = reason;
           await page.locator('#cl-tab-collection').click();
           if (notice) await page.locator('#cl-notice').filter({ hasText: notice }).waitFor();

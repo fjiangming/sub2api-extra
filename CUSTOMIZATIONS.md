@@ -4007,3 +4007,17 @@ GitHub Actions 运行 `45390778277` 的镜像流程在 `Provider monitor billing
 配置说明：`marginAlert.enabled` 默认开启，`threshold` 默认 10（百分比），`channelIds` 默认空数组；选择渠道后，分组数据完整可比较且收益率低于阈值时发送通知，服务间集成 Token 和管理员 SSO 均可用于派发。收益率 = `(主站消费 - 供应商分组消费) / 主站消费 × 100%`，异常数据不会用不完整金额触发提醒。
 
 验证：专项测试 `operations-center/tests/supplier-groups.test.js`、`provider-monitor-client.test.js`、`frontend-layout.test.js`、`cost-analysis-ui.test.js`、`provider-monitor/tests/integration-providers-api.test.js` 及既有通知测试均通过；目标文件 `node --check`、`npm run check` 和 `git diff --check` 通过。未提交 GitHub，未部署服务器。
+## 2026-12-22：对话日志外发补充 HTTP 状态码（JSON v6）
+
+用户要求在保存后的导出、Webhook、S3 JSON 和日期 / 模型 JSONL 推送中带上采集时保存的 HTTP 状态码。本轮仅修改运营中心，不改主站采集链路、不改服务器配置、不部署或提交 GitHub；旧 v1–v5 在途任务和已确认分片继续按原字节续传。
+
+| 文件 | 变更 |
+| --- | --- |
+| `operations-center/src/services/conversation-envelope.js` | 新增外发 v6；在 `request_id`、`request_time`、`request`、`response` 之间增加 `status_code`，严格校验整数 0–599；缺失 / 无效时抛出 `EXPORT_STATUS_CODE`。旧 v1–v5 保持兼容。 |
+| `operations-center/src/conversation-push-store.js`、`src/conversation-jsonl-format.js`、`src/services/conversation-jsonl-priority.js`、`src/conversation-jsonl-store.js` | 查询并传递 `status`，精确计算 v6 JSONL 行字节；状态码不合法时不入卷、不上传；固定时间校验覆盖 v6；自动扫描同时识别旧 v4 / v5 任务，升级不重复入队。 |
+| `operations-center/src/services/conversation-export-data.js`、`conversation-export-worker.js`、`conversation-push-transport.js`、`conversation-jsonl-service.js`、`conversation-push-service.js` | 导出和各推送路径使用状态码；对不可重试的状态码错误保留正文并明确报告。 |
+| `operations-center/public/conversation-push-ui.js` | 增加 `EXPORT_STATUS_CODE` 的中文错误提示。 |
+| `operations-center/tests/conversation-logs.test.js`、`conversation-envelope.test.js`、`conversation-export.test.js`、`conversation-jsonl*.test.js`、`conversation-push*.test.js`、`conversation-multi-push.test.js` | 验证状态码先持久化到归档行再投影为 `status_code`；更新 v6 字段断言，覆盖状态码正常输出、缺失 / 非整数 / 越界失败、JSONL 规划与断点续传、Webhook / S3、旧 v5 自动任务去重。 |
+| `operations-center/README.md`、`docs/conversation-logs.md`、`docs/conversation-jsonl-push.md` | 记录 v6 五字段格式、`status_code` 来源与校验、接收方兼容和旧任务续传边界。 |
+
+验证：归档保存回归 `node --test tests/conversation-logs.test.js` **15 项通过**；`node --test tests/conversation-envelope.test.js tests/conversation-push.test.js tests/conversation-jsonl.test.js` **110 项通过**；导出、规划、断点恢复、调度和多平台专项 `node --test tests/conversation-export.test.js tests/conversation-jsonl-planning.test.js tests/conversation-jsonl-resume.test.js tests/conversation-push-schedule.test.js tests/conversation-multi-push.test.js` **131 项通过**；完整 `npm run check` 和 `git diff --check` 通过。未提交、推送或部署。

@@ -2,19 +2,25 @@ const crypto = require('node:crypto');
 const { AppError } = require('../errors');
 const { createAdapter } = require('../adapters/registry');
 const { RequestBudget } = require('../http/request-budget');
+const { readAccountPages } = require('./group-day-pages');
 
 const digest = value => crypto.createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const failure = info => ({ id: info.id, name: info.name, complete: false, accountCovered: false, keys: [],
   reasons: ['分组消费暂不可用，请检查上游能力、凭据与目录同步状态'] });
 const publicItem = item => Object.fromEntries(Object.entries(item).filter(([key]) => !key.startsWith('_')));
+const decreased = (old, next) => old - next > Math.min(1e-9, old * 1e-10);
 
 class GroupDailyCostService {
-  constructor({ db, config, providers, http, dailyCosts, now = () => new Date(), timeoutMs = 6000, reportTimeoutMs = 8500 }) {
+  constructor({ db, config, providers, http, dailyCosts, now = () => new Date(), timeoutMs, reportTimeoutMs }) {
     Object.assign(this, { db, config, providers, http, dailyCosts, now, timeoutMs, reportTimeoutMs });
     this.running = new Map();
+    this.offset = { live: 0, archive: 0 };
     db.exec(`CREATE TABLE IF NOT EXISTS provider_group_daily_costs (
       provider_id TEXT NOT NULL,date TEXT NOT NULL,timezone TEXT NOT NULL,payload TEXT NOT NULL,
-      fetched_at TEXT NOT NULL,PRIMARY KEY(provider_id,date,timezone))`);
+      fetched_at TEXT NOT NULL,PRIMARY KEY(provider_id,date,timezone));
+      CREATE TABLE IF NOT EXISTS provider_group_page_progress (
+      provider_id TEXT NOT NULL,date TEXT NOT NULL,timezone TEXT NOT NULL,fingerprint TEXT NOT NULL,
+      payload TEXT NOT NULL,PRIMARY KEY(provider_id,date,timezone))`);
   }
 
   allowed(date, timezone, archive) {
@@ -60,10 +66,16 @@ class GroupDailyCostService {
   async report(input = {}) {
     const { query, settings, periods } = this.dailyCosts.grossProfit.dailyCostOptions(input);
     if (query.from !== query.to || settings.currency !== 'CNY') throw new AppError('INVALID_REQUEST', 'One CNY finance day is required', { status: 400 });
-    const archive = input.archive === '1', period = periods[0];
+    const archive = input.archive === '1' && !this.allowed(query.from, query.timezone, false), period = periods[0];
     const connections = this.db.prepare('SELECT id,name FROM provider_connections WHERE enabled=1 ORDER BY id LIMIT 501').all();
     if (connections.length > 500) throw new AppError('SOURCE_LIMIT', 'Too many enabled suppliers', { status: 503 });
-    const budget = new RequestBudget(this.reportTimeoutMs), items = [];
+    const queue = archive ? 'archive' : 'live';
+    if (connections.length) {
+      // A slow first batch must not starve suppliers at the end on every tick.
+      connections.push(...connections.splice(0, this.offset[queue] % connections.length));
+      this.offset[queue] = (this.offset[queue] + 3) % connections.length;
+    }
+    const budget = new RequestBudget(this.reportTimeoutMs ?? (archive ? 30000 : 8500)), items = [];
     let cursor = 0;
     try {
       await Promise.all(Array.from({ length: Math.min(3, connections.length) }, async () => {
@@ -92,9 +104,11 @@ class GroupDailyCostService {
               this.running.set(identity, task);
             }
             items.push(await budget.wait(this.running.get(identity)));
-          } catch {
-            items.push(cached ? { ...cached, stale: true, complete: false, reasons: ['本次分组消费读取失败，保留上次快照'] }
-              : this.unavailable(connection, query, archive));
+          } catch (error) {
+            const retained = cached ? { ...cached, stale: true, complete: false, reasons: ['本次分组消费读取失败，保留上次快照'] }
+              : this.unavailable(connection, query, archive);
+            if (error.code === 'GROUP_PAGING') retained.reasons = ['正在分批核对上游日志，保留上次快照'];
+            items.push(retained);
           }
         }
       }));
@@ -103,12 +117,13 @@ class GroupDailyCostService {
     for (const item of items) if (item.accountKey) counts.set(item.accountKey, (counts.get(item.accountKey) || 0) + 1);
     return { source: 'upstream_key_group_daily_v1', date: query.from, timezone: query.timezone, currency: 'CNY',
       providerFilter: 'scheduled_enabled', items: items.map(item => counts.get(item.accountKey) > 1
-        ? { ...publicItem(item), complete: false, accountCovered: false, reasons: ['同一个上游账号配置为多个供应商，请先消除重复关联'] }
+        ? { ...publicItem(item), groupTotals: undefined, complete: false, accountCovered: false, reasons: ['同一个上游账号配置为多个供应商，请先消除重复关联'] }
         : publicItem(item)).sort((a, b) => a.id.localeCompare(b.id)), generatedAt: this.now().toISOString() };
   }
 
   async read(info, period, query, settings, archive, reportBudget, cached) {
-    const budget = new RequestBudget(Math.min(this.timeoutMs, reportBudget.deadline - Date.now()), { signal: reportBudget.signal });
+    const budget = new RequestBudget(Math.min(this.timeoutMs ?? (archive ? 15000 : 6000),
+      reportBudget.deadline - Date.now()), { signal: reportBudget.signal });
     try {
       const connection = this.providers.get(info.id, { forAdapter: true });
       const revision = value => digest([value.base_url, value.adapter_type, value.auth_mode, value.credential_id,
@@ -117,7 +132,8 @@ class GroupDailyCostService {
       // Archive retries reuse already observed values, even when upstream logs have expired.
       const previous = archive && cached?._archived ? cached : null;
       if (previous && previous._configKey !== initialConfigKey) throw new Error('archive configuration changed');
-      let context;
+      let context, readingDetails = false;
+      const reserve = Math.min(750, Math.max(0, Math.floor((budget.deadline - Date.now()) / 10)));
       const verify = () => {
         budget.check();
         if (!this.allowed(query.from, query.timezone, archive)) throw new AppError('HISTORY_FETCH_FORBIDDEN', 'Finance day changed', { status: 409 });
@@ -128,7 +144,7 @@ class GroupDailyCostService {
       const http = { signal: budget.signal, requestJson: (url, options = {}) => {
         verify();
         return budget.run(() => this.http.requestJson(url, { ...options, retries: 0, signal: budget.signal,
-          timeoutMs: Math.max(1, Math.min(10000, budget.deadline - Date.now())) }));
+          timeoutMs: Math.max(1, Math.min(10000, budget.deadline - Date.now() - (readingDetails ? reserve : 0))) }));
       } };
       context = this.providers.adapterContext(connection, http);
       const refresh = context.withCredentialsRefresh, saveCredentials = context.onCredentialsUpdated;
@@ -137,14 +153,46 @@ class GroupDailyCostService {
       const adapter = createAdapter(connection.adapter_type, context);
       const catalog = previous?._catalog || this.catalog(info.id);
       if (catalog.length > 500 || !catalog.length) throw new Error('incomplete catalog');
-      const snapshot = !archive && adapter.getDailyGroupUsageSnapshot
-        ? await budget.run(() => adapter.getDailyGroupUsageSnapshot({ date: query.from, timezone: query.timezone,
-          fromAt: period.from, toAt: period.to, previous: cached?._configKey === initialConfigKey ? cached._usageSnapshot : null })) : null;
-      const account = snapshot?.account || previous?._account || await budget.run(() => adapter.getDailyUsageSummary({ date: query.from,
-        timezone: query.timezone, fromAt: period.from, toAt: period.to }));
+      const day = { date: query.from, timezone: query.timezone, fromAt: period.from, toAt: period.to };
+      let snapshot;
+      if (!archive && adapter.getDailyGroupUsageSnapshot) {
+        try {
+          snapshot = await budget.run(() => adapter.getDailyGroupUsageSnapshot({ ...day,
+            previous: cached?._configKey === initialConfigKey ? cached._usageSnapshot : null }));
+        } catch (error) {
+          if (error.code !== 'SOURCE_LIMIT' || !adapter.getAccountDailyGroups) throw error;
+        }
+      }
+      const account = snapshot?.account || previous?._account || await budget.run(() => adapter.getDailyUsageSummary(day));
       if (account.scope !== 'account' || !account.subjectId || typeof account.amount !== 'number' || !Number.isFinite(account.amount) ||
           account.amount < 0 || !/^[A-Z][A-Z0-9_-]{0,11}$/.test(account.currency) ||
           !(account.requests === null || (Number.isSafeInteger(account.requests) && account.requests >= 0))) throw new Error('invalid summary');
+      const observed = cached?._account;
+      if (observed && (String(account.subjectId) !== String(observed.subjectId) || account.currency !== observed.currency ||
+          (account.requests !== null && observed.requests !== null && account.requests < observed.requests) ||
+          decreased(observed.amount, account.amount))) {
+        throw new Error('account day no longer covers the saved usage');
+      }
+      const scanLogs = archive && connection.adapter_type === 'new-api';
+      readingDetails = true;
+      if (scanLogs && !previous?._pagesVerified) {
+        this.db.prepare('DELETE FROM provider_group_page_progress WHERE timezone=? AND date<?').run(query.timezone, query.from);
+        snapshot = await readAccountPages({ db: this.db, adapter, providerId: info.id, query, period,
+          account, configKey: initialConfigKey, budget, verify });
+      }
+      let groupTotals = previous?.groupTotals;
+      if (!snapshot && !groupTotals && adapter.getAccountDailyGroups) {
+        try {
+          const groups = await budget.run(() => adapter.getAccountDailyGroups({ ...day, account }));
+          const computedAt = this.now().toISOString();
+          const valued = groups.map(row => ({ groupRef: row.groupRef, requests: row.requests, upstreamAmount: row.amount,
+            cost: this.dailyCosts.valueCost(connection, { ...row, fetched_at: computedAt }, period, settings).cost }));
+          if (valued.length && valued.every(g => g.cost !== null)) groupTotals = valued;
+        } catch {
+          // A supplier may support only the per-Key endpoint.
+          verify();
+        }
+      }
       const keys = [];
       let cursor = 0;
       await Promise.all(Array.from({ length: Math.min(3, catalog.length) }, async () => {
@@ -157,7 +205,7 @@ class GroupDailyCostService {
             identity: /^[a-f0-9]{64}$/.test(metadata.costKeyIdentity || '') ? metadata.costKeyIdentity : null };
           try {
             const saved = previous?.keys.filter(k => k.id === key.id);
-            if (saved?.length && saved.every(k => k.upstreamAmount !== null)) {
+            if (saved?.length && saved.every(k => !k.retained && k.upstreamAmount !== null)) {
               keys.push(...saved.map(k => {
                 if (k.cost !== null) return k;
                 const valuation = this.dailyCosts.valueCost(connection, { amount: k.upstreamAmount, currency: account.currency,
@@ -167,7 +215,7 @@ class GroupDailyCostService {
               }));
               continue;
             }
-            if (!snapshot && !adapter.getKeyDailyGroupUsage) throw new Error('unsupported');
+            if (!snapshot && (scanLogs || !adapter.getKeyDailyGroupUsage || budget.deadline - Date.now() <= reserve)) throw new Error('defer key');
             const rows = snapshot ? [...(snapshot.keys.get(String(key.remote_id)) || [])]
               : await budget.run(() => adapter.getKeyDailyGroupUsage({ key, date: query.from,
                 timezone: query.timezone, fromAt: period.from, toAt: period.to }));
@@ -193,29 +241,47 @@ class GroupDailyCostService {
                 reasons: [...valuation.reasons, ...(unassignedZero ? ['已核验零消费，历史分组未观察，不按当前目录倒推'] : [])] };
             });
             keys.push(...entries);
-          } catch { keys.push({ ...base, groupRef: archive ? null : key.primary_group_ref, groupName: archive ? null : key.group_name,
-            upstreamAmount: null, cost: null, requests: null, complete: false, reasons: ['该 Key 的日分组消费无法完整核验'] }); }
+          } catch {
+            const known = cached?.keys.filter(k => k.id === key.id && k.identity === base.identity && k.upstreamAmount !== null);
+            if (known?.some(k => k.upstreamAmount > 0 || k.requests > 0)) {
+              keys.push(...known.map(k => ({ ...k, complete: false, retained: true, reasons: ['该 Key 读取失败，保留上次已知小计'] })));
+            } else {
+              keys.push({ ...base, groupRef: archive ? null : key.primary_group_ref, groupName: archive ? null : key.group_name,
+                upstreamAmount: null, cost: null, requests: null, complete: false, reasons: ['该 Key 的日分组消费无法完整核验'] });
+            }
+          }
         }
       }));
       verify();
       if (keys.length > 1000) throw new Error('group row limit exceeded');
-      if (archive && cached && !cached._archived && keys.some(k => k.upstreamAmount !== null &&
-          k.upstreamAmount < (cached.keys.find(old => old.id === k.id && old.groupRef === k.groupRef)?.upstreamAmount || 0))) {
-        throw new Error('archived usage decreased below the last live observation');
+      // A stable account total can hide a missing or shortened Key. Compare each
+      // prior group too, allowing only floating point noise from live summation.
+      if (cached?.keys.some(old => {
+        if (!(old.upstreamAmount > 0 || old.requests > 0)) return false;
+        const row = keys.find(k => k.id === old.id && k.identity === old.identity && k.groupRef === old.groupRef);
+        return !row || row.requests < old.requests || decreased(old.upstreamAmount, row.upstreamAmount);
+      })) {
+        throw new Error('usage decreased below the last observation');
       }
       const total = keys.reduce((sum, key) => sum + (key.upstreamAmount ?? 0), 0);
       const requests = keys.reduce((sum, key) => sum + (key.requests ?? 0), 0);
-      const covered = keys.every(k => k.upstreamAmount !== null) && Math.abs(total - account.amount) <= Math.max(1e-7, Math.abs(account.amount) * 1e-10) &&
+      const covered = keys.every(k => !k.retained && k.upstreamAmount !== null) && Math.abs(total - account.amount) <= Math.max(1e-7, Math.abs(account.amount) * 1e-10) &&
         (account.requests === null || account.requests === requests);
       const result = { id: info.id, name: info.name, complete: covered && keys.every(k => k.cost !== null), accountCovered: covered,
+        ...(groupTotals ? { groupTotals } : {}),
         accountKey: crypto.createHmac('sha256', this.config.secret).update(JSON.stringify([connection.adapter_type,
           new URL(connection.base_url).origin, String(account.subjectId)])).digest('hex'),
         keys, reasons: covered ? [] : ['Key 消费合计未覆盖上游账号日汇总，不认定分组消费完整'],
         computedAt: this.now().toISOString(), _configKey: this.configKey(this.providers.get(info.id, { forAdapter: true })),
-        _archived: archive, _catalog: catalog, _account: account, _usageSnapshot: snapshot?.state || null, _settingsKey: digest(settings) };
+        _archived: archive, _pagesVerified: scanLogs && keys.every(k => !k.retained && k.upstreamAmount !== null),
+        _catalog: catalog, _account: account, _usageSnapshot: snapshot?.state || null, _settingsKey: digest(settings) };
       this.db.prepare(`INSERT INTO provider_group_daily_costs VALUES(?,?,?,?,?) ON CONFLICT(provider_id,date,timezone)
         DO UPDATE SET payload=excluded.payload,fetched_at=excluded.fetched_at`)
         .run(info.id, query.from, query.timezone, JSON.stringify(result), result.computedAt);
+      if (archive && connection.adapter_type === 'new-api') {
+        this.db.prepare('DELETE FROM provider_group_page_progress WHERE provider_id=? AND date=? AND timezone=?')
+          .run(info.id, query.from, query.timezone);
+      }
       return result;
     } finally { budget.dispose(); }
   }

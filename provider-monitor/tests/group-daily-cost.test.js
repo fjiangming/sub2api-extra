@@ -68,6 +68,139 @@ test('daily upstream group reads use actual historical groups and verified accou
   const calls = f.calls.length; assert.equal((await f.service.report(query)).items[0].cached, true); assert.equal(f.calls.length, calls);
 });
 
+test('account group summary independently verifies an oversized day and does not allocate it to a missing key', async t => {
+  const f = fixture(t), state = f.states[0], request = f.http.requestJson;
+  Object.assign(state, { amount: 1202.52281101, requests: 410779,
+    groups: [{ group_id: 9, actual_cost: 1202.52281101, requests: 410779 }] });
+  f.http.requestJson = async (url, options) => {
+    const u = new URL(url);
+    if (u.pathname === '/api/v1/usage') return { data: { code: 0, data: {
+      page: 1, page_size: 1, total: state.requests, items: [usageRow(410779)] } } };
+    if (u.searchParams.has('api_key_id')) throw new Error('unavailable Key endpoint');
+    return request(url, options);
+  };
+  const live = (await f.service.report(query)).items[0];
+  assert.deepEqual(live.groupTotals, [{ groupRef: '9', upstreamAmount: state.amount, cost: 601.26140551, requests: 410779 }]);
+  assert.equal(live.keys[0].cost, null);
+  assert.equal(live.accountCovered, false);
+  f.setClock('2026-11-25T17:05:00Z');
+  const archived = (await f.service.report({ ...query, archive: '1' })).items[0];
+  assert.deepEqual(archived.groupTotals, live.groupTotals);
+  assert.equal(archived.keys[0].groupRef, null);
+});
+
+test('a shortened or cleared final read never erases a nonzero live observation', async t => {
+  const f = fixture(t), state = f.states[0];
+  const live = (await f.service.report(query)).items[0];
+  f.setClock('2026-11-25T18:00:00Z');
+  for (const [requests, amount] of [[0, 0], [1, 10], [2, 9]]) {
+    Object.assign(state, { requests, amount, groups: requests ? [{ group_id: 9, requests, actual_cost: amount }] : [] });
+    const item = (await f.service.report({ ...query, archive: '1' })).items[0];
+    assert.equal(item.stale, true); assert.equal(item.computedAt, live.computedAt);
+    assert.equal(item.keys[0].cost, live.keys[0].cost);
+  }
+});
+
+test('independent group summaries reject duplicate identifiers, wrong amounts and missing requests', async () => {
+  const row = { group_id: 1, requests: 1, actual_cost: 3 };
+  for (const groups of [[row, row], [{ ...row, actual_cost: 2 }], [{ ...row, requests: null }], []]) {
+    const a = adapter('sub2api', () => ({ code: 0, data: { groups } }));
+    await assert.rejects(a.getAccountDailyGroups({ date: query.from, timezone: query.timezone,
+      account: { scope: 'account', amount: 3, requests: 1 } }), { code: 'SCHEMA_MISMATCH' });
+  }
+});
+
+test('missing Key details retain the live observation without freezing it as final', async t => {
+  const f = fixture(t), state = f.states[0];
+  await f.service.report(query);
+  f.setClock('2026-11-25T18:00:00Z');
+  state.amount = state.groups[0].actual_cost = 14;
+  state.requests = state.groups[0].requests = 3;
+  state.before = url => { if (url.searchParams.has('api_key_id')) throw new Error('rate limited'); };
+  const read = async () => (await f.service.report({ ...query, archive: '1' })).items[0];
+  const partial = await read();
+  assert.equal(partial.keys[0].cost, 6);
+  assert.equal(partial.keys[0].complete, false);
+  assert.equal(partial.groupTotals[0].cost, 7);
+  assert.equal(partial.accountCovered, false);
+  state.before = null;
+  f.setClock('2026-11-25T18:02:00Z');
+  const final = await read();
+  assert.equal(final.keys[0].cost, 7);
+  assert.equal(final.complete, true);
+});
+
+function closedLogs(t, total, alter = () => {}) {
+  const f = fixture(t), id = f.states[0].provider.id;
+  f.db.prepare("UPDATE provider_connections SET adapter_type='new-api',auth_mode='system_token' WHERE id=?").run(id);
+  f.providers.updateCredentials(id, { systemToken: 'synthetic', userId: '7' });
+  let now = Date.parse('2026-11-25T18:00:00Z');
+  const pages = [];
+  const http = { async requestJson(input) {
+    const u = new URL(input);
+    let data;
+    if (u.pathname === '/api/status') data = { quota_per_unit: 1000 };
+    else if (u.pathname === '/api/user/self') data = { id: 7, username: 'test' };
+    else if (u.pathname === '/api/log/self/stat') data = { quota: total * 1000 };
+    else if (u.pathname === '/api/log/self') {
+      assert.equal(u.searchParams.has('token_name'), false);
+      const page = Number(u.searchParams.get('p')), offset = (page - 1) * 100;
+      pages.push(page);
+      data = { total, items: Array.from({ length: Math.min(100, total - offset) }, (_, i) => log(i + offset + 1)) };
+      alter(page, data);
+    } else throw new Error('Unexpected ' + u.pathname);
+    return { data: { success: true, data } };
+  } };
+  const collect = async () => {
+    now += 120000;
+    const service = new GroupDailyCostService({ ...f, http, now: () => new Date(now) });
+    return (await service.report({ ...query, archive: '1' })).items[0];
+  };
+  return { ...f, pages, collect };
+}
+
+test('New API closed days resume across service restarts beyond 10000 logs without double counting', async t => {
+  const f = closedLogs(t, 38551), { collect } = f;
+  for (let i = 0; i < 8; i++) {
+    const pending = await collect();
+    assert.equal(pending.complete, false);
+    assert.match(pending.reasons.join(''), /分批/);
+    assert.equal(f.db.prepare('SELECT COUNT(*) n FROM provider_group_daily_costs').get().n, 0);
+  }
+  const result = await collect();
+  assert.equal(result.complete, true);
+  assert.equal(result.keys[0].requests, 38551);
+  assert.equal(result.keys[0].cost, 19275.5);
+  assert.equal(f.db.prepare('SELECT COUNT(*) n FROM provider_group_page_progress').get().n, 0);
+});
+
+test('New API resumes at the first failed page and restarts on changed first-page evidence', async t => {
+  for (const changed of [true, false]) {
+    let retry = false;
+    const f = closedLogs(t, 550, (page, data) => {
+      if (!retry && page === 3) throw new Error('interrupted');
+      if (retry && changed && page === 1) data.items[0].id = 551;
+    });
+    assert.equal((await f.collect()).complete, false);
+    retry = true;
+    f.pages.length = 0;
+    const result = await f.collect();
+    assert.equal(result.complete, true);
+    assert.deepEqual(f.pages, changed ? [1, 2, 3, 4, 5, 6] : [1, 3, 4, 5, 6]);
+    assert.equal(result.keys[0].requests, 550);
+  }
+});
+
+test('New API rejects repeated IDs, drift, incomplete pages, missing groups and wrong account quotas', async t => {
+  for (const alter of [data => { data.items[0].id = 1; }, data => { data.total++; }, data => data.items.pop(),
+    data => { data.items[0].group = ''; }, data => { data.items[0].quota++; }]) {
+    const f = closedLogs(t, 620, (page, data) => { if (page === 6) alter(data); });
+    assert.equal((await f.collect()).complete, false);
+    assert.equal(f.db.prepare('SELECT COUNT(*) n FROM provider_group_daily_costs').get().n, 0);
+    assert.equal(f.db.prepare('SELECT COUNT(*) n FROM provider_group_page_progress').get().n, 0);
+  }
+});
+
 test('failed daily reads retain today catalog identities with unknown costs without saving a snapshot', async t => {
   const f = fixture(t);
   f.states[0].unavailable = true;
@@ -115,6 +248,30 @@ test('historical reads never contact upstream; only yesterday archive after 01:0
   const count = f.calls.length; f.states[0].amount = 0; f.states[0].requests = 0; f.states[0].groups = [];
   f.setClock('2026-11-25T19:30:00Z'); r = await f.service.report({ ...query, archive: '1' }); assert.equal(r.items[0].keys[0].cost, 6); assert.equal(f.calls.length, count);
   f.setClock('2026-11-28T04:00:00Z'); r = await f.service.report(query); assert.equal(r.items[0].keys[0].cost, 6); assert.equal(f.calls.length, count);
+});
+
+test('archive retries tolerate live summation noise while still blocking a one-unit decrease at eight decimals', async t => {
+  const f = fixture(t), state = f.states[0];
+  const amount = 79.48738393;
+  state.records = [{ group_id: 9, actual_cost: 79.48738393000002 }];
+  const live = (await f.service.report(query)).items[0];
+  assert.equal(live.complete, true);
+  f.setClock('2026-11-25T17:05:00Z');
+  const archive = () => f.service.report({ ...query, archive: '1' }).then(r => r.items[0]);
+  state.requests = state.groups[0].requests = 1;
+  state.amount = state.groups[0].actual_cost = amount - 0.00000001;
+  const stale = await archive();
+  assert.equal(stale.stale, true);
+  assert.equal(stale.computedAt, live.computedAt);
+  f.setClock('2026-11-25T17:07:00Z');
+  state.amount = state.groups[0].actual_cost = amount;
+  const fresh = await archive();
+  assert.equal(fresh.complete, true);
+  assert.equal(fresh.keys[0].upstreamAmount, amount);
+  assert.equal(fresh.computedAt, '2026-11-25T17:07:00.000Z');
+  const calls = f.calls.length;
+  assert.equal((await archive()).cached, true);
+  assert.equal(f.calls.length, calls);
 });
 
 test('initial archive retries fetch only missing keys while keeping known costs and account day total', async t => {

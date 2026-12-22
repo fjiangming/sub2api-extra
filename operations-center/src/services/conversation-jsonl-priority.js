@@ -62,7 +62,7 @@ class JsonlPriority {
     const plan = this.plan;
     this.page ||= this.store.db.prepare(`SELECT j.id,j.created_at,j.destination,j.target_hash,j.source,j.envelope_version,
         (j.next_at<=? AND j.batch_id='' AND j.delivery_source='' AND j.delivery_metadata IS NULL) AS eligible,
-        m.at,m.model,m.bytes,s.v4_bytes
+        m.at,m.model,m.status,m.bytes,s.v4_bytes
       FROM cl_push_jobs j INDEXED BY cl_push_jsonl_pending
       LEFT JOIN cl_record_metadata m ON m.id=j.record_id
       LEFT JOIN cl_jsonl_original_sizes s ON s.record_id=m.id AND s.fingerprint=m.fingerprint
@@ -77,7 +77,7 @@ class JsonlPriority {
       if (!group) continue;
       // Legacy encrypted sizes are only a ranking estimate. assignOne still
       // measures the actual line and enforces the exact object boundary.
-      const exactBytes = row.source === 'original' && originalLineBytes(row.v4_bytes, row.envelope_version);
+      const exactBytes = row.source === 'original' && originalLineBytes(row.v4_bytes, row.envelope_version, row.status);
       group.planned += exactBytes > 0 ? exactBytes : Math.max(1, (row.bytes - 2048) * .75);
       group.ids.push(row.id);
     }

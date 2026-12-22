@@ -279,10 +279,11 @@ class ConversationPushStore {
       if(!policy.enabled||!policy.automatic){this.setCursor(this.latest());return {created:0};}
       const cutoff=this.automaticCutoff(policy);
       const archivePolicy=this.archive.policy(),targets=policyTargets(policy).filter(item=>item.enabled).map(item=>item.id);
-      // A v4 lookahead job can be ahead of the durable cursor at upgrade.
-      // Only an explicit history batch may resend the same copy as v5.
-      const alreadyQueued=this.db.prepare(`SELECT 1 FROM cl_push_jobs WHERE id IN (@current,@previous)
-        UNION ALL SELECT 1 FROM cl_push_receipts WHERE id IN (@current,@previous) LIMIT 1`);
+      // A legacy v4/v5 lookahead job can be ahead of the durable cursor after
+      // an upgrade. Treat all known automatic envelope generations as the
+      // same arrival so switching to v6 cannot duplicate an in-flight record.
+      const alreadyQueued=this.db.prepare(`SELECT 1 FROM cl_push_jobs WHERE id IN (@current,@v5,@v4)
+        UNION ALL SELECT 1 FROM cl_push_receipts WHERE id IN (@current,@v5,@v4) LIMIT 1`);
       let created=0,pending=this.pendingCount();
       const publish=(row,lookahead=false)=>{
         if (!row.id || !row.fingerprint) return 'preparing';
@@ -294,7 +295,7 @@ class ConversationPushStore {
         if (row.processing_pending && !originalReady) return 'processing';
         const reason=!this.allowed(row,archivePolicy)?'COLLECTION_EXCLUDED':this.blockedReason(row,policy.source,archivePolicy,policy);
         if(!reason){
-          const needed=targets.filter(target=>!alreadyQueued.get({current:this.jobId(row,policy,target),previous:this.jobId(row,policy,target,4)}));
+          const needed=targets.filter(target=>!alreadyQueued.get({current:this.jobId(row,policy,target),v5:this.jobId(row,policy,target,5),v4:this.jobId(row,policy,target,4)}));
           if(pending+needed.length>policy.queueLimit)return 'full';
           for(const target of needed){created+=this.insert(row,policy,target,'');pending++;}
           const fallback=this.copySelection(row,policy.source,archivePolicy).fallbackReason;
@@ -480,28 +481,34 @@ class ConversationPushStore {
         // A pre-index archive still needs one authenticated read. Measure the
         // already decoded bytes instead of building and serializing a second copy.
         if (measureOriginal && !pinnedCopy && job.source === 'original' && !job.delivery_source &&
-          !job.delivery_metadata && [4,5].includes(options.version) && !raw.frames.length &&
+          !job.delivery_metadata && [4,5,6].includes(options.version) && !raw.frames.length &&
           (!metadata.encoding || metadata.encoding === 'identity') &&
           raw.request.length + raw.response.length <= 24 * 1024 ** 2) {
-          if (options.version === 5) requestTime(metadata.at);
+          if (options.version >= 5) requestTime(metadata.at);
+          if (options.version === 6 && (!Number.isInteger(metadata.status) || metadata.status < 0 || metadata.status > 599)) {
+            throw Object.assign(new Error('EXPORT_STATUS_CODE'), { code: 'EXPORT_STATUS_CODE' });
+          }
           const v4Bytes = originalV4JsonlBytes(metadata, {
             request: Buffer.from(raw.request, 'base64'), response: Buffer.from(raw.response, 'base64'), frames: []
           });
-          if (v4Bytes) return { v4Bytes, measuredBytes:originalLineBytes(v4Bytes,options.version) };
+          if (v4Bytes) return { v4Bytes, measuredBytes:originalLineBytes(v4Bytes,options.version,metadata.status) };
         }
         return formatDeliveryBodies(raw,{...options,maxOutputBytes:Number.isFinite(limit)?limit:undefined});
       }});
     });
   }
   indexedOriginalPlan(job, fingerprint, memoryBudget) {
-    if (![4, 5].includes(job.envelope_version) || job.source !== 'original' || job.delivery_source || job.delivery_metadata) return null;
+    if (![4, 5, 6].includes(job.envelope_version) || job.source !== 'original' || job.delivery_source || job.delivery_metadata) return null;
     this.originalPlanStatement ||= this.db.prepare(`SELECT ${compactEnvelopeFields},s.v4_bytes FROM cl_jsonl_original_sizes s
       JOIN cl_record_metadata m ON m.id=s.record_id AND m.fingerprint=s.fingerprint
       WHERE s.record_id=? AND s.fingerprint=? AND m.original=1`);
     const row = this.originalPlanStatement.get(job.record_id, fingerprint);
-    const bytes = originalLineBytes(row?.v4_bytes, job.envelope_version);
+    const bytes = originalLineBytes(row?.v4_bytes, job.envelope_version, row?.status);
     if (!bytes || !/^[a-f0-9]{32}$/.test(row.request_id)) return null;
-    if (job.envelope_version === 5) requestTime(row.at);
+    if (job.envelope_version >= 5) requestTime(row.at);
+    if (job.envelope_version === 6 && (!Number.isInteger(row.status) || row.status < 0 || row.status > 599)) {
+      throw Object.assign(new Error('EXPORT_STATUS_CODE'), { code: 'EXPORT_STATUS_CODE' });
+    }
     prepareWithMemoryRetry(() => this.admit(job, undefined, memoryBudget()));
     const {v4_bytes, ...metadata} = row;
     return {bytes, v4Bytes:v4_bytes, envelope:{source:'original', metadata:envelopeMetadata(metadata, 'original')}};
@@ -509,7 +516,7 @@ class ConversationPushStore {
   envelope(job, pinnedCopy, { format = formatBodies, compactMetadata = false } = {}) {
     const version=job.envelope_version ?? ENVELOPE_VERSION;
     let row;
-    if (compactMetadata && [3,4,5].includes(version)) {
+    if (compactMetadata && [3,4,5,6].includes(version)) {
       row=this.db.prepare(`SELECT ${compactEnvelopeFields},processing_pending,redaction_policy_hash,original,masked FROM cl_record_metadata WHERE id=?`).get(job.record_id);
     }
     row ||= this.db.prepare(`SELECT ${envelopeFields},processing_pending,redaction_policy_hash,original IS NOT NULL AS original,masked IS NOT NULL AS masked FROM cl_records WHERE id=?`).get(job.record_id);
@@ -535,7 +542,7 @@ class ConversationPushStore {
     const outputMetadata=!pinnedCopy && job.delivery_metadata?this.archive.open(job.delivery_metadata,'push-metadata:'+job.id):envelopeMetadata(row,copy.source);
     return {schema:'sub2api.conversation.v'+version,delivery_id:job.id,source:copy.source,
       ...(copy.fallbackReason?{requested_source:job.source,fallback_reason:copy.fallbackReason}:{}),
-      metadata:outputMetadata,...format(raw,{version,encoding:outputMetadata.encoding,requestId:outputMetadata.request_id,at:outputMetadata.at},outputMetadata)};
+      metadata:outputMetadata,...format(raw,{version,encoding:outputMetadata.encoding,requestId:outputMetadata.request_id,at:outputMetadata.at,status:outputMetadata.status},outputMetadata)};
   }
 }
 module.exports={ConversationPushStore,filterSchema};

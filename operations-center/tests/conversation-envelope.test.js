@@ -57,7 +57,7 @@ test('legacy formatting retains the exact old property order and Base64 payload 
   assert.deepEqual(Object.keys(envelope),['body_encoding','request','response','frames','checksums']);
   assert.equal(envelope.body_encoding,'base64');assert.equal(envelope.request,raw.request);assert.equal(envelope.response,raw.response);
   assert(!envelope.body_encodings);verify(envelope,'request',raw.request);verify(envelope,'response',raw.response);
-  assert.throws(()=>formatBodies(raw,{version:6}),/UNSUPPORTED_ENVELOPE_VERSION/);
+  assert.throws(()=>formatBodies(raw,{version:7}),/UNSUPPORTED_ENVELOPE_VERSION/);
 });
 
 function current(raw, encoding = '') {
@@ -66,6 +66,10 @@ function current(raw, encoding = '') {
 
 function currentV5(raw, at = Date.parse('2026-12-16T08:30:15.123Z'), encoding = '') {
   return {schema:'sub2api.conversation.v5',delivery_id:'private-id',source:'original',metadata:{request_id:requestId,at,encoding,user_id:123},...formatBodies(raw,{version:5,encoding})};
+}
+
+function currentV6(raw, at = Date.parse('2026-12-16T08:30:15.123Z'), status = 200, encoding = '') {
+  return {schema:'sub2api.conversation.v6',delivery_id:'private-id',source:'original',metadata:{request_id:requestId,at,status,encoding,user_id:123},...formatBodies(raw,{version:6,encoding})};
 }
 
 test('v5 adds the real request time while v4 keeps its original three-field body', () => {
@@ -79,6 +83,18 @@ test('v5 adds the real request time while v4 keeps its original three-field body
     Object.assign(envelope.metadata, { at, archived_at: Date.now(), created_at: Date.now() });
     assert.throws(() => deliveryBody(envelope), { code: 'EXPORT_REQUEST_TIME' });
     assert.throws(() => deliveryBodyFromRaw(raw, { version: 5, requestId, at }), { code: 'EXPORT_REQUEST_TIME' });
+  }
+});
+
+test('v6 carries the stored HTTP status code and refuses missing or invalid values', () => {
+  const raw = { request: encoded('{"model":"gpt"}'), response: encoded('{"ok":true}'), frames: [] };
+  const body = deliveryBody(currentV6(raw));
+  assert.deepEqual(Object.keys(body), ['request_id','request_time','status_code','request','response']);
+  assert.equal(body.status_code, 200);
+  for (const status of [undefined, null, -1, 600, 200.5, '200', NaN, Infinity]) {
+    const envelope = currentV6(raw); envelope.metadata.status = status;
+    assert.throws(() => deliveryBody(envelope), { code: 'EXPORT_STATUS_CODE' });
+    assert.throws(() => deliveryBodyFromRaw(raw, { version: 6, requestId, at: envelope.metadata.at, status }), { code: 'EXPORT_STATUS_CODE' });
   }
 });
 

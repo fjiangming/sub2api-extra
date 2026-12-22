@@ -55,12 +55,16 @@ function jsonlBytes(envelope) {
 const EMPTY_V4_BYTES = jsonlBytes({ request_id: '0'.repeat(32), request: '', response: '' });
 // The timestamp is validated when a v5 line is planned or written.
 const REQUEST_TIME_BYTES = Buffer.byteLength(',"request_time":"1970-01-01T00:00:00.000Z"');
+const STATUS_CODE_PREFIX_BYTES = Buffer.byteLength(',"status_code":');
 const MAX_SIZE_HINT_INPUT = 16 * 1024 ** 2;
 const COUNT_CHUNK = 64 * 1024;
 
-function originalLineBytes(v4Bytes, version) {
+function originalLineBytes(v4Bytes, version, status) {
   if (!Number.isSafeInteger(v4Bytes) || v4Bytes <= 0) return 0;
   if (version === 5) return v4Bytes + REQUEST_TIME_BYTES;
+  if (version === 6 && Number.isInteger(status) && status >= 0 && status <= 599) {
+    return v4Bytes + REQUEST_TIME_BYTES + STATUS_CODE_PREFIX_BYTES + String(status).length;
+  }
   return version === 4 ? v4Bytes : 0;
 }
 

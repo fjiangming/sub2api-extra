@@ -52,7 +52,7 @@ for (const version of [4,5]) for (const indexed of [true,false]) test(`large v${
   const f = setup(t), text = 'safe example, "quoted"\n'.repeat(100000);
   const row = event('compact-large', { request: Buffer.from(JSON.stringify({ text })).toString('base64') });
   const job = f.enqueue(row);
-  assert.equal(job.envelope_version,5);
+  assert.equal(job.envelope_version,6);
   f.push.db.prepare('UPDATE cl_push_jobs SET envelope_version=? WHERE id=?').run(version, job.id);
   job.envelope_version = version;
   const expected = deliveryBody(f.push.delivery(job));
@@ -111,7 +111,7 @@ test('the original size follows the stored copy across inspection, a racing chan
   assert.equal(f.jsonl.list().files.length,0);
   assert.equal(f.push.db.prepare('SELECT status FROM cl_push_jobs WHERE id=?').get(job.id).status,'pending');
   f.push.indexedOriginalPlan = base;
-  assert(f.jsonl.assignOne()); assert.equal(f.jsonl.list().files[0].bytes,originalLineBytes(initial.v4_bytes,5));
+  assert(f.jsonl.assignOne()); assert.equal(f.jsonl.list().files[0].bytes,originalLineBytes(initial.v4_bytes,6,row.status));
   const fresh = event('indexed-original-cleanup'); f.enqueue(fresh);
   assert(f.push.db.prepare('SELECT 1 FROM cl_jsonl_original_sizes WHERE record_id=?').get(fresh.id));
   f.push.db.prepare('DELETE FROM cl_records WHERE id=?').run(fresh.id);
@@ -123,7 +123,7 @@ test('a length for an original copy only applies to the expected version, finger
   const plan = (changes={}, fingerprint=row.fingerprint) => f.push.indexedOriginalPlan({...job,...changes},fingerprint,()=>Infinity);
   const bytes = jsonlBytes(deliveryBody(f.push.delivery(job)));
   assert.equal(plan().bytes,bytes);
-  assert.equal(plan({envelope_version:4}).bytes,bytes-42);
+  assert.equal(plan({envelope_version:4}).bytes,jsonlBytes(deliveryBody(f.push.delivery({...job,envelope_version:4}))));
   for (const envelope_version of [1,2,3]) assert.equal(plan({envelope_version}),null);
   for (const changes of [{source:'masked'}, {delivery_source:'original'}, {delivery_metadata:Buffer.from('old')}]) assert.equal(plan(changes),null);
   assert.equal(plan({},'stale'),null);

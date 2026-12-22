@@ -81,7 +81,8 @@ class ProviderMonitorClient {
       if (!session?.sessionToken) throw new AppError('PROVIDER_MONITOR_INVALID_RESPONSE', '供应商监控未返回有效会话', { status: 502 });
       prefix = '/api'; authorization = `Session ${session.sessionToken}`;
     }
-    return this.#request(`${prefix}/group-daily-costs?${new URLSearchParams(query)}`, { signal, headers: { authorization } });
+    const timeout = query.archive === '1' ? Math.max(this.timeoutMs, 35000) : this.timeoutMs;
+    return this.#request(`${prefix}/group-daily-costs?${new URLSearchParams(query)}`, { signal, headers: { authorization } }, timeout);
   }
 
   async createDailyCostsReader(accessToken = null, { signal } = {}) {
@@ -191,7 +192,7 @@ class ProviderMonitorClient {
     return this.#request(`/api${path}`, { method, body, headers });
   }
 
-  async #request(endpoint, options = {}) {
+  async #request(endpoint, options = {}, timeoutMs = this.timeoutMs) {
     const controller = new AbortController();
     let rejectDeadline;
     const deadline = new Promise((_, reject) => { rejectDeadline = reject; });
@@ -199,7 +200,7 @@ class ProviderMonitorClient {
       controller.abort();
       rejectDeadline(new AppError('PROVIDER_MONITOR_TIMEOUT', '供应商监控请求超时', { status: 504 }));
     };
-    const timeout = setTimeout(abort, this.timeoutMs);
+    const timeout = setTimeout(abort, timeoutMs);
     options.signal?.addEventListener('abort', abort, { once: true });
     try {
       if (options.signal?.aborted) abort();

@@ -238,8 +238,8 @@ class ConversationPushService {
       const result=await this.transport.send(this.store.policy(),job.destination,envelope,controller.signal,{guard});
       this.store.finish(job,result);this.lastError=result.errorCode||'';this.lastRun=Date.now();
     } catch (error) {
-      const code=['EXPORT_MEMORY','EXPORT_REQUEST_ID','EXPORT_REQUEST_TIME'].includes(error.code)?error.code:'DELIVERY_INVALIDATED';
-      this.store.finish(job,{status:'failed',errorCode:code,retryable:!['EXPORT_REQUEST_ID','EXPORT_REQUEST_TIME'].includes(code)});
+      const code=['EXPORT_MEMORY','EXPORT_REQUEST_ID','EXPORT_REQUEST_TIME','EXPORT_STATUS_CODE'].includes(error.code)?error.code:'DELIVERY_INVALIDATED';
+      this.store.finish(job,{status:'failed',errorCode:code,retryable:!['EXPORT_REQUEST_ID','EXPORT_REQUEST_TIME','EXPORT_STATUS_CODE'].includes(code)});
       this.lastError=code;
     } finally { this.active=null; }
     return true;

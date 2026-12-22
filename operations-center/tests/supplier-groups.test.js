@@ -492,6 +492,281 @@ test('stale upstream snapshots retain the known values without creating archive 
   assert.match(group.reasons.join(''), /上次快照/);
 });
 
+test('yesterday worker recovers a legacy intraday fallback after rate limiting, then stops retrying', async t => {
+  const f = await fixture(t, { date: '2026-12-14', dailyTotals: {
+    ling: { amount: null, complete: false, reasons: ['上游日汇总请求被限流'] },
+    nova: { amount: 26, requests: 4 }
+  } });
+  f.items.pop();
+  const [provider, healthy] = f.items, key = provider.keys[2];
+  const saved = () => f.store.get(f.service.scope(), f.date);
+  const attempts = () => f.controls.calls.filter(c => c.query.from === f.date && c.query.archive === '1').length;
+  f.controls.clock = new Date('2026-12-14T17:05:27Z');
+  Object.assign(provider, { stale: true, complete: false, reasons: ['本次分组消费读取失败，保留上次快照'] });
+  Object.assign(key, { cost: 50.34316841, upstreamAmount: 50.34316841, requests: 6325 });
+  await f.service.collect(f.date, { archive: true });
+  // The previous version saved no per-provider timestamps or retry metadata.
+  const legacy = saved();
+  delete legacy.staleRetryMinutes;
+  f.store.save(f.service.scope(), f.date, legacy, true);
+  assert.equal(legacy.finalized, true);
+  assert.equal(legacy.siteComplete, true);
+  assert.equal(legacy.groups.find(g => g.groupRef === 'gpt').knownUpstream, 50.34316841);
+
+  f.controls.clock = new Date('2026-12-15T03:00:00Z');
+  Object.assign(healthy, { stale: true, complete: false });
+  healthy.keys[0].cost = 99;
+  f.controls.dailyTotals.nova = { amount: null, complete: false };
+  await f.service.tick();
+  assert.equal(attempts(), 2);
+  assert.equal(saved().groups.find(g => g.groupRef === 'pro').upstream, 20);
+  assert.equal(saved().providerAccountTotals.nova.amount, 26);
+  f.controls.clock = new Date('2026-12-15T03:01:00Z');
+  await f.service.tick();
+  assert.equal(attempts(), 3);
+  f.controls.clock = new Date('2026-12-15T03:02:00Z');
+  await f.service.tick();
+  assert.equal(attempts(), 3);
+  assert.equal(f.controls.calls.at(-1).query.from, '2026-12-15');
+
+  Object.assign(provider, { stale: false, complete: true, reasons: [], computedAt: '2026-12-15T03:03:00Z' });
+  Object.assign(key, { cost: 58.9771908, upstreamAmount: 58.9771908, requests: 7195 });
+  f.controls.dailyTotals.ling = { amount: 73.9771908, requests: 7200 };
+  f.controls.clock = new Date('2026-12-15T03:03:00Z');
+  await f.service.tick();
+  assert.equal(attempts(), 4);
+  const report = await f.service.getReport({ date: f.date, providerId: 'ling' });
+  const group = report.groups.find(g => g.groupRef === 'gpt');
+  assert.equal(group.stale, false);
+  assert.equal(group.archiveConflict, false);
+  assert.equal(group.upstream, 58.9771908);
+  assert.equal(group.diff, -46.9771908);
+  assert.equal(report.providerSummaries[0].providerAccountTotal, 73.9771908);
+  assert.equal(saved().upstreamSnapshot.items.find(p => p.id === provider.id).keys.find(k => k.id === key.id).requests, 7195);
+  f.controls.clock = new Date('2026-12-15T04:00:00Z');
+  await f.service.tick();
+  assert.equal(attempts(), 4);
+});
+
+test('official group totals reconcile the account without reassigning a missing Key or double counting its usage', async t => {
+  const f = await fixture(t, { dailyTotals: { ling: { amount: 30, requests: 10 } } });
+  const provider = f.items[0], date = f.date;
+  await f.service.collect(date);
+  f.controls.clock = new Date('2026-11-25T18:05:00Z');
+  Object.assign(provider, { complete: false, accountCovered: false, computedAt: f.controls.clock.toISOString(),
+    groupTotals: [
+      { groupRef: 'claude', upstreamAmount: 20, cost: 20, requests: 8 },
+      { groupRef: 'gpt', upstreamAmount: 8, cost: 8, requests: 1 },
+      { groupRef: 'unknown', upstreamAmount: 2, cost: 2, requests: 1 }
+    ] });
+  Object.assign(provider.keys[0], { complete: false, groupRef: null, upstreamAmount: null, cost: null, requests: null });
+  const saved = await f.service.collect(date, { archive: true });
+  const report = await f.service.getReport({ date, providerId: 'ling' });
+  const g = report.groups.find(g => g.groupRef === 'claude');
+  assert.equal(g.status, 'group_verified'); assert.equal(g.upstream, 20);
+  assert.equal(g.rate, null); assert.equal(g.diff, null);
+  assert.equal(saved.groups.find(row => row.id === g.id).keys[0].upstream, 12);
+  assert.equal(report.providerSummaries[0].knownUpstreamAll, 28);
+  assert.equal(report.providerSummaries[0].unmatchedUpstream, 2);
+  assert.equal(report.providerSummaries[0].unmatchedRequests, 1);
+  assert.equal(report.providerSummaries[0].diff, null);
+  assert(!report.groups.some(g => g.groupRef === 'unknown'));
+  provider.groupTotals = [];
+  provider.keys = [];
+  f.controls.dailyTotals.ling = { amount: 0, requests: 0 };
+  await f.service.collect(date, { archive: true });
+  const kept = await f.service.getReport({ date, providerId: 'ling' });
+  assert.equal(kept.groups.find(row => row.id === g.id).upstream, 20);
+  assert.equal(kept.providerSummaries[0].providerAccountTotal, 30);
+});
+
+test('a cleared or shortened upstream keeps the last observation across midnight, retries and historical reads', async t => {
+  const f = await fixture(t, { dailyTotals: { ling: { amount: 23, requests: 6 } } });
+  const date = f.date, provider = f.items[0];
+  await f.service.collect(date);
+  f.controls.clock = new Date('2026-11-25T18:05:00Z');
+  for (const amount of [10, 0, 0]) {
+    for (const k of provider.keys) Object.assign(k, { cost: 0, requests: 0, upstreamAmount: 0 });
+    Object.assign(provider.keys[0], { cost: amount, requests: amount ? 3 : 0, upstreamAmount: amount });
+    f.controls.dailyTotals.ling = { amount, requests: amount ? 3 : 0 };
+    await f.service.collect(date, { archive: true });
+    const report = await f.service.getReport({ date, providerId: 'ling' });
+    const group = report.groups.find(g => g.groupRef === 'claude');
+    assert.equal(group.knownUpstream, 15); assert.equal(group.stale, true);
+    assert.equal(group.rate, null); assert.equal(group.diff, null);
+    assert.equal(report.providerSummaries[0].providerAccountTotalStatus, 'stale');
+    assert.equal(report.providerSummaries[0].providerAccountTotal, 23);
+  }
+  const calls = f.controls.calls.length;
+  f.controls.clock = new Date('2026-12-01T10:00:00Z');
+  const report = await f.service.getReport({ date, providerId: 'ling' });
+  assert.equal(report.providerSummaries[0].knownUpstreamAll, 23);
+  assert.equal(f.controls.calls.length, calls);
+});
+
+test('unverified group totals cannot overwrite key observations or manufacture coverage', async t => {
+  const f = await fixture(t, { dailyTotals: { ling: { amount: 30, requests: 10 } } });
+  const provider = f.items[0];
+  Object.assign(provider, { complete: false, accountCovered: false });
+  const row = { groupRef: 'claude', cost: 22, requests: 9, upstreamAmount: 22 };
+  const other = { groupRef: 'gpt', cost: 8, requests: 1, upstreamAmount: 8 };
+  for (const change of [{ cost: 21 }, { requests: 8 }, { groupRef: 'gpt' }]) {
+    provider.groupTotals = [{ ...row, ...change }, other];
+    const group = (await f.service.collect(f.date)).groups.find(g => g.groupRef === 'claude');
+    assert.equal(group.upstream, null);
+    assert.equal(group.knownUpstream, 15);
+  }
+});
+
+test('account-wide agreement cannot hide a conflict in one group amount or request count', async t => {
+  const f = await fixture(t, { dailyTotals: { ling: { amount: 23, requests: 6 } } });
+  const provider = f.items[0];
+  for (const [cost, requests] of [[16, 5], [15, 4]]) {
+    provider.groupTotals = [
+      { groupRef: 'claude', cost, upstreamAmount: cost, requests },
+      { groupRef: 'gpt', cost: 23 - cost, upstreamAmount: 23 - cost, requests: 6 - requests }
+    ];
+    const saved = await f.service.collect(f.date);
+    const group = saved.groups.find(g => g.groupRef === 'claude');
+    assert.equal(group.knownUpstream, 15);
+    assert.equal(group.archiveConflict, true);
+    assert.equal(group.upstream, null);
+    assert.equal(group.diff, null);
+    assert.equal(group.rate, null);
+  }
+});
+
+test('a checked group with no priced Keys survives later removal of the entire directory', async t => {
+  const f = await fixture(t, { dailyTotals: { ling: { amount: 23, requests: 6 } } });
+  const provider = f.items[0];
+  f.controls.clock = new Date('2026-11-25T18:05:00Z');
+  Object.assign(provider, { complete: false, accountCovered: false, computedAt: f.controls.clock.toISOString(),
+    groupTotals: [
+      { groupRef: 'claude', cost: 15, upstreamAmount: 15, requests: 5 },
+      { groupRef: 'gpt', cost: 8, upstreamAmount: 8, requests: 1 }
+    ] });
+  provider.keys.forEach(key => Object.assign(key, { complete: false, cost: null, upstreamAmount: null, requests: null }));
+  for (let i = 0; i < 2; i++) {
+    await f.service.collect(f.date, { archive: true });
+    const report = await f.service.getReport({ date: f.date, providerId: 'ling' });
+    const group = report.groups.find(g => g.groupRef === 'claude');
+    assert.equal(group.knownKeyCount, 0);
+    assert.equal(group.upstream, 15);
+    assert.equal(group.diff, null);
+    assert.equal(report.providerSummaries[0].knownUpstreamAll, 23);
+    assert.equal(report.providerSummaries[0].unmatchedUpstream, null);
+    provider.keys = [];
+    provider.groupTotals = [];
+  }
+});
+
+test('verified daily keys replace intraday subtotals while the separate account residual stays unassigned', async t => {
+  const f = await fixture(t, { date: '2026-12-14', dailyTotals: { ling: { amount: 253.61528525, requests: 20047 } } });
+  f.items.length = 1;
+  const provider = f.items[0], [other, zero, key] = provider.keys;
+  const usage = (k, amount, requests) => Object.assign(k, { cost: amount, upstreamAmount: amount, requests });
+  f.controls.clock = new Date('2026-12-15T12:00:00Z');
+  Object.assign(provider, { stale: true, complete: false });
+  usage(key, 50.34316841, 6325); usage(other, 183.25410467, 12330); usage(zero, 0, 0);
+  const collect = () => f.service.collect(f.date, { archive: true });
+  await collect();
+  Object.assign(provider, { stale: false, accountCovered: false, computedAt: f.controls.clock.toISOString() });
+  usage(key, 58.9771908, 7195); usage(other, 194.55546033, 12839);
+  other.complete = false;
+  assert.equal((await collect()).groups.find(g => g.groupRef === 'gpt').knownUpstream, 50.34316841);
+  other.complete = true;
+  await collect();
+  const report = await f.service.getReport({ date: f.date, providerId: 'ling' });
+  const group = report.groups.find(g => g.groupRef === 'gpt'), summary = report.providerSummaries[0];
+  assert.equal(group.knownUpstream, 58.9771908);
+  assert.equal(group.stale, false); assert.equal(group.archiveConflict, false);
+  assert.equal(group.upstream, null); assert.equal(group.diff, null); assert.equal(group.rate, null);
+  assert.equal(summary.knownUpstreamAll, 253.53265113);
+  assert.equal(summary.unmatchedUpstream, 0.08263412);
+  assert.equal(summary.diff, null);
+});
+
+test('stale retries survive reopening, reuse verified totals and site data, and stop at the finance day boundary', async t => {
+  const f = await fixture(t, { dailyTotals: { ling: { amount: 27, requests: 7 } } });
+  f.items.length = 1;
+  const provider = f.items[0], scope = f.service.scope();
+  Object.assign(provider, { stale: true, complete: false, computedAt: '2026-11-25T13:46:25Z' });
+  const read = f.source.read.bind(f.source), reads = [];
+  f.source.read = (start, end) => { reads.push(start); return read(start, end); };
+  const calls = () => f.controls.calls.filter(c => c.query.from === f.date).length;
+  f.controls.clock = new Date('2026-11-25T17:00:00Z');
+  await f.service.tick();
+  f.store.close(); f.store.initialize();
+  for (const minutes of [1, 2, 4, 8, 15, 15]) {
+    const count = calls();
+    f.controls.clock = new Date(f.controls.clock.getTime() + minutes * 60000 - 1000);
+    await f.service.tick();
+    assert.equal(calls(), count);
+    f.controls.clock = new Date(f.controls.clock.getTime() + 1000);
+    await f.service.tick();
+    assert.equal(calls(), count + 1);
+  }
+  assert.equal(reads.filter(start => start === '2026-11-24T16:00:00.000Z').length, 1);
+  assert.equal(f.controls.dailyCalls.filter(q => q.from === f.date).length, 1);
+  const before = f.store.get(scope, f.date);
+  Object.assign(provider, { stale: false, complete: true, computedAt: f.controls.clock.toISOString() });
+  const conflict = await f.service.collect(f.date, { archive: true });
+  assert.equal(conflict.groups[0].archiveConflict, true);
+  assert.equal(conflict.groups[0].diff, null);
+  const count = calls();
+  f.controls.clock = new Date('2026-11-25T20:00:00Z');
+  await f.service.tick();
+  assert.equal(calls(), count);
+  f.store.save(scope, f.date, before, true);
+  f.controls.clock = new Date('2026-11-26T17:05:00Z');
+  await f.service.tick();
+  await f.service.getReport({ date: f.date });
+  assert.equal(calls(), count);
+  assert.equal(f.store.get(scope, f.date).computedAt, before.computedAt);
+});
+
+test('an intraday fallback waits for complete coverage and rejects changed identities, groups and usage regressions', async t => {
+  const f = await fixture(t);
+  f.controls.clock = new Date('2026-11-25T18:00:00Z');
+  const provider = f.items[0], key = provider.keys[0];
+  const collect = () => f.service.collect(f.date, { archive: true });
+  const group = r => r.groups.find(g => g.groupRef === 'claude');
+  Object.assign(provider, { stale: true, complete: false, accountCovered: false, computedAt: '2026-11-25T13:46:25Z' });
+  await collect();
+  const before = f.store.get(f.service.scope(), f.date);
+  provider.stale = false;
+  provider.computedAt = '2026-11-25T18:00:00Z';
+  Object.assign(key, { cost: 16, upstreamAmount: 16, requests: 5 });
+  let g = group(await collect());
+  assert.equal(g.stale, true); assert.equal(g.knownUpstream, 15); assert.equal(g.archiveConflict, false);
+  Object.assign(provider, { complete: true, accountCovered: true });
+  g = group(await collect());
+  assert.equal(g.upstream, 19); assert.equal(g.diff, 16); assert.equal(g.archiveConflict, false);
+  const full = { ...key };
+  for (const changed of [{ identity: 'b'.repeat(64) }, { groupRef: 'other' }, { requests: 3 },
+    { upstreamAmount: 10, cost: 10 }, { requests: 4 }]) {
+    f.store.save(f.service.scope(), f.date, before, true);
+    Object.assign(key, full, changed);
+    g = group(await collect());
+    assert.equal(g.archiveConflict, true, JSON.stringify(changed));
+    assert.equal(g.knownUpstream, 15); assert.equal(g.diff, null);
+  }
+});
+
+test('a failed retry cannot turn an already archived partial amount into an intraday fallback', async t => {
+  const f = await fixture(t);
+  f.controls.clock = new Date('2026-11-25T18:00:00Z');
+  const provider = f.items[0], collect = () => f.service.collect(f.date, { archive: true });
+  Object.assign(provider, { complete: false, accountCovered: false, computedAt: '2026-11-25T17:05:00Z' });
+  await collect();
+  Object.assign(provider, { stale: true, computedAt: '2026-11-25T13:46:25Z' });
+  await collect();
+  Object.assign(provider, { stale: false, complete: true, accountCovered: true, computedAt: '2026-11-25T18:00:00Z' });
+  Object.assign(provider.keys[0], { cost: 16, upstreamAmount: 16, requests: 5 });
+  const g = (await collect()).groups.find(g => g.groupRef === 'claude');
+  assert.equal(g.archiveConflict, true); assert.equal(g.knownUpstream, 15); assert.equal(g.diff, null);
+});
+
 test('low margin notifications are sent once for comparable groups and ignored for incomplete groups', async t => {
   const f = await fixture(t);
   const notifications = [];

@@ -466,6 +466,34 @@ class OneApiFamilyAdapter extends ProviderAdapter {
     return { amount: quota / divisor, requests: null, currency: 'USD', subjectId: account.remoteId, scope: 'account' };
   }
 
+  async getAccountLogPage({ fromAt, toAt, page }) {
+    if (this.type !== 'new-api') throw new AppError('CAPABILITY_UNSUPPORTED', 'New API required', { status: 409 });
+    const divisor = summaryNumber((await this.ensureStatus())?.quota_per_unit);
+    const start = Math.floor(Date.parse(fromAt) / 1000), end = Math.floor(Date.parse(toAt) / 1000) - 1;
+    const invalid = () => new AppError('SCHEMA_MISMATCH', 'Invalid account log page', { status: 502 });
+    if (!(divisor > 0) || !Number.isSafeInteger(start) || !Number.isSafeInteger(end) || end < start ||
+        !Number.isSafeInteger(page) || page < 1) throw invalid();
+    const query = new URLSearchParams({ p: String(page), page_size: '100', type: '2',
+      start_timestamp: String(start), end_timestamp: String(end) });
+    const response = await this.http.requestJson(joinUrl(this.connection.base_url, `/api/log/self?${query}`),
+      { headers: this.headers(), retries: 0 });
+    const body = unwrapEnvelope(response.data);
+    const total = summaryNumber(body?.total ?? body?.count ?? body?.total_count);
+    const rows = body?.items ?? body?.list ?? body?.records ?? body?.data;
+    if (!Array.isArray(rows) || !Number.isSafeInteger(total) || total < 0 || total > 200000 ||
+        rows.length !== Math.min(100, total - (page - 1) * 100)) throw invalid();
+    const id = value => {
+      if ((typeof value === 'number' && !Number.isSafeInteger(value)) || !/^[1-9]\d{0,18}$/.test(String(value))) throw invalid();
+      return String(value);
+    };
+    return { total, divisor, rows: rows.map(row => {
+      const quota = summaryNumber(row?.quota), at = summaryNumber(row?.created_at);
+      if (!Number.isSafeInteger(quota) || quota < 0 || !Number.isSafeInteger(at) || at < start || at > end ||
+          Number(row.type) !== 2 || typeof row.group !== 'string' || !row.group.trim() || row.group.length > 200) throw invalid();
+      return { id: id(row.id), key: id(row.token_id), group: row.group.trim(), quota };
+    }) };
+  }
+
   async getKeyDailyGroupUsage({ key, fromAt, toAt }) {
     if (this.type !== 'new-api') throw new AppError('CAPABILITY_UNSUPPORTED', 'Key group usage is unavailable', { status: 409 });
     const status = await this.ensureStatus(), divisor = summaryNumber(status?.quota_per_unit);

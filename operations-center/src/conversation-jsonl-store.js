@@ -118,8 +118,8 @@ class ConversationJsonlStore {
     }
     catch (error) {
       if (/^SQLITE_(?:BUSY|LOCKED)/.test(error.code || '')) throw error;
-      const code = ['EXPORT_MEMORY','EXPORT_REQUEST_ID','EXPORT_REQUEST_TIME'].includes(error.code) ? error.code : 'COPY_UNAVAILABLE';
-      this.defer(job, code, !['EXPORT_REQUEST_ID','EXPORT_REQUEST_TIME'].includes(code)); return true;
+      const code = ['EXPORT_MEMORY','EXPORT_REQUEST_ID','EXPORT_REQUEST_TIME','EXPORT_STATUS_CODE'].includes(error.code) ? error.code : 'COPY_UNAVAILABLE';
+      this.defer(job, code, !['EXPORT_REQUEST_ID','EXPORT_REQUEST_TIME','EXPORT_STATUS_CODE'].includes(code)); return true;
     }
     if (bytes > limit) { this.defer(job, 'JSONL_RECORD_TOO_LARGE', false); return true; }
     const day = dayAt(envelope.metadata.at, policy.s3.jsonl.timezone);
@@ -133,7 +133,7 @@ class ConversationJsonlStore {
       if (current?.status !== 'pending' || this.push.policy().version !== policy.version) return true;
       const latest = this.push.validJob(job);
       if (latest.paused || latest.cancel) return true;
-      if (job.envelope_version === 5 && latest.row.at !== valid.row.at) return true;
+      if (job.envelope_version >= 5 && latest.row.at !== valid.row.at) return true;
       if (indexed && (current.delivery_source || current.frozen || !this.db.prepare(
         'SELECT 1 FROM cl_jsonl_original_sizes WHERE record_id=? AND fingerprint=? AND v4_bytes=?'
       ).get(job.record_id, latest.row.fingerprint, indexed.v4Bytes))) return true;

@@ -104,7 +104,7 @@ test('two S3 platforms upload independent exact JSONL files and retain accountin
     assert(received); assert.equal(row.bytes, received.body.length); assert.equal(row.sha256, sha(received.body));
     assert.equal(row.terabytes, '0.' + String(row.bytes).padStart(12, '0'));
     assert.equal(row.rate, row.model === 'gpt-6.2-sol' ? '40000' : '100000');
-    assert.deepEqual(Object.keys(JSON.parse(received.body.toString().trim())), ['request_id', 'request_time', 'request', 'response']);
+    assert.deepEqual(Object.keys(JSON.parse(received.body.toString().trim())), ['request_id', 'request_time', 'status_code', 'request', 'response']);
   }
   f.advance(); assert(f.push.cleanup.step().deleted); assert(f.push.cleanup.step().deleted);
   assert.equal(f.store.db.prepare('SELECT COUNT(*) n FROM cl_records').get().n, 0);

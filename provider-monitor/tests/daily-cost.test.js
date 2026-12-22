@@ -62,6 +62,23 @@ function fixture(t, specifications = [{ type: 'sub2api' }, { type: 'new-api' }])
 
 const query = { from: '2026-10-29', to: '2026-10-29', timezone: 'Asia/Shanghai', currency: 'CNY' };
 
+test('cleared and shortened days retain the previous completed account summary, never a provisional day', async t => {
+  const f = fixture(t);
+  const original = await f.service.report(query);
+  const today = { ...query, from: '2026-10-31', to: '2026-10-31' };
+  await f.service.report(today);
+  Object.assign(f.states[0], { requests: 1, amount: 4 });
+  f.states[1].amount = 0;
+  f.advance(24 * 3600000);
+  const kept = (await f.service.report(query)).items[0];
+  assert.equal(kept.cost, original.items[0].cost);
+  assert.ok(kept.providers.every(p => p.retained && p.lastSyncedAt === original.generatedAt));
+  const partial = (await f.service.report(today)).items[0];
+  assert.equal(partial.complete, false);
+  assert.equal(partial.cost, null);
+  assert.ok(f.db.prepare('SELECT amount FROM provider_daily_cost_summaries').all().every(r => r.amount === 12));
+});
+
 test('confirmed initial rates repair first-day costs for Sub2API and New API using the original daily aggregate', async (t) => {
   const f = fixture(t, ['sub2api', 'new-api'].map(type => ({ type, multiplier: 10,
     historyFrom: '2026-10-28T16:47:26.000Z', paidCurrency: 'CNY' })));

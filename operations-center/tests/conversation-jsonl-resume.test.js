@@ -86,7 +86,7 @@ test('upgrade keeps the old cursor, open members and acknowledged parts while mi
   assert.equal(receiver.completed.length,2); assert.equal(f.push.billing.report().summary.files,2);
   assert.equal(puts(receiver).filter(req => req.query.get('uploadId')===prefix.upload_id && req.query.get('partNumber')==='1').length,1);
   for (const [file,records] of [[prefix,[big]],[tail,[open,pending,fresh]]]) {
-    const bytes=Buffer.from(records.map(row=>JSON.stringify({request_id:row.request_id,request_time:new Date(row.at).toISOString(),
+    const bytes=Buffer.from(records.map(row=>JSON.stringify({request_id:row.request_id,request_time:new Date(row.at).toISOString(),status_code:row.status,
       request:Buffer.from(row.request,'base64').toString(), response:Buffer.from(row.response,'base64').toString()})+'\n').join(''));
     const done=f.jsonl.get(file.id);
     assert.equal(done.status,'sent'); assert.equal(done.bytes,bytes.length);
@@ -176,7 +176,8 @@ test('original fallback choice, reason and multipart prefix survive a process an
   await f.restart();failed=false;f.advance();await f.service.jsonl.tick();
   assert.equal(f.jsonl.get(file.id).status,'sent');assert.equal(receiver.completed.length,1);
   assert.equal(puts(receiver).filter(entry=>entry.query.get('partNumber')==='1').length,1);
-  const copy=JSON.parse(receiver.completed[0].body.toString());assert.deepEqual(Object.keys(copy),['request_id','request_time','request','response']);assert.equal(copy.request_id,row.request_id);
+  const copy=JSON.parse(receiver.completed[0].body.toString());assert.deepEqual(Object.keys(copy),['request_id','request_time','status_code','request','response']);assert.equal(copy.request_id,row.request_id);
+  assert.equal(copy.status_code,row.status);
   assert.equal(copy.request_time,new Date(row.at).toISOString());
   assert.deepEqual(exportBodyBytes(copy,'request'),Buffer.from(row.request,'base64'));assert.deepEqual(exportBodyBytes(copy,'response'),Buffer.from(row.response,'base64'));
   assert.equal(f.jsonl.get(file.id).bytes,receiver.completed[0].body.length);

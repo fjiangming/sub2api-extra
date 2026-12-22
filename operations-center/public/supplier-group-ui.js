@@ -4,13 +4,13 @@ const SupplierGroupUi = (() => {
     const e = h.escapeHtml, q = selector => root.querySelector(selector), base = '/api/cost-analysis/supplier-groups';
     const state = { active: false, request: 0, date: '', providerId: '', view: 'groups', detail: 'accounts', groupId: '', page: 1, issuesOnly: true, report: null, expandedAccounts: new Set() };
     const money = value => value == null ? '—' : h.formatMoney(value, '', 8);
-    const upstream = (row, value = row.upstream) => value != null ? e(money(value)) : row.knownKeyCount > 0
+    const upstream = (row, value = row.upstream) => value != null ? e(money(value)) : row.knownKeyCount > 0 || row.checkedGroup || row.hasCheckedGroup
       ? `${e(money(row.knownUpstream))}<small class="supplier-group-subtotal">${row.stale ? '上次已知小计' : '已知小计'}</small>` : '—';
     const signed = value => value == null ? '—' : `${value > 0 ? '+' : ''}${money(value)}`;
     const pct = value => value == null ? '—' : h.formatPercent(value);
     const lowMargin = (row, report = state.report) => row?.rate != null && Number.isFinite(Number(row.rate)) && Number(row.rate) < Number(report?.settings?.marginAlert?.threshold ?? 10);
     const option = (value, text, selected) => `<option value="${e(value)}"${value === selected ? ' selected' : ''}>${e(text)}</option>`;
-    const labels = { comparable: '可比较', upstream_high: '上游偏高', upstream_above: '上游高于主站', upstream_missing: '上游数据待核验', upstream_group_unmatched: '上游分组待核对', archive_conflict: '历史归档冲突', site_incomplete: '主站数据不完整', unlinked_key: '有 Key 未关联', mapping_incomplete: '关联待核对', history_unverified: '全天归属待核对', zero: '零消费', history_missing: '历史缺失', stale: '上次快照' };
+    const labels = { comparable: '可比较', upstream_high: '上游偏高', upstream_above: '上游高于主站', group_verified: '分组已核验，Key 待核对', upstream_missing: '上游数据待核验', upstream_group_unmatched: '上游分组待核对', archive_conflict: '历史归档冲突', site_incomplete: '主站数据不完整', unlinked_key: '有 Key 未关联', mapping_incomplete: '关联待核对', history_unverified: '全天归属待核对', zero: '零消费', history_missing: '历史缺失', stale: '上次快照' };
     const status = value => `<span class="supplier-group-status ${['upstream_high'].includes(value) ? 'bad' : ['upstream_missing', 'upstream_group_unmatched', 'archive_conflict', 'site_incomplete', 'unlinked_key', 'mapping_incomplete', 'history_unverified', 'history_missing', 'stale'].includes(value) ? 'warn' : ''}">${e(labels[value] || value)}</span>`;
     const link = (attr, value, text, label) => `<button type="button" class="accounting-link" ${attr}="${e(value)}"${label ? ` aria-label="${e(label)}" title="${e(label)}"` : ''}>${text}</button>`;
     const table = (headers, rows, cls = '') => `<div class="table-wrap"><table class="${cls}"><thead><tr>${headers.map(t => `<th>${t}</th>`).join('')}</tr></thead><tbody>${rows.length ? rows.map(row => `<tr>${row.map((v, i) => `<td${headers[i].includes('CNY') || headers[i].includes('差额率') || headers[i] === '请求数' ? ' class="numeric"' : ''}>${v}</td>`).join('')}</tr>`).join('') : `<tr><td colspan="${headers.length}" class="empty-state">当前范围暂无记录</td></tr>`}</tbody></table></div>`;
@@ -65,7 +65,7 @@ const SupplierGroupUi = (() => {
       for (const id of pendingProviders.keys()) if (!providers.has(id)) providers.set(id, []);
       return [...providers].map(([id, groups]) => {
         const summary = r.providerSummaries.find(provider => provider.id === id);
-        const accountTotal = summary.providerAccountTotal != null ? ` · 供应商账号总消费 ${money(summary.providerAccountTotal)} CNY` : summary.providerAccountTotalStatus === 'legacy' ? ' · 旧快照未含供应商账号汇总' : ['unavailable', 'partial', 'stale'].includes(summary.providerAccountTotalStatus) ? ' · 供应商账号总消费待核验' : '';
+        const accountTotal = summary.providerAccountTotal != null ? ` · 供应商账号总消费 ${money(summary.providerAccountTotal)} CNY${summary.providerAccountTotalStatus === 'stale' ? '（上次已知）' : ''}` : summary.providerAccountTotalStatus === 'legacy' ? ' · 旧快照未含供应商账号汇总' : ['unavailable', 'partial', 'stale'].includes(summary.providerAccountTotalStatus) ? ' · 供应商账号总消费待核验' : '';
         return `<section class="supplier-group-provider" aria-label="${e(summary.name)}"><div class="supplier-group-provider-heading"><h2>${e(summary.name)}</h2><small>${summary.groupCount} 个在用上游分组${summary.pendingAccountCount ? ` · ${summary.pendingAccountCount} 个账号待核对` : ''}${accountTotal}</small>${sharedNote(summary)}</div>${comparisonTable(groups, summary, pendingProviders.get(id))}</section>`;
       }).join('') || '<p class="empty-state">当前范围暂无分组消费</p>';
     }

@@ -38,8 +38,9 @@ async function subtotals(page, fixture, directory, name) {
     await fixture.service.collect(fixture.date);
     await openDay(page, fixture.date); await openGroups(page);
     const group = page.locator('[data-provider-group-row]').filter({ hasText: 'Claude 标准' });
-    assert.match(await group.locator('td').nth(3).innerText(), /12[\s\S]*已知小计/);
-    assert.match(await page.locator('.cost-provider-group-table tfoot').innerText(), /20[\s\S]*已知小计/);
+    assert.match(await group.locator('td').nth(3).innerText(), /15[\s\S]*上次已知小计/);
+    assert.match(await page.locator('.cost-provider-group-table tfoot').innerText(), /23[\s\S]*上次已知小计/);
+    assert.doesNotMatch(await group.locator('td').nth(4).innerText(), /%/);
     assert.equal(await page.locator('[data-provider-main-total]').innerText(), '47');
     assert.match(await page.locator('.cost-provider-group-totals').innerText(), /供应商账号日总消费[\s\S]*23/);
     await layout(page); await page.screenshot({ path: path.join(directory, `${name}-known-subtotal.png`), fullPage: true });
@@ -53,8 +54,8 @@ async function subtotals(page, fixture, directory, name) {
     fixture.items[0].keys.forEach(key => Object.assign(key, { cost: null, upstreamAmount: null, requests: null, complete: false }));
     await fixture.service.collect(fixture.date);
     await openDay(page, fixture.date); await openGroups(page);
-    assert.match(await group.locator('td').nth(3).innerText(), /暂不可用$/);
-    assert.equal(await page.locator('.cost-provider-group-table .supplier-group-subtotal').count(), 0);
+    assert.match(await group.locator('td').nth(3).innerText(), /15[\s\S]*上次已知小计/);
+    assert.match(await page.locator('.cost-provider-group-table tfoot').innerText(), /23[\s\S]*上次已知小计/);
     await page.locator('[data-close]').click();
   } finally {
     Object.assign(fixture.items[0], original); delete fixture.items[0].archiveConflict;
@@ -134,7 +135,7 @@ async function run() {
         assert.equal(await page.locator('[data-dialog]').evaluate(dialog => Math.round(dialog.getBoundingClientRect().width)), Math.min(width, 920));
         assert.equal(await page.locator('[data-dialog]').count(), 1);
         assert.deepEqual(await page.locator('.cost-provider-group-table thead th').allTextContents(),
-          ['主站对应账号及消费', '上游供应商分组', '主站消费合计', '供应商分组消费']);
+          ['主站对应账号及消费', '上游供应商分组', '主站消费合计', '供应商分组消费', '收益率']);
         assert.equal(await page.locator('[data-provider-main-total]').innerText(), '47');
         assert.match(await page.locator('.cost-provider-group-totals').innerText(), /供应商账号日总消费[\s\S]*23/);
         const claude = page.locator('[data-provider-group-row]').filter({ hasText: 'Claude 标准' });
@@ -152,6 +153,9 @@ async function run() {
         await page.locator('[data-provider-group-back]').click(); await openGroups(page, 'zen');
         const zero = page.locator('[data-provider-group-row]').filter({ hasText: 'Zero' });
         assert.equal(await zero.locator('td').nth(3).locator('span').last().innerText(), '0');
+        const unknown = page.locator('[data-provider-group-row]').filter({ hasText: '待归档分组' });
+        assert.match(await unknown.locator('td').nth(3).innerText(), /暂不可用$/);
+        assert.equal(await unknown.locator('.supplier-group-subtotal').count(), 0);
         assert.match(await page.locator('.cost-provider-group-totals').innerText(), /暂不可用/);
         await layout(page);
         await page.locator('[data-close]').click();

@@ -26,7 +26,10 @@ const dailyAccountSchema = z.object({ source: z.literal('upstream_daily_summary'
 const upstreamSchema = z.object({ source: z.literal('upstream_key_group_daily_v1'), date: z.string(), timezone: z.string(),
   currency: z.literal('CNY'), providerFilter: z.literal('scheduled_enabled'), items: z.array(z.object({
     id: text.min(1), name: text, complete: z.boolean(), accountCovered: z.boolean().optional().default(false),
-    stale: z.boolean().optional(), archiveConflict: z.boolean().optional(), reasons: z.array(z.string().max(500)).max(20).optional().default([]),
+    computedAt: z.string().max(64).optional(), stale: z.boolean().optional(), archiveConflict: z.boolean().optional(),
+    groupTotals: z.array(z.object({ groupRef: text.min(1), requests: z.number().int().safe().nonnegative(),
+      upstreamAmount: z.number().finite().nonnegative(), cost: z.number().finite().nonnegative() })).max(1000).optional(),
+    reasons: z.array(z.string().max(500)).max(20).optional().default([]),
     keys: z.array(z.object({ id: text.min(1), name: text.nullable().optional(), maskedKey: z.string().max(500).nullable().optional(),
       identity: z.string().regex(/^[a-f0-9]{64}$/).nullable(), groupRef: text.nullable(), groupName: text.nullable().optional(),
       cost: amount, upstreamAmount: amount, requests: z.number().int().nonnegative().safe().nullable(), complete: z.boolean(),
@@ -65,6 +68,14 @@ function validateDailyAccountTotals(value, date, timezone) {
 
 function knownProviderUsage(report, providerId) {
   const provider = report.upstreamSnapshot?.items?.find(item => item.id === providerId);
+  const checked = report.groups.filter(g => g.providerId === providerId && g.checkedGroup);
+  if (checked.length) {
+    const refs = new Set(checked.map(g => g.groupRef));
+    const extra = canonicalizeKeys(provider?.keys || []).filter(k => !refs.has(k.groupRef) && k.cost !== null);
+    const known = [...checked.map(g => ({ cost: g.knownUpstream, requests: g.checkedRequests })), ...extra];
+    return { amount: total(known, 'cost'), requests: known.every(k => k.requests !== null) ? total(known, 'requests') : null,
+      complete: false, keyCount: provider?.keys.length || 0 };
+  }
   if (!provider) {
     const groups = report.groups.filter(group => group.providerId === providerId);
     return { amount: total(groups, 'knownUpstream'), requests: null, complete: false, keyCount: 0 };
@@ -106,25 +117,192 @@ function unmatchedProviderUsage(report, providerId) {
     reason: '供应商账号日汇总减去已知 Key 分组金额，真实上游分组尚未定位' };
 }
 
-function archiveUpstream(previous, next) {
+const retryableStale = provider => provider.stale === true && !provider.archiveConflict;
+const verifiedKey = k => k.complete || (k.groupRef === null && k.cost === 0 && k.upstreamAmount === 0 && k.requests === 0);
+const coverageGap = p => !p.archiveConflict && !p.accountCovered && !p.complete && p.keys.length > 0 && p.keys.every(verifiedKey);
+
+// The first archive can itself arrive after the source has dropped records.
+// Keep the last day observation in that case, without certifying it as full-day usage.
+function retainDayObservations(before, incoming) {
+  const items = new Map(incoming.items.map(p => [p.id, p]));
+  for (const old of before.upstreamSnapshot.items) {
+    const next = items.get(old.id);
+    const observed = old.keys.filter(k => k.cost > 0 || k.requests > 0);
+    const checked = before.groups.filter(g => g.providerId === old.id && g.checkedGroup && g.knownUpstream > 0);
+    if (!observed.length && !checked.length) continue;
+    const rows = new Map(next?.keys.map(k => [JSON.stringify([k.id, k.groupRef]), k]));
+    if (next && !next.stale && checked.every(g => next.keys.some(k => k.groupRef === g.groupRef)) && observed.every(k => {
+      const row = rows.get(JSON.stringify([k.id, k.groupRef]));
+      return row?.complete && k.identity === row.identity && row.requests >= k.requests &&
+        row.cost !== null && row.cost >= k.cost && row.upstreamAmount !== null && row.upstreamAmount + 1e-9 >= k.upstreamAmount;
+    })) continue;
+    items.set(old.id, { ...old, computedAt: old.computedAt || before.computedAt, stale: true, complete: false,
+      reasons: ['本次上游数据未覆盖已保存消费，保留上次快照'] });
+  }
+  return { ...incoming, items: [...items.values()] };
+}
+
+function mergeAccountTotals(before, daily) {
+  const saved = before?.providerAccountTotals;
+  if (!saved && daily?.status !== 'available') return null;
+  const totals = new Map(Object.entries(daily?.totals || {}));
+  for (const [id, prior] of Object.entries(saved || {})) {
+    const current = totals.get(id);
+    if (before.finalized && prior.complete && before.providerAccountTotalsStatus === 'available') {
+      totals.set(id, prior);
+    } else if (prior.amount !== null && (!current?.complete || current.amount < prior.amount ||
+        (prior.requests !== null && current.requests !== null && current.requests < prior.requests))) {
+      totals.set(id, { ...prior, complete: false, retained: true, reasons: ['上游汇总暂不完整，保留上次记录'] });
+    } else if (!current) totals.set(id, prior);
+  }
+  return Object.fromEntries(totals);
+}
+
+// An independently verified group amount is not a per-Key allocation. Only
+// groups already observed on this finance day may receive a total.
+function applyGroupTotals(report, incoming, totals, before, end) {
+  const providers = new Map(incoming.items.map(p => [p.id, p]));
+  const retained = new Map(report.upstreamSnapshot.items.map(p => [p.id, p]));
+  const byProvider = new Map(), saved = new Map();
+  for (const g of report.groups) {
+    if (!byProvider.has(g.providerId)) byProvider.set(g.providerId, []);
+    byProvider.get(g.providerId).push(g);
+  }
+  for (const g of before?.groups || []) if (g.checkedGroup) {
+    if (!saved.has(g.providerId)) saved.set(g.providerId, []);
+    saved.get(g.providerId).push(g);
+  }
+  for (const [id, groups] of byProvider) {
+    const snapshot = retained.get(id), previous = saved.get(id) || [];
+    const provider = snapshot.complete && snapshot.accountCovered && !snapshot.stale ? snapshot : providers.get(id);
+    const account = totals?.[id], rows = provider?.groupTotals;
+    if (!rows?.length && !previous.length) continue;
+    const checked = new Map(previous.map(g => [g.groupRef, { cost: g.knownUpstream, requests: g.checkedRequests, checkedDay: g.checkedDay }]));
+    const observed = new Map();
+    for (const k of snapshot.keys) {
+      if (!observed.has(k.groupRef)) observed.set(k.groupRef, []);
+      observed.get(k.groupRef).push(k);
+    }
+    let conflict = false;
+    if (rows?.length && account?.complete && !provider.stale && !provider.archiveConflict && !snapshot.archiveConflict &&
+        (!end || Date.parse(provider.computedAt) >= end) && account.requests === total(rows, 'requests') &&
+        Math.abs(total(rows, 'cost') - account.amount) <= (rows.length + 1) * 1e-8) {
+      const byRef = new Map(rows.map(row => [row.groupRef, row]));
+      conflict = byRef.size !== rows.length || groups.some(g => {
+        const row = byRef.get(g.groupRef);
+        const old = checked.get(g.groupRef), keys = observed.get(g.groupRef);
+        const requests = total(keys, 'requests'), amount = total(keys, 'upstreamAmount');
+        const tolerance = (keys.length + 1) * 1e-8;
+        if (!row) return Boolean(old?.cost || old?.requests || requests || amount || g.knownUpstream);
+        if (old && (row.cost < old.cost || row.requests < old.requests ||
+            (old.checkedDay && (row.cost !== old.cost || row.requests !== old.requests)))) return true;
+        if (row.cost + tolerance < g.knownUpstream || row.requests < requests || row.upstreamAmount + 1e-7 < amount) return true;
+        return g.upstreamComplete && (row.requests !== requests || Math.abs(row.cost - g.upstream) > tolerance ||
+          Math.abs(row.upstreamAmount - amount) > 1e-7);
+      });
+      if (!conflict) for (const row of rows) checked.set(row.groupRef, row);
+    }
+    for (const g of groups) {
+      const row = checked.get(g.groupRef);
+      if (conflict) {
+        g.archiveConflict = true;
+        g.reasons.push('上游分组统计与已知明细不一致，保留原记录');
+        g.upstreamComplete = g.comparable = false;
+        g.upstream = g.diff = g.rate = null;
+      }
+      if (!row || (!row.checkedDay && g.knownUpstream > row.cost + (g.keys.length + 1) * 1e-8)) continue;
+      if (end && row.checkedDay === false && g.upstreamComplete && g.upstream >= row.cost &&
+          total(observed.get(g.groupRef), 'requests') >= row.requests) continue;
+      const exact = g.upstreamComplete && total(observed.get(g.groupRef), 'requests') === row.requests &&
+        Math.abs(g.upstream - row.cost) <= (g.keys.length + 1) * 1e-8;
+      g.checkedGroup = true;
+      g.checkedDay = row.checkedDay ?? Boolean(end);
+      g.checkedRequests = row.requests;
+      if (!exact && end && !g.checkedDay) g.stale = true;
+      g.knownUpstream = row.cost;
+      if (!exact) {
+        g.upstream = !end || g.checkedDay ? row.cost : null;
+        g.upstreamComplete = false;
+        g.comparable = false;
+        g.diff = null;
+        g.rate = null;
+      }
+    }
+  }
+}
+
+function intradayFallback(provider, from, to) {
+  if (!retryableStale(provider) || provider.complete) return false;
+  if (provider.computedAt !== undefined) {
+    const at = Date.parse(provider.computedAt);
+    return at >= from && at < to;
+  }
+  // Legacy snapshots dropped computedAt. A covered, fully valued result would
+  // have complete=true unless the monitor returned its cache on a failed read.
+  return provider.accountCovered && provider.keys.length > 0 && provider.keys.every(k =>
+    k.cost !== null && k.upstreamAmount !== null && k.requests !== null);
+}
+
+function recoverIntraday(old, current, to, account) {
+  if (account?.retained || current.archiveConflict || !current.keys.length || !current.keys.every(verifiedKey)) return old;
+  if (current.computedAt !== undefined && !(Date.parse(current.computedAt) >= to)) return old;
+  // A missing catalog Key can leave a positive residual even after every
+  // returned Key has passed its own daily check. Preserve that coverage gap.
+  const requests = total(current.keys, 'requests'), cost = total(current.keys, 'cost');
+  const tolerance = (current.keys.length + 1) * 1e-8;
+  const subtotal = coverageGap(current) && current.computedAt !== undefined && account?.complete &&
+    account.requests > requests && account.amount - cost > tolerance;
+  if (!subtotal && (!current.complete || !current.accountCovered)) return old;
+
+  // Only an extension of the same Key/group observations can replace the live subtotal.
+  const rowId = k => JSON.stringify([k.id, k.groupRef]);
+  const rows = new Map(current.keys.map(k => [rowId(k), k]));
+  const consistent = old.keys.every(k => {
+    const row = rows.get(rowId(k));
+    if (!row || row.identity !== k.identity || (k.requests !== null && row.requests < k.requests)) return false;
+    const appended = k.requests !== null && row.requests > k.requests;
+    return ['upstreamAmount', 'cost'].every(field => k[field] === null ||
+      Math.abs(k[field] - row[field]) <= Math.min(1e-9, k[field] * 1e-10) || (appended && row[field] > k[field]));
+  });
+  // Each cash cost is rounded independently to eight decimals.
+  const covered = !account?.complete || ((account.requests === null || requests === account.requests) &&
+    Math.abs(cost - account.amount) <= tolerance);
+  if (consistent && (covered || subtotal)) return { ...current, name: old.name };
+  return { ...old, archiveConflict: true, reasons: [...old.reasons,
+    '全天归档与日内快照的 Key、分组或消费记录不一致，保留原已知金额，差额待核对'] };
+}
+
+function archiveUpstream(previous, next, from, to, totals, savedGroups) {
   const providers = new Map(next.items.map(p => [p.id, p]));
+  const observed = savedGroups.filter(g => g.checkedGroup && (g.knownUpstream > 0 || g.checkedRequests > 0));
   for (const old of previous.items) {
     const current = providers.get(old.id);
+    if (!current || (old.complete && old.accountCovered && !old.stale)) { providers.set(old.id, old); continue; }
+    // A verified group can predate any usable per-Key amount. Preserve its
+    // original associations if a later directory no longer returns that group.
+    if (observed.some(g => g.providerId === old.id && !current.keys.some(k => k.groupRef === g.groupRef))) {
+      providers.set(old.id, old);
+      continue;
+    }
     // A stale response explicitly means that the upstream adapter kept its
     // previous snapshot. It carries no new financial evidence and must not be
     // compared with the frozen value as if it were an authoritative reading.
-    if (current?.stale === true) {
+    if (current.stale === true) {
       const reason = '上游分组本次读取失败，保留上次快照；完整合计和差额待核对';
       providers.set(old.id, { ...old, stale: true,
         reasons: [...new Set([...(old.reasons || []), ...(current.reasons || []), reason])] });
       continue;
     }
-    if (!current || (old.complete && old.accountCovered && !old.stale)) { providers.set(old.id, old); continue; }
+    if (intradayFallback(old, from, to)) {
+      providers.set(old.id, recoverIntraday(old, current, to, totals?.[old.id]));
+      continue;
+    }
     const knownIds = new Set(old.keys.filter(k => k.cost !== null).map(k => k.id));
     const frozen = old.keys.filter(k => knownIds.has(k.id));
     const confirmed = frozen.filter(k => k.cost !== null);
     const equal = (a, b) => a !== null && b !== null && new Decimal(a).minus(b).abs().lte(Decimal.max('0.0000001', new Decimal(a).abs().times('0.0000000001')));
-    const matches = (k, n) => n.id === k.id && n.groupRef === k.groupRef && equal(n.upstreamAmount, k.upstreamAmount) && n.requests === k.requests;
+    const matches = (k, n) => n.id === k.id && n.groupRef === k.groupRef && n.identity === k.identity &&
+      equal(n.upstreamAmount, k.upstreamAmount) && n.requests === k.requests;
     const changed = confirmed.some(k => !current.keys.some(n => matches(k, n)));
     const conflict = confirmed.some(k => {
       const rows = current.keys.filter(n => n.id === k.id), sameGroup = rows.find(n => n.groupRef === k.groupRef);
@@ -173,7 +351,11 @@ class SupplierGroupService {
         if (!this.allowed(date, archive)) throw new AppError('SUPPLIER_HISTORY_FETCH_FORBIDDEN', '资金日已变化', { status: 409 });
         const from = DateTime.fromISO(date, { zone: this.config.financeTimezone }).startOf('day');
         const to = from.plus({ days: 1 });
-        const dailyRead = typeof this.providerMonitor.getDailyCosts === 'function'
+        const retry = archive && before?.finalized;
+        const savedSite = retry && before.siteComplete && before.siteSnapshot?.complete ? before.siteSnapshot : null;
+        const savedTotals = retry && before.providerAccountTotalsStatus === 'available' ? before.providerAccountTotals : null;
+        const totalsComplete = savedTotals && before.upstreamSnapshot?.items?.every(p => savedTotals[p.id]?.complete);
+        const dailyRead = !totalsComplete && typeof this.providerMonitor.getDailyCosts === 'function'
           ? this.providerMonitor.getDailyCosts({ from: date, to: date, timezone: this.config.financeTimezone,
             currency: 'CNY', ...(archive ? { archive: '1' } : {}) }, token, { signal: controller.signal })
             .then(value => validateDailyAccountTotals(value, date, this.config.financeTimezone))
@@ -182,30 +364,40 @@ class SupplierGroupService {
         const [response, raw, daily] = await Promise.all([
           this.providerMonitor.getGroupDailyCosts({ from: date, to: date, timezone: this.config.financeTimezone,
             currency: 'CNY', ...(archive ? { archive: '1' } : {}) }, token, { signal: controller.signal }),
-          this.source.read(from.toUTC().toISO(), to.toUTC().toISO()), dailyRead
+          savedSite || this.source.read(from.toUTC().toISO(), to.toUTC().toISO()), dailyRead
         ]);
         verify();
+        // Keep verified account totals when another supplier fails during a retry.
+        const totals = mergeAccountTotals(before, daily);
         const incoming = canonicalizeUpstream(validateUpstream(response, date, this.config.financeTimezone));
-        const upstream = before?.finalized && before.upstreamSnapshot
-          ? archiveUpstream(canonicalizeUpstream(before.upstreamSnapshot), incoming) : incoming;
+        let upstream = incoming;
+        if (before?.upstreamSnapshot) {
+          upstream = before.finalized
+            ? archiveUpstream(canonicalizeUpstream(before.upstreamSnapshot), incoming, from.toMillis(), to.toMillis(), totals, before.groups)
+            : retainDayObservations(before, incoming);
+        }
         const defaults = this.store.settings(scope);
         const policy = before?.finalized ? { ...defaults, ...(before.policy || {}),
           alert: { ...defaults.alert, ...(before.policy?.alert || {}) },
           marginAlert: { ...defaults.marginAlert, ...(before.policy?.marginAlert || {}) }
         } : defaults;
         const saved = this.store.db.transaction(() => {
-          const accounts = this.store.observe(scope, date, raw.accounts, raw.usage, from.toUTC().toISO(), to.toUTC().toISO());
-          const source = before?.finalized && before.siteComplete && !raw.complete && before.siteSnapshot
-            ? before.siteSnapshot : { ...raw, accounts };
+          const source = savedSite || { ...raw, accounts: this.store.observe(scope, date, raw.accounts, raw.usage,
+            from.toUTC().toISO(), to.toUTC().toISO()) };
           const report = buildGroupReport(upstream, source, policy, date, this.now().toISOString());
-          if (dailyRead) {
-            report.providerAccountTotals = daily?.status === 'available' ? daily.totals : before?.providerAccountTotals || null;
-            report.providerAccountTotalsStatus = daily?.status === 'available' ? 'available'
+          report.upstreamSnapshot = upstream;
+          applyGroupTotals(report, incoming, totals, before, archive ? to.toMillis() : null);
+          if (dailyRead || savedTotals) {
+            report.providerAccountTotals = totals || before?.providerAccountTotals || null;
+            report.providerAccountTotalsStatus = totals ? 'available'
               : before?.providerAccountTotals ? 'stale' : 'unavailable';
-            report.providerAccountTotalsReason = daily?.status === 'available' ? null
+            report.providerAccountTotalsReason = report.providerAccountTotalsStatus === 'available' ? null
               : (daily?.reason || '供应商账号日汇总暂不可用，无法计算待核对分组消费');
           }
-          report.policy = policy; report.upstreamSnapshot = upstream; report.siteSnapshot = source;
+          if (archive && upstream.items.some(p => retryableStale(p) || coverageGap(p))) {
+            report.staleRetryMinutes = before?.staleRetryMinutes ? Math.min(15, 2 * before.staleRetryMinutes) : 1;
+          }
+          report.policy = policy; report.siteSnapshot = source;
           verify();
           return this.store.save(scope, date, report, archive);
         })();
@@ -223,11 +415,13 @@ class SupplierGroupService {
     const local = this.local(), yesterday = local.minus({ days: 1 }).toISODate();
     if (local.hour >= 1) {
       const saved = this.store.get(this.scope(), yesterday);
+      const stale = saved?.upstreamSnapshot?.items?.some(retryableStale);
+      const due = !saved?.staleRetryMinutes || local.toMillis() >= Date.parse(saved.computedAt) + saved.staleRetryMinutes * 60000;
       const accountTotalsMissing = typeof this.providerMonitor.getDailyCosts === 'function' &&
         (saved?.upstreamSnapshot?.items || []).some(provider => provider.stale !== true && provider.archiveConflict !== true &&
           (saved.providerAccountTotalsStatus !== 'available' || saved.providerAccountTotals?.[provider.id]?.complete !== true));
       const unresolvedGroups = saved?.groups?.some(g => !g.upstreamComplete && !g.stale && !g.archiveConflict);
-      if (!saved?.finalized || !saved.siteComplete || unresolvedGroups || saved.missingProviders.length || accountTotalsMissing) {
+      if (!saved?.finalized || !saved.siteComplete || (due && (stale || unresolvedGroups || saved.missingProviders.length || accountTotalsMissing))) {
         await this.collect(yesterday, { archive: true }).catch(() => {});
       }
     }
@@ -278,6 +472,7 @@ class SupplierGroupService {
   }
   status(group, alert, stale = false) {
     if (group.archiveConflict) return 'archive_conflict';
+    if (group.checkedGroup && !group.upstreamComplete && group.upstream !== null && !stale) return 'group_verified';
     if (stale || group.stale) return 'stale';
     if (!group.upstreamComplete) return 'upstream_missing';
     if (group.main === null) return 'site_incomplete';
@@ -371,10 +566,11 @@ class SupplierGroupService {
       const account = report.providerAccountTotals?.[id];
       const usable = report.providerAccountTotalsStatus === 'available' && account?.complete === true;
       const residual = unmatchedProviderUsage(report, id);
-      return { providerAccountTotal: usable ? account.amount : null,
-        providerAccountRequests: usable ? account.requests : null,
+      const retained = account?.retained === true;
+      return { providerAccountTotal: usable || retained ? account.amount : null,
+        providerAccountRequests: usable || retained ? account.requests : null,
         providerAccountTotalStatus: report.providerAccountTotalsStatus !== 'available' ? (report.providerAccountTotalsStatus || 'unavailable')
-          : account?.complete === true ? 'available' : account ? 'partial' : 'unavailable',
+          : retained ? 'stale' : account?.complete === true ? 'available' : account ? 'partial' : 'unavailable',
         providerAccountTotalReason: account?.reasons?.length ? account.reasons.join('；') : report.providerAccountTotalsReason || null,
         knownUpstreamAll: knownAll.amount,
         unmatchedUpstream: usable && residual?.amount > 0 ? residual.amount : null,
@@ -391,6 +587,7 @@ class SupplierGroupService {
         groupUpstream: groups.length && groups.every(g => g.upstream !== null) ? total(groups, 'upstream') : null,
         upstream: !pendingByProvider.has(id) && groups.every(g => g.upstream !== null) ? total(groups, 'upstream') : null,
         knownUpstream: total(groups, 'knownUpstream'),
+        ...(groups.some(g => g.checkedGroup) ? { hasCheckedGroup: true } : {}),
         knownKeyCount: groups.reduce((count, group) => count + knownKeyCount(group), 0),
         stale: stale || groups.some(group => group.stale),
         main: report.siteComplete ? total([...groups, ...(pendingByProvider.get(id) || [])], 'main') : null,

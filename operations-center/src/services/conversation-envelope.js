@@ -5,9 +5,9 @@ const { isUtf8 } = require('node:buffer');
 const zlib = require('node:zlib');
 const { processingBudget } = require('./conversation-memory');
 
-// v5 adds the gateway request time to the public delivery body. Keep v4
-// byte-for-byte compatible because existing multipart uploads may resume.
-const ENVELOPE_VERSION = 5;
+// v6 adds the upstream HTTP status code. Keep v5 and older byte-for-byte
+// compatible because existing multipart uploads may resume.
+const ENVELOPE_VERSION = 6;
 
 function requestTime(at) {
   // The collector supplies Unix milliseconds. Four-digit years keep every
@@ -19,7 +19,7 @@ function requestTime(at) {
 }
 
 function formatBodies(raw, { version = ENVELOPE_VERSION, encoding = '' } = {}) {
-  if (![1, 2, 3, 4, ENVELOPE_VERSION].includes(version)) throw new Error('UNSUPPORTED_ENVELOPE_VERSION');
+  if (![1, 2, 3, 4, 5, ENVELOPE_VERSION].includes(version)) throw new Error('UNSUPPORTED_ENVELOPE_VERSION');
   const convert = (value, reason = '') => {
     const bytes = Buffer.from(value, 'base64');
     const checksum = { bytes: bytes.length, sha256: crypto.createHash('sha256').update(bytes).digest('hex') };
@@ -43,17 +43,24 @@ function formatBodies(raw, { version = ENVELOPE_VERSION, encoding = '' } = {}) {
 }
 
 function deliveryBody(envelope, { maxOutputBytes } = {}) {
-  if (!['sub2api.conversation.v3', 'sub2api.conversation.v4', 'sub2api.conversation.v5'].includes(envelope.schema)) return envelope;
+  if (!['sub2api.conversation.v3', 'sub2api.conversation.v4', 'sub2api.conversation.v5', 'sub2api.conversation.v6'].includes(envelope.schema)) return envelope;
   const identity = {};
-  if (['sub2api.conversation.v4', 'sub2api.conversation.v5'].includes(envelope.schema)) {
+  if (['sub2api.conversation.v4', 'sub2api.conversation.v5', 'sub2api.conversation.v6'].includes(envelope.schema)) {
     const requestId = envelope.metadata?.request_id;
     if (typeof requestId !== 'string' || !/^[a-f0-9]{32}$/.test(requestId)) {
       throw Object.assign(new Error('EXPORT_REQUEST_ID'), { code: 'EXPORT_REQUEST_ID' });
     }
     identity.request_id = requestId;
   }
-  if (envelope.schema === 'sub2api.conversation.v5') {
+  if (['sub2api.conversation.v5', 'sub2api.conversation.v6'].includes(envelope.schema)) {
     identity.request_time = requestTime(envelope.metadata?.at);
+  }
+  if (envelope.schema === 'sub2api.conversation.v6') {
+    const status = envelope.metadata?.status;
+    if (!Number.isInteger(status) || status < 0 || status > 599) {
+      throw Object.assign(new Error('EXPORT_STATUS_CODE'), { code: 'EXPORT_STATUS_CODE' });
+    }
+    identity.status_code = status;
   }
   const dataUri = (body, encoding = '') => 'data:application/octet-stream' +
     (encoding && encoding !== 'identity' ? ';content-encoding=' + encodeURIComponent(encoding) : '') + ';base64,' + body;
@@ -90,9 +97,9 @@ function deliveryBody(envelope, { maxOutputBytes } = {}) {
   return { ...identity, request: outgoing, response: incoming };
 }
 
-function deliveryBodyFromRaw(raw, { version = ENVELOPE_VERSION, requestId, at, encoding = '' }, options) {
-  if (![3, 4, 5].includes(version)) throw new Error('UNSUPPORTED_ENVELOPE_VERSION');
-  const metadata = { request_id: requestId, at, encoding };
+function deliveryBodyFromRaw(raw, { version = ENVELOPE_VERSION, requestId, at, status, encoding = '' }, options) {
+  if (![3, 4, 5, 6].includes(version)) throw new Error('UNSUPPORTED_ENVELOPE_VERSION');
+  const metadata = { request_id: requestId, at, status, encoding };
   // Downloads need the public body only; avoid building unused checksums and intermediate decoded envelopes.
   return deliveryBody({ schema: 'sub2api.conversation.v' + version, metadata,
     request: raw.request, response: raw.response, frames: raw.frames,
@@ -100,7 +107,7 @@ function deliveryBodyFromRaw(raw, { version = ENVELOPE_VERSION, requestId, at, e
 }
 
 function formatDeliveryBodies(raw, options) {
-  if (![3, 4, 5].includes(options.version)) return formatBodies(raw, options);
+  if (![3, 4, 5, 6].includes(options.version)) return formatBodies(raw, options);
   const body = deliveryBodyFromRaw(raw, options, { maxOutputBytes: options.maxOutputBytes });
   // Keep routing metadata separate while reusing the decoded public body without another conversion.
   return { body_encoding: 'utf-8', body_encodings: { request: 'utf-8', response: 'utf-8', frames: [] },

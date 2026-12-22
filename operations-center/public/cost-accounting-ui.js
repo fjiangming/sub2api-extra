@@ -241,7 +241,7 @@ const CostAccountingUi = (() => {
     }
     function renderProviderGroups(report) {
       const detail = state.providerDetail, summary = report.providerSummaries.find(row => row.id === detail.provider.id);
-      const upstream = (row, value = row.upstream) => value != null ? e(money(value)) : row.knownKeyCount > 0
+      const upstream = (row, value = row.upstream) => value != null ? e(money(value)) : row.knownKeyCount > 0 || row.checkedGroup || row.hasCheckedGroup
         ? `${e(money(row.knownUpstream))}<small class="supplier-group-subtotal">${row.stale ? '上次已知小计' : '已知小计'}</small>` : e(money(null));
       const sharedNote = row => row?.sharedKeyCount > 0
         ? `<small class="supplier-group-shared-note">共享 Key ${e(row.sharedKeyCount)} 个 · ${e(row.sharedAccountCount || 0)} 个账号；上游消费只计一次</small>` : '';
@@ -249,7 +249,7 @@ const CostAccountingUi = (() => {
       const lowMargin = row => row?.rate != null && Number.isFinite(Number(row.rate)) && Number(row.rate) < Number(report.settings?.marginAlert?.threshold ?? 10);
       const rate = row => `<td class="numeric${lowMargin(row) ? ' supplier-group-low-margin' : ''}"><span class="cost-provider-mobile-label">收益率</span><span>${e(pct(row?.rate))}</span></td>`;
       const more = (group) => `<button type="button" class="accounting-link" data-provider-group="${e(group.id)}">查看全部 ${group.accountCount} 个账号</button>`;
-      const labels = { upstream_missing: '上游数据待核验', upstream_group_unmatched: '上游分组待核对', archive_conflict: '历史归档冲突', site_incomplete: '主站数据不完整', history_unverified: '全天归属待核对', mapping_incomplete: '关联待核对', unlinked_key: '部分关联待核对', stale: '上次快照' };
+      const labels = { group_verified: '分组已核验，Key 待核对', upstream_missing: '上游数据待核验', upstream_group_unmatched: '上游分组待核对', archive_conflict: '历史归档冲突', site_incomplete: '主站数据不完整', history_unverified: '全天归属待核对', mapping_incomplete: '关联待核对', unlinked_key: '部分关联待核对', stale: '上次快照' };
       const notices = [report.warning, ...(report.missingProviders || []).flatMap(provider => provider.reasons || []),
         report.groups?.some(group => group.archiveConflict) || report.group?.archiveConflict
           ? '历史归档与后续上游数据不一致，显示原已知金额，完整合计和差额待核对' : null,
@@ -268,11 +268,11 @@ const CostAccountingUi = (() => {
         content = `<div class="cost-provider-group-heading"><h3>${detail.view === 'pending' ? '分组待核对账号' : e(group.name)}</h3><small>${report.pagination.total} 个账号${group ? ` · 主站 ${e(money(group.main))} / 上游 ${upstream(group)} CNY` : ''}</small></div><div class="cost-provider-account-list">${(group?.accounts || report.accounts || []).map(account => providerAccount(account, group?.id || 'pending')).join('') || '<p class="empty-state">暂无账号</p>'}</div>`;
       }
       const pagination = report.pagination;
-      const providerTotal = summary?.providerAccountTotalStatus ? summary.providerAccountTotalStatus === 'available' ? summary.providerAccountTotal : null
-        : detail.provider.cost;
-      const knownTotal = summary?.knownUpstreamAll ?? summary?.knownUpstream;
+      const providerTotal = summary?.providerAccountTotalStatus === 'stale' && detail.provider.complete && report.source === 'archive'
+        ? detail.provider.cost ?? summary.providerAccountTotal : summary?.providerAccountTotal ?? detail.provider.cost;
+      const knownTotal = summary?.knownUpstreamAll ?? (summary?.knownKeyCount || summary?.hasCheckedGroup ? summary.knownUpstream : null);
       const totalStatus = summary?.providerAccountTotalStatus === 'unavailable' || summary?.providerAccountTotalStatus === 'partial' ? ' · 待核验' : summary?.providerAccountTotalStatus === 'stale' ? ' · 上次已知' : summary?.providerAccountTotalStatus === 'legacy' ? ' · 旧快照未含汇总' : '';
-      return `<section data-provider-group-content="${e(detail.view)}"><div class="cost-provider-group-meta"><span>${e(detail.date)}</span><span>${e(report.timezone)} · CNY</span><span>${report.source === 'live' ? '今日实时' : report.source === 'archive' ? '历史归档' : '历史缺失'}${report.computedAt ? ` · ${e(h.formatDateTime(report.computedAt))}` : ''}</span></div><dl class="cost-provider-group-totals"><div><dt>主站对应账号消费</dt><dd data-provider-main-total>${e(money(summary?.main))}</dd></div><div><dt>供应商账号日总消费${totalStatus}</dt><dd>${e(money(providerTotal))}</dd></div><div><dt>已知 Key 分组小计</dt><dd>${e(money(knownTotal))}</dd></div></dl>${notices.length ? `<p class="accounting-notice" role="status">${notices.map(e).join('；')}</p>` : ''}${content}${pagination.totalPages > 1 ? pager('provider-group') : ''}</section>`;
+      return `<section data-provider-group-content="${e(detail.view)}"><div class="cost-provider-group-meta"><span>${e(detail.date)}</span><span>${e(report.timezone)} · CNY</span><span>${report.source === 'live' ? '今日实时' : report.source === 'archive' ? '历史归档' : '历史缺失'}${report.computedAt ? ` · ${e(h.formatDateTime(report.computedAt))}` : ''}</span></div><dl class="cost-provider-group-totals"><div><dt>主站对应账号消费</dt><dd data-provider-main-total>${e(money(summary?.main))}</dd></div><div><dt>供应商账号日总消费${totalStatus}</dt><dd>${e(money(providerTotal))}</dd></div><div><dt>已知分组小计</dt><dd>${e(money(knownTotal))}</dd></div></dl>${notices.length ? `<p class="accounting-notice" role="status">${notices.map(e).join('；')}</p>` : ''}${content}${pagination.totalPages > 1 ? pager('provider-group') : ''}</section>`;
     }
     function showProviderGroups(report) {
       const detail = state.providerDetail;

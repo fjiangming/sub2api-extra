@@ -86,11 +86,11 @@ test('historical files group by date and model, preserve raw HTTP/SSE/WS bytes a
   await f.service.jsonl.tick(); await f.service.jsonl.tick(); await f.service.jsonl.tick();
   assert.equal(receiver.objects.size, 3); assert.equal(f.push.list().counts.find(row => row.status === 'sent').count, 4);
   const received = lines(receiver); assert.equal(received.length, 4);
-  for (const value of received) {assert.deepEqual(Object.keys(value),['request_id','request_time','request','response']);if(!Array.isArray(value.request))assert.equal(value.request,rawRequest);}
+  for (const value of received) {assert.deepEqual(Object.keys(value),['request_id','request_time','status_code','request','response']);if(!Array.isArray(value.request))assert.equal(value.request,rawRequest);}
   assert.deepEqual(received.map(value=>value.request_id).sort(),['group-http','group-http','group-ws','group-next-day'].map(seed=>event(seed).request_id).sort());
   assert(received.some(value => value.response === rawResponse));
   assert(received.some(value => value.response === sse));
-  assert.deepEqual(received.find(value => Array.isArray(value.request)),{request_id:event('group-ws').request_id,request_time:new Date(at).toISOString(),request:[rawRequest,'data:application/octet-stream;base64,AP8K'],response:[rawResponse]});
+  assert.deepEqual(received.find(value => Array.isArray(value.request)),{request_id:event('group-ws').request_id,request_time:new Date(at).toISOString(),status_code:event('group-ws').status,request:[rawRequest,'data:application/octet-stream;base64,AP8K'],response:[rawResponse]});
   const opus = receiver.completed.find(file => file.path.startsWith('/incoming-04-20260624/2026-06-25/Opus5.5/'));
   assert(opus); assert(receiver.completed.some(file => file.path.startsWith('/incoming-04-20260624/2026-06-25/Fable5/')));
   assert(receiver.completed.some(file => file.path.startsWith('/incoming-04-20260624/2026-06-26/Opus5.5/')));
@@ -186,7 +186,7 @@ for(const legacyVersion of [1,2,3,4]) test(`an open v${legacyVersion} daily file
   const legacyBytes=Buffer.from(before.map(body=>JSON.stringify(deliveryBody(body))+'\n').join(''));
   now+=10;const next=event('text-daily',{at:now,model:'Opus5'});f.store.ingest(next);assert.equal(f.push.scanAutomatic().created,1);
   assert(f.jsonl.assignOne());assert.equal(f.jsonl.get(legacy.id).status,'pending');
-  const text=f.jsonl.list().files.find(file=>file.id!==legacy.id);assert.equal(text.envelope_version,5);assert.equal(text.status,'open');
+  const text=f.jsonl.list().files.find(file=>file.id!==legacy.id);assert.equal(text.envelope_version,6);assert.equal(text.status,'open');
   assert.equal(text.day,legacy.day);assert.equal(text.model,legacy.model);assert.notEqual(text.object_key,legacy.object_key);
   await f.service.jsonl.tick();assert.equal(receiver.completed.length,1);assert.deepEqual(receiver.completed[0].body,legacyBytes);
   assert.equal(f.jsonl.get(legacy.id).sha256,crypto.createHash('sha256').update(legacyBytes).digest('hex'));
@@ -195,7 +195,7 @@ for(const legacyVersion of [1,2,3,4]) test(`an open v${legacyVersion} daily file
   if(legacyVersion===3)assert.deepEqual(Object.keys(received[0]),['request','response']);
   else if(legacyVersion===4)assert.deepEqual(received[0],{request_id:old.request_id,request:rawRequest,response:rawResponse});
   else assert.equal(received[0].schema,'sub2api.conversation.v'+legacyVersion);
-  assert.deepEqual(received[1],{request_id:next.request_id,request_time:new Date(next.at).toISOString(),request:rawRequest,response:rawResponse});
+  assert.deepEqual(received[1],{request_id:next.request_id,request_time:new Date(next.at).toISOString(),status_code:next.status,request:rawRequest,response:rawResponse});
   assert.equal(received[0].request,legacyVersion===1?old.request:rawRequest);
   assert.equal(f.push.list({status:'sent'}).total,2);
 });
@@ -343,7 +343,7 @@ test('a lost Complete receipt is reconciled by checksum without re-uploading any
   assert.equal(receiver.requests.filter(r => r.method === 'HEAD').length, 1);
   assert.equal(receiver.requests.filter(r => r.method === 'PUT').length, 1);
   assert.equal(f.push.billing.report().summary.files, 1);
-  assert.deepEqual(JSON.parse([...receiver.objects.values()][0].toString()),{request_id:row.request_id,request_time:new Date(row.at).toISOString(),request:rawRequest,response:rawResponse});
+  assert.deepEqual(JSON.parse([...receiver.objects.values()][0].toString()),{request_id:row.request_id,request_time:new Date(row.at).toISOString(),status_code:row.status,request:rawRequest,response:rawResponse});
 });
 
 test('masked JSONL includes marked original fallbacks and rebuilds staged copies after rule changes', async t => {
@@ -354,7 +354,7 @@ test('masked JSONL includes marked original fallbacks and rebuilds staged copies
   f.jsonl.flush(); await f.service.jsonl.tick();
   assert.equal(lines(receiver).length, 2);
   const safe=lines(receiver).find(row=>row.response!=='{invalid'),failed=lines(receiver).find(row=>row.response==='{invalid');
-  assert.deepEqual(Object.keys(safe),['request_id','request_time','request','response']);assert.equal(safe.request_id,event('masked-jsonl').request_id);assert(!safe.request.includes('alice@example.com'));
+  assert.deepEqual(Object.keys(safe),['request_id','request_time','status_code','request','response']);assert.equal(safe.request_id,event('masked-jsonl').request_id);assert(!safe.request.includes('alice@example.com'));
   assert.equal(failed.request_id,event('bad-mask').request_id);
   assert.equal(failed.request,rawRequest);
   assert.equal(failed.response,'{invalid');
@@ -362,7 +362,7 @@ test('masked JSONL includes marked original fallbacks and rebuilds staged copies
   f.store.configure({ ...f.store.policy(), email: !f.store.policy().email }); f.jsonl.flush(); await f.service.jsonl.tick();
   assert.equal(lines(receiver).length, 3);assert(f.jsonl.list().files.some(file=>file.status==='cancelled'&&file.error_code==='REDACTION_OUTDATED'));
   const outdated=lines(receiver).find(row=>row.request===rawRequest&&row.response===rawResponse);
-  assert.deepEqual(Object.keys(outdated),['request_id','request_time','request','response']);assert.equal(outdated.request_id,event('outdated-mask').request_id);
+  assert.deepEqual(Object.keys(outdated),['request_id','request_time','status_code','request','response']);assert.equal(outdated.request_id,event('outdated-mask').request_id);
 });
 
 test('buffered members do not exhaust the pending queue or prematurely split a daily model file', async t => {
@@ -382,7 +382,7 @@ test('exclusion after staging discards the old file and requeues only permitted 
   f.store.ingest(event('allow', { user_id: 2 })); f.store.ingest(event('deny', { user_id: 3 })); f.push.scanAutomatic(); await f.service.jsonl.tick();
   f.store.configure({ ...f.store.policy(), excludedUserIds: [3] }); f.jsonl.flush();
   await f.service.jsonl.tick(); await f.service.jsonl.tick();
-  assert.equal(lines(receiver).length, 1); assert.deepEqual(Object.keys(lines(receiver)[0]),['request_id','request_time','request','response']);assert.equal(lines(receiver)[0].request_id,event('allow').request_id);
+  assert.equal(lines(receiver).length, 1); assert.deepEqual(Object.keys(lines(receiver)[0]),['request_id','request_time','status_code','request','response']);assert.equal(lines(receiver)[0].request_id,event('allow').request_id);
   assert.equal(f.push.list({status:'sent'}).items[0].user_id,2);
   assert(f.jsonl.list().files.some(file => file.status === 'cancelled')); assert.equal(f.push.list({ status: 'cancelled' }).items[0].error_code, 'COLLECTION_EXCLUDED');
 });
@@ -436,12 +436,12 @@ for (const destination of ['webhook','s3-json','s3-jsonl']) test(`isolated ${des
   f.service.start();await until(()=>f.push.list().items[0]?.status==='sent',45000);
   assert(f.service.child.spawnargs.includes('--max-old-space-size=256'));
   const body=receiver.completed[0].body,record=JSON.parse(body);
-  assert.deepEqual(record,{request_id:row.request_id,request_time:new Date(row.at).toISOString(),request:rawRequest,response:text});
+  assert.deepEqual(record,{request_id:row.request_id,request_time:new Date(row.at).toISOString(),status_code:row.status,request:rawRequest,response:text});
   assert.equal(f.push.list().items[0].attempts,1);
   assert.deepEqual(f.store.db.prepare('SELECT original FROM cl_records WHERE id=?').get(row.id).original,ciphertext);
 });
 
-for (const [field, code, indexed] of [["request_id=''",'EXPORT_REQUEST_ID',false],['at=0','EXPORT_REQUEST_TIME',true],['at=0','EXPORT_REQUEST_TIME',false]])
+for (const [field, code, indexed] of [["request_id=''",'EXPORT_REQUEST_ID',false],['at=0','EXPORT_REQUEST_TIME',true],['at=0','EXPORT_REQUEST_TIME',false],['status=600','EXPORT_STATUS_CODE',true],['status=600','EXPORT_STATUS_CODE',false]])
 test(`JSONL planning fails invalid ${field} (index=${indexed}) without buffering or uploading incomplete lines`,async t=>{
   const receiver=await s3Receiver();t.after(()=>receiver.close());const f=setup(t);configure(f,receiver.url);
   const row=event('jsonl-missing-id');assert(f.store.ingest(row).accepted);
@@ -454,7 +454,7 @@ test(`JSONL planning fails invalid ${field} (index=${indexed}) without buffering
   assert.equal(f.store.payload(row.id,'original','request').body.toString(),rawRequest);
 });
 
-for (const [field, code] of [['request_id','EXPORT_REQUEST_ID'],['at','EXPORT_REQUEST_TIME']])
+for (const [field, code] of [['request_id','EXPORT_REQUEST_ID'],['at','EXPORT_REQUEST_TIME'],['status','EXPORT_STATUS_CODE']])
 test(`invalid frozen ${field} blocks multipart completion and cleans up the unfinished upload`,async t=>{
   let now=Date.now();const receiver=await s3Receiver();t.after(()=>receiver.close());const f=setup(t,{now:()=>now});configure(f,receiver.url);
   const row=event('jsonl-invalid-frozen-id');f.store.ingest(row);enqueue(f);assert(f.jsonl.assignOne());
@@ -510,7 +510,7 @@ test('a lost worker heartbeat rebuilds only the push child and resumes its origi
   const done = f.jsonl.get(before.id), body = receiver.completed[0].body;
   assert.equal(done.object_key, before.object_key); assert.equal(done.attempts, 2); assert.equal(receiver.completed.length, 1);
   assert.equal(done.sha256, crypto.createHash('sha256').update(body).digest('hex'));
-  assert.deepEqual(JSON.parse(body), { request_id: row.request_id, request_time: new Date(row.at).toISOString(), request, response: rawResponse });
+  assert.deepEqual(JSON.parse(body), { request_id: row.request_id, request_time: new Date(row.at).toISOString(), status_code: row.status, request, response: rawResponse });
   const puts = receiver.requests.filter(entry => entry.method === 'PUT');
   assert.deepEqual(puts.map(entry => entry.query.get('partNumber')), ['1','2','2','2','2']);
   assert(puts.every(entry => entry.query.get('uploadId') === before.upload_id));

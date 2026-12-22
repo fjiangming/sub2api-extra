@@ -385,7 +385,8 @@ test('Webhook and individual S3 JSON actually deliver marked originals when mask
   const value=batch(f,{},['webhook','s3']);assert.equal(value.preview.fallbacks,1);assert.equal(value.result.created,2);
   const service=new ConversationPushService(f.push);t.after(()=>service.stop());await service.tick();await service.tick();
   assert.deepEqual(received.map(row=>row.method).sort(),['POST','PUT']);
-  for(const {body} of received){assert.deepEqual(Object.keys(body),['request_id','request_time','request','response']);assert.equal(body.request_id,row.request_id);
+  for(const {body} of received){assert.deepEqual(Object.keys(body),['request_id','request_time','status_code','request','response']);assert.equal(body.request_id,row.request_id);
+    assert.equal(body.status_code,row.status);
     assert.equal(body.request,Buffer.from(row.request,'base64').toString());assert.equal(body.response,'{invalid');}
   assert.equal(f.push.list({status:'sent'}).total,2);
   assert(f.push.list().items.every(job=>job.delivery_source==='original'&&job.delivery_fallback_reason==='PROCESSING_FAILED'));
@@ -457,11 +458,11 @@ for (const legacyVersion of [1,2,3,4]) test(`legacy v${legacyVersion} Webhook an
   const next=batch(f,{},['webhook','s3']);assert.equal(next.result.created,2);
   await after.tick();await after.tick();
   for(const attempts of Object.values(received)) {
-    assert.equal(attempts.length,3);assert.equal(attempts[2].schema,'sub2api.conversation.v5');
+    assert.equal(attempts.length,3);assert.equal(attempts[2].schema,'sub2api.conversation.v6');
     assert.equal(attempts[2].body_encoding,'utf-8');assert.equal(attempts[2].request,rawRequest);
     assert.notEqual(attempts[2].delivery_id,attempts[1].delivery_id);
   }
-  for(const payloads of Object.values(serialized))assert.deepEqual(JSON.parse(payloads[2]),{request_id:row.request_id,request_time:new Date(row.at).toISOString(),request:rawRequest,response:rawResponse});
+  for(const payloads of Object.values(serialized))assert.deepEqual(JSON.parse(payloads[2]),{request_id:row.request_id,request_time:new Date(row.at).toISOString(),status_code:row.status,request:rawRequest,response:rawResponse});
 });
 
 test('Webhook and S3 send the gateway request ID with exact decompressed bodies and retain delivery idempotency',async t=>{
@@ -472,26 +473,26 @@ test('Webhook and S3 send the gateway request ID with exact decompressed bodies 
   const text='data: {"id":9007199254740993,"n":1.2300}\r\n\r\ndata: [DONE]\r\n\r\n';
   const row=event('compressed-http',{encoding:'gzip',response:zlib.gzipSync(Buffer.from(text)).toString('base64')});f.store.ingest(row);batch(f,{},['webhook','s3']);
   const service=new ConversationPushService(f.push);t.after(()=>service.stop());await service.tick();await service.tick();
-  assert.equal(received.length,2);for(const delivery of received)assert.deepEqual(delivery.body,{request_id:row.request_id,request_time:new Date(row.at).toISOString(),request:rawRequest,response:text});
+  assert.equal(received.length,2);for(const delivery of received)assert.deepEqual(delivery.body,{request_id:row.request_id,request_time:new Date(row.at).toISOString(),status_code:row.status,request:rawRequest,response:text});
   const jobs=f.push.list({status:'sent'}).items;
   assert(received.some(delivery=>jobs.some(job=>delivery.headers['idempotency-key']===job.id)));
   assert(received.some(delivery=>jobs.some(job=>new URL(delivery.url,url).pathname.endsWith(job.id+'.json'))));
   assert.deepEqual(f.store.payload(row.id,'original','response',{decodeText:false}).body,Buffer.from(row.response,'base64'));
 });
 
-test('an automatic cursor that revisits a v4 lookahead job keeps one attempt while explicit history can send v5',t=>{
+for (const legacyVersion of [4,5]) test(`an automatic cursor that revisits a v${legacyVersion} lookahead job keeps one attempt while explicit history can send v6`,t=>{
   const f=setup(t);configure(f,{automatic:true,source:'original'});
   const row=event('lookahead-upgrade');f.store.ingest(row);
   const metadata=f.push.metadata(row.id),policy=f.push.policy();
   f.push.insert(metadata,policy,'webhook','');
-  const oldId=f.push.jobId(metadata,policy,'webhook',4);
-  f.store.db.prepare('UPDATE cl_push_jobs SET id=?,envelope_version=4 WHERE record_id=?').run(oldId,row.id);
+  const oldId=f.push.jobId(metadata,policy,'webhook',legacyVersion);
+  f.push.db.prepare('UPDATE cl_push_jobs SET id=?,envelope_version=? WHERE record_id=?').run(oldId,legacyVersion,row.id);
   assert.equal(f.push.scanAutomatic().created,0);
   assert.equal(f.push.list().total,1);assert.equal(f.push.list().items[0].id,oldId);
   assert.equal(batch(f).result.created,1);assert.equal(f.push.list().total,2);
 });
 
-for (const [field, code] of [["request_id='resp_supplier'",'EXPORT_REQUEST_ID'],['at=0','EXPORT_REQUEST_TIME']])
+for (const [field, code] of [["request_id='resp_supplier'",'EXPORT_REQUEST_ID'],['at=0','EXPORT_REQUEST_TIME'],['status=600','EXPORT_STATUS_CODE']])
 test(`invalid ${field} fails both Webhook and S3 once without sending or network retries`,async t=>{
   let requests=0;const url=await receiver(t,(_req,res)=>{requests++;res.writeHead(200);res.end();});
   const f=setup(t);configure(f,{source:'original',allowPrivateNetwork:true,webhook:{enabled:true,url,token:'fictional-token'},
@@ -724,5 +725,5 @@ test('push admin endpoints enforce authentication, CSRF and collector separation
   assert.equal((await request('conversation-logs/push/batches','POST',headers,body)).status,403);
   const queued=await request('conversation-logs/push/batches','POST',writes,body);assert.equal(queued.status,202);
   assert.equal((await queued.json()).created,1);
-  await worker.running;assert.equal(sent[1].schema,'sub2api.conversation.v5');assert.equal(f.push.list().items[0].status,'sent');
+  await worker.running;assert.equal(sent[1].schema,'sub2api.conversation.v6');assert.equal(f.push.list().items[0].status,'sent');
 });
