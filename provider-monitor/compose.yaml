@@ -25,7 +25,15 @@ services:
       timeout: 5s
       retries: 3
       start_period: 15s
+    networks:
+      default: null
+      sub2api-migration-backend: null
 
 volumes:
   provider-monitor-data:
     name: ${PROVIDER_MONITOR_DATA_VOLUME:-sub2api-extra_provider-monitor-data}
+
+networks:
+  sub2api-migration-backend:
+    external: true
+    name: sub2api-deploy_sub2api-network
