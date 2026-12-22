@@ -72,6 +72,14 @@ function loadConfig(env = process.env) {
     integrationToken,
     rechargeLinkTtlMinutes: parseInteger(env.PROVIDER_MONITOR_RECHARGE_LINK_TTL_MINUTES, 60, 5, 1440),
     queryTimeoutMs: parseInteger(env.PROVIDER_MONITOR_QUERY_TIMEOUT_MS, 15000, 1000, 120000),
+    // Group reads can require several paginated upstream requests. Keep their
+    // budgets separate from ordinary balance and probe requests.
+    groupProviderTimeoutMs: parseInteger(env.PROVIDER_MONITOR_GROUP_PROVIDER_TIMEOUT_MS, 30000, 1000, 600000),
+    groupReportTimeoutMs: parseInteger(env.PROVIDER_MONITOR_GROUP_REPORT_TIMEOUT_MS, 180000, 5000, 1800000),
+    groupLiveCacheMs: parseInteger(env.PROVIDER_MONITOR_GROUP_LIVE_CACHE_MS, 0, 0, 60000),
+    groupKeyConcurrency: parseInteger(env.PROVIDER_MONITOR_GROUP_KEY_CONCURRENCY, 1, 1, 5),
+    maxGroupIncrementalRecords: parseInteger(env.PROVIDER_MONITOR_GROUP_MAX_INCREMENTAL_RECORDS, 1000000, 1000, 10000000),
+    maxKeyLogRecords: parseInteger(env.PROVIDER_MONITOR_NEW_API_MAX_KEY_LOG_RECORDS, 100000, 1000, 10000000),
     maxResponseBytes: parseInteger(env.PROVIDER_MONITOR_MAX_RESPONSE_BYTES, 2 * 1024 * 1024, 1024, 20 * 1024 * 1024),
     globalConcurrency: parseInteger(env.PROVIDER_MONITOR_CONCURRENCY, 5, 1, 20),
     perProviderConcurrency: parseInteger(env.PROVIDER_MONITOR_PROVIDER_CONCURRENCY, 2, 1, 5),

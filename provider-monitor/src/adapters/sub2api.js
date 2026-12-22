@@ -1158,7 +1158,8 @@ class Sub2ApiAdapter extends ProviderAdapter {
       return String(value);
     };
     const profile = await this.getAccount(), subjectId = id(profile.remoteId);
-    const from = Date.parse(fromAt), to = Date.parse(toAt), limit = 20000;
+    const from = Date.parse(fromAt), to = Date.parse(toAt);
+    const limit = Math.max(1000, Number(this.config.maxGroupIncrementalRecords) || 1000000);
     if (!Number.isFinite(from) || !Number.isFinite(to) || from >= to) throw invalid();
     const page = async (number, size, order) => {
       const query = new URLSearchParams({ start_date: date, end_date: date, timezone,

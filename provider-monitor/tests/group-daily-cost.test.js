@@ -63,9 +63,10 @@ test('daily upstream group reads use actual historical groups and verified accou
   const group = f.calls.find(c => c.url.pathname === '/api/v1/usage');
   assert.equal(group.url.searchParams.get('sort_by'), 'id'); assert.equal(group.url.searchParams.get('timezone'), 'Asia/Shanghai');
   assert.equal(f.calls.length, 3); assert(!f.calls.some(c => c.url.pathname.includes('/usage/stats')));
-  assert(f.calls.every(c => c.options.retries === 0 && c.options.timeoutMs <= 6000));
+  assert(f.calls.every(c => c.options.retries === 0 && c.options.timeoutMs <= 30000));
   assert.doesNotMatch(JSON.stringify(report), /_configKey|_catalog|_account|_usageSnapshot|synthetic-access|subjectId/);
-  const calls = f.calls.length; assert.equal((await f.service.report(query)).items[0].cached, true); assert.equal(f.calls.length, calls);
+  const calls = f.calls.length, refreshed = (await f.service.report(query)).items[0];
+  assert.notEqual(refreshed.cached, true); assert(f.calls.length > calls);
 });
 
 test('account group summary independently verifies an oversized day and does not allocate it to a missing key', async t => {
@@ -220,15 +221,27 @@ test('failed daily reads retain today catalog identities with unknown costs with
   assert.doesNotMatch(JSON.stringify(report), /synthetic-access|_catalog/);
 });
 
-test('invalid/duplicate group totals fail atomically and real empty days remain confirmed zero', async t => {
+test('invalid/duplicate group totals fail atomically and real empty days remain unresolved', async t => {
   const f = fixture(t);
   f.states[0].groups.push({ group_id: 10, group_name: 'invalid', actual_cost: null, requests: 1 });
   let p = (await f.service.report(query)).items[0]; assert.equal(p.complete, false); assert.equal(p.keys.length, 1); assert.equal(p.keys[0].cost, null);
   f.setClock('2026-11-25T04:02:00Z'); f.states[0].amount = 0; f.states[0].requests = 0; f.states[0].groups = [];
-  p = (await f.service.report(query)).items[0]; assert.equal(p.complete, true); assert.equal(p.keys[0].cost, 0); assert.equal(p.keys[0].groupRef, '9');
+  p = (await f.service.report(query)).items[0];
+  assert.equal(p.complete, false); assert.equal(p.keys[0].cost, null); assert.equal(p.keys[0].upstreamAmount, null);
   f.setClock('2026-11-25T04:04:00Z'); f.states[0].records = [
     { id: 1, group_id: 9, actual_cost: 0 }, { id: 1, group_id: 9, actual_cost: 0 }];
-  p = (await f.service.report(query)).items[0]; assert.equal(p.complete, false); assert.equal(p.stale, true); assert.equal(p.keys[0].cost, 0);
+  p = (await f.service.report(query)).items[0]; assert.equal(p.complete, false); assert.equal(p.stale, false); assert.equal(p.keys[0].cost, null);
+});
+
+test('a deleted Key keeps its verified same-day amount as a retired row', async t => {
+  const f = fixture(t);
+  const first = await f.service.report(query), initial = first.items.find(item => item.id === f.states[0].provider.id);
+  assert.equal(initial.complete, true);
+  f.db.prepare("UPDATE remote_keys SET status='missing' WHERE id='key-0'").run();
+  const refreshed = (await f.service.report(query)).items.find(item => item.id === f.states[0].provider.id);
+  const retired = refreshed.keys.find(key => key.id === 'key-0');
+  assert.equal(retired.retired, true);
+  assert.equal(retired.upstreamAmount, 12);
 });
 
 test('group sums must cover the whole upstream account and duplicated supplier accounts are blocked', async t => {
@@ -236,7 +249,7 @@ test('group sums must cover the whole upstream account and duplicated supplier a
   f.states[0].amount = 14;
   let r = await f.service.report(query); assert.equal(r.items.find(p => p.id === f.states[0].provider.id).accountCovered, false);
   f.db.prepare('UPDATE provider_connections SET base_url=? WHERE id=?').run('https://supplier-0.example', f.states[1].provider.id);
-  f.setClock('2026-11-25T04:02:00Z'); f.states[0].amount = 12;
+  f.setClock('2026-11-25T04:02:00Z');
   r = await f.service.report(query); assert(r.items.every(p => !p.accountCovered && /多个供应商/.test(p.reasons.join(''))));
 });
 
@@ -506,7 +519,7 @@ test('Sub2API snapshots reject missing pages, ignored sorting, changing anchors,
     const { a } = snapshotAdapter([usageRow(1), usageRow(2), usageRow(3)], { afterPage });
     await assert.rejects(a.getDailyGroupUsageSnapshot(day), { code: 'SCHEMA_MISMATCH' });
   }
-  const { a, calls } = snapshotAdapter([usageRow(1)], { afterPage(d) { d.total = 20001; } });
+  const { a, calls } = snapshotAdapter([usageRow(1)], { afterPage(d) { d.total = 1000001; } });
   await assert.rejects(a.getDailyGroupUsageSnapshot(day), { code: 'SOURCE_LIMIT' });
   assert.equal(calls.length, 2);
 });

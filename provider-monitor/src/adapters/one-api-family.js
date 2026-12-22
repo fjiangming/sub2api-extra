@@ -505,7 +505,9 @@ class OneApiFamilyAdapter extends ProviderAdapter {
     const result = new Map();
     const seen = new Set();
     let count = 0, expectedTotal;
-    for (let page = 1; page <= 100; page++) {
+    const maxRecords = Math.max(1000, Number(this.config.maxKeyLogRecords) || 100000);
+    const maxPages = Math.ceil(maxRecords / 100);
+    for (let page = 1; page <= maxPages; page++) {
       const query = new URLSearchParams({ p: String(page), page_size: '100', type: '2', token_name: key.name,
         start_timestamp: String(start), end_timestamp: String(end) });
       const response = await this.http.requestJson(joinUrl(this.connection.base_url, `/api/log/self?${query}`),
@@ -513,7 +515,7 @@ class OneApiFamilyAdapter extends ProviderAdapter {
       const { items, total, hasTotal } = extractItems(response.data);
       const body = unwrapEnvelope(response.data), declared = summaryNumber(body?.total ?? body?.count ?? body?.total_count);
       const list = body?.items ?? body?.list ?? body?.records ?? body?.data;
-      if (!hasTotal || !Number.isSafeInteger(total) || total < 0 || total > 10000 ||
+      if (!hasTotal || !Number.isSafeInteger(total) || total < 0 || total > maxRecords ||
           declared !== total || !Array.isArray(list) || (expectedTotal !== undefined && total !== expectedTotal) || items.length > 100) {
         throw new AppError('SCHEMA_MISMATCH', 'Key log coverage cannot be verified', { status: 502 });
       }

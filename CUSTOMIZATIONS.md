@@ -4021,3 +4021,10 @@ GitHub Actions 运行 `45390778277` 的镜像流程在 `Provider monitor billing
 | `operations-center/README.md`、`docs/conversation-logs.md`、`docs/conversation-jsonl-push.md` | 记录 v6 五字段格式、`status_code` 来源与校验、接收方兼容和旧任务续传边界。 |
 
 验证：归档保存回归 `node --test tests/conversation-logs.test.js` **15 项通过**；`node --test tests/conversation-envelope.test.js tests/conversation-push.test.js tests/conversation-jsonl.test.js` **110 项通过**；导出、规划、断点恢复、调度和多平台专项 `node --test tests/conversation-export.test.js tests/conversation-jsonl-planning.test.js tests/conversation-jsonl-resume.test.js tests/conversation-push-schedule.test.js tests/conversation-multi-push.test.js` **131 项通过**；完整 `npm run check` 和 `git diff --check` 通过。未提交、推送或部署。
+# 2026-12-23 Provider Monitor 当日分组消费实时核验与 Key 生命周期兼容
+
+按用户要求，本轮只修改 `provider-monitor` 工程，不改 `operations-center` 业务代码、前端或计费逻辑。今日分组消费在默认 `PROVIDER_MONITOR_GROUP_LIVE_CACHE_MS=0` 下每次请求都会尝试上游读取；分组读取使用独立的供应商 / 报告超时预算，Sub2API 增量记录上限提高到 1,000,000，New API Key 日志上限提高到 100,000。实时读取失败不再把同日旧金额伪装为实时值，而是返回待核对状态；限流、超时和网络不可达按供应商指数退避。
+
+`provider-monitor/src/services/group-daily-cost-service.js` 以供应商、上游账号和稳定 `groupRef` 做分组核验，多个 Key 指向同一上游分组时各保留 Key 明细并只计一次上游记录；同一账号被配置到多个供应商时拒绝自动重复分摊。已成功核验后被删除或轮换的 Key，当天保留 `retired` 历史行，后续日期不再统计；新增 Key 不反推历史。`provider-monitor/src/adapters/sub2api.js` 和 `one-api-family.js` 扩展分页与兼容读取，严格校验记录覆盖、日期、Key、分组、金额和请求数。
+
+同步更新 `.env.example`、`tests/group-daily-cost.test.js`，覆盖实时刷新不命中旧缓存、完整覆盖、限额分页、缺失数据待核对以及删除 Key 保留当日已核验消费。Provider Monitor 专项测试 35 项通过；其余全量测试在提交前复核。未修改运营中心源码；运营中心仅由部署侧读取 Provider Monitor 集成接口。

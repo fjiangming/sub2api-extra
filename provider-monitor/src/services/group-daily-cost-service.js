@@ -12,9 +12,16 @@ const decreased = (old, next) => old - next > Math.min(1e-9, old * 1e-10);
 
 class GroupDailyCostService {
   constructor({ db, config, providers, http, dailyCosts, now = () => new Date(), timeoutMs, reportTimeoutMs }) {
-    Object.assign(this, { db, config, providers, http, dailyCosts, now, timeoutMs, reportTimeoutMs });
+    timeoutMs = Number.isFinite(Number(timeoutMs)) ? Number(timeoutMs) : Number(config.groupProviderTimeoutMs || 30000);
+    reportTimeoutMs = Number.isFinite(Number(reportTimeoutMs)) ? Number(reportTimeoutMs) : Number(config.groupReportTimeoutMs || 180000);
+    Object.assign(this, {
+      db, config, providers, http, dailyCosts, now, timeoutMs, reportTimeoutMs,
+      liveCacheMs: Number.isFinite(Number(config.groupLiveCacheMs)) ? Number(config.groupLiveCacheMs) : 0,
+      groupKeyConcurrency: Math.max(1, Number(config.groupKeyConcurrency) || 1)
+    });
     this.running = new Map();
     this.offset = { live: 0, archive: 0 };
+    this.providerBackoff = new Map();
     db.exec(`CREATE TABLE IF NOT EXISTS provider_group_daily_costs (
       provider_id TEXT NOT NULL,date TEXT NOT NULL,timezone TEXT NOT NULL,payload TEXT NOT NULL,
       fetched_at TEXT NOT NULL,PRIMARY KEY(provider_id,date,timezone));
@@ -86,11 +93,21 @@ class GroupDailyCostService {
           const cached = row && JSON.parse(row.payload), canFetch = this.allowed(query.from, query.timezone, archive);
           try {
             if (canFetch) budget.check();
+            const backoff = this.providerBackoff.get(connection.id);
+            if (!archive && backoff?.until > Date.now()) {
+              const live = this.unavailable(connection, query, archive);
+              live.realtimeUnavailable = true;
+              live.retryAt = new Date(backoff.until).toISOString();
+              live.reasons = ['上游限流冷却中，等待后再取实时分组消费'];
+              items.push(live);
+              continue;
+            }
             const configKey = canFetch ? this.configKey(this.providers.get(connection.id, { forAdapter: true })) : null;
             const archived = cached?._archived === true;
             const age = this.now().getTime() - Date.parse(row?.fetched_at);
+            const liveCacheFresh = !archive && this.liveCacheMs > 0 && age >= 0 && age < this.liveCacheMs;
             if (cached && (!canFetch || (cached._configKey === configKey && (archive || cached._settingsKey === digest(settings)) &&
-                ((archive && archived && cached.complete) || (age >= 0 && age < 60000 && (!archive || archived)))))) {
+                ((archive && archived && cached.complete) || liveCacheFresh)))) {
               items.push({ ...cached, cached: true }); continue;
             }
             if (!canFetch) {
@@ -103,12 +120,33 @@ class GroupDailyCostService {
                 .finally(() => this.running.delete(identity));
               this.running.set(identity, task);
             }
-            items.push(await budget.wait(this.running.get(identity)));
+            const value = await budget.wait(this.running.get(identity));
+            this.providerBackoff.delete(connection.id);
+            items.push(value);
           } catch (error) {
-            const retained = cached ? { ...cached, stale: true, complete: false, reasons: ['本次分组消费读取失败，保留上次快照'] }
-              : this.unavailable(connection, query, archive);
-            if (error.code === 'GROUP_PAGING') retained.reasons = ['正在分批核对上游日志，保留上次快照'];
-            items.push(retained);
+            if (!archive && ['RATE_LIMITED', 'TIMEOUT', 'NETWORK_UNREACHABLE'].includes(error?.code)) {
+              const previous = this.providerBackoff.get(connection.id);
+              const failures = Math.min(5, (previous?.failures || 0) + 1);
+              const delay = Math.min(900000, 120000 * (2 ** (failures - 1)));
+              this.providerBackoff.set(connection.id, { failures, until: Date.now() + delay });
+            }
+            console.warn(JSON.stringify({ level: 'warn', component: 'group_daily_cost', providerId: connection.id,
+              providerName: connection.name, code: error?.code || 'GROUP_READ_FAILED', message: error?.message || 'group read failed' }));
+            if (cached && archive) {
+              items.push({ ...cached, stale: true, complete: false, reasons: ['历史归档读取失败，保留已归档快照'] });
+            } else {
+              // Never present an old same-day amount as live evidence. Keep
+              // the current directory so mapping can still be inspected, but
+              // clear amounts and force the UI into an unresolved state.
+              const live = this.unavailable(connection, query, archive);
+              live.stale = false;
+              live.realtimeUnavailable = true;
+              live.snapshotAt = cached?.computedAt || cached?.fetched_at || null;
+              live.reasons = archive && error?.code === 'GROUP_PAGING'
+                ? ['正在分批核对上游日志，保留上次快照']
+                : ['实时分组读取失败，已停止使用上次快照；金额待核对'];
+              items.push(live);
+            }
           }
         }
       }));
@@ -122,7 +160,7 @@ class GroupDailyCostService {
   }
 
   async read(info, period, query, settings, archive, reportBudget, cached) {
-    const budget = new RequestBudget(Math.min(this.timeoutMs ?? (archive ? 15000 : 6000),
+    const budget = new RequestBudget(Math.min(this.timeoutMs,
       reportBudget.deadline - Date.now()), { signal: reportBudget.signal });
     try {
       const connection = this.providers.get(info.id, { forAdapter: true });
@@ -132,8 +170,7 @@ class GroupDailyCostService {
       // Archive retries reuse already observed values, even when upstream logs have expired.
       const previous = archive && cached?._archived ? cached : null;
       if (previous && previous._configKey !== initialConfigKey) throw new Error('archive configuration changed');
-      let context, readingDetails = false;
-      const reserve = Math.min(750, Math.max(0, Math.floor((budget.deadline - Date.now()) / 10)));
+      let context;
       const verify = () => {
         budget.check();
         if (!this.allowed(query.from, query.timezone, archive)) throw new AppError('HISTORY_FETCH_FORBIDDEN', 'Finance day changed', { status: 409 });
@@ -144,23 +181,31 @@ class GroupDailyCostService {
       const http = { signal: budget.signal, requestJson: (url, options = {}) => {
         verify();
         return budget.run(() => this.http.requestJson(url, { ...options, retries: 0, signal: budget.signal,
-          timeoutMs: Math.max(1, Math.min(10000, budget.deadline - Date.now() - (readingDetails ? reserve : 0))) }));
+          timeoutMs: Math.max(1, Math.min(this.config.queryTimeoutMs || 30000, budget.deadline - Date.now())) }));
       } };
       context = this.providers.adapterContext(connection, http);
       const refresh = context.withCredentialsRefresh, saveCredentials = context.onCredentialsUpdated;
       context.withCredentialsRefresh = operation => refresh(() => budget.run(operation));
       context.onCredentialsUpdated = updated => { verify(); return saveCredentials(updated); };
       const adapter = createAdapter(connection.adapter_type, context);
-      const catalog = previous?._catalog || this.catalog(info.id);
-      if (catalog.length > 500 || !catalog.length) throw new Error('incomplete catalog');
+      const configuredCatalog = previous?._catalog || this.catalog(info.id);
+      const currentCatalog = previous ? configuredCatalog : this.catalog(info.id);
+      // If the last active Key was removed during the finance day, there is no
+      // current catalog to iterate. We can still verify the account total and
+      // retain the previously confirmed non-zero rows as retired history.
+      const retiredOnly = !archive && !previous && currentCatalog.length === 0 &&
+        Array.isArray(cached?.keys) && cached.keys.some(key => key.upstreamAmount !== null &&
+          key.complete === true && (Number(key.upstreamAmount) > 0 || Number(key.requests) > 0));
+      const catalog = retiredOnly ? [] : configuredCatalog;
+      if (catalog.length > 500 || (!catalog.length && !retiredOnly)) throw new Error('incomplete catalog');
       const day = { date: query.from, timezone: query.timezone, fromAt: period.from, toAt: period.to };
-      let snapshot;
+      let snapshot = null, snapshotError = null;
       if (!archive && adapter.getDailyGroupUsageSnapshot) {
         try {
           snapshot = await budget.run(() => adapter.getDailyGroupUsageSnapshot({ ...day,
             previous: cached?._configKey === initialConfigKey ? cached._usageSnapshot : null }));
         } catch (error) {
-          if (error.code !== 'SOURCE_LIMIT' || !adapter.getAccountDailyGroups) throw error;
+          snapshotError = error;
         }
       }
       const account = snapshot?.account || previous?._account || await budget.run(() => adapter.getDailyUsageSummary(day));
@@ -174,7 +219,6 @@ class GroupDailyCostService {
         throw new Error('account day no longer covers the saved usage');
       }
       const scanLogs = archive && connection.adapter_type === 'new-api';
-      readingDetails = true;
       if (scanLogs && !previous?._pagesVerified) {
         this.db.prepare('DELETE FROM provider_group_page_progress WHERE timezone=? AND date<?').run(query.timezone, query.from);
         snapshot = await readAccountPages({ db: this.db, adapter, providerId: info.id, query, period,
@@ -195,7 +239,7 @@ class GroupDailyCostService {
       }
       const keys = [];
       let cursor = 0;
-      await Promise.all(Array.from({ length: Math.min(3, catalog.length) }, async () => {
+      await Promise.all(Array.from({ length: Math.min(this.groupKeyConcurrency, catalog.length) }, async () => {
         while (cursor < catalog.length) {
           const key = catalog[cursor++];
           let metadata;
@@ -215,7 +259,7 @@ class GroupDailyCostService {
               }));
               continue;
             }
-            if (!snapshot && (scanLogs || !adapter.getKeyDailyGroupUsage || budget.deadline - Date.now() <= reserve)) throw new Error('defer key');
+            if (!snapshot && (scanLogs || !adapter.getKeyDailyGroupUsage || budget.deadline - Date.now() <= 0)) throw new Error('defer key');
             const rows = snapshot ? [...(snapshot.keys.get(String(key.remote_id)) || [])]
               : await budget.run(() => adapter.getKeyDailyGroupUsage({ key, date: query.from,
                 timezone: query.timezone, fromAt: period.from, toAt: period.to }));
@@ -243,8 +287,8 @@ class GroupDailyCostService {
             keys.push(...entries);
           } catch {
             const known = cached?.keys.filter(k => k.id === key.id && k.identity === base.identity && k.upstreamAmount !== null);
-            if (known?.some(k => k.upstreamAmount > 0 || k.requests > 0)) {
-              keys.push(...known.map(k => ({ ...k, complete: false, retained: true, reasons: ['该 Key 读取失败，保留上次已知小计'] })));
+            if (archive && known?.some(k => k.upstreamAmount > 0 || k.requests > 0)) {
+              keys.push(...known.map(k => ({ ...k, complete: false, retained: true, reasons: ['历史归档读取失败，保留上次已知小计'] })));
             } else {
               keys.push({ ...base, groupRef: archive ? null : key.primary_group_ref, groupName: archive ? null : key.group_name,
                 upstreamAmount: null, cost: null, requests: null, complete: false, reasons: ['该 Key 的日分组消费无法完整核验'] });
@@ -252,11 +296,23 @@ class GroupDailyCostService {
           }
         }
       }));
+      // Keep a successfully verified same-day row when its Key was deleted or
+      // rotated after consuming. It remains historical for this day only.
+      if (!archive && cached?.keys && Array.isArray(cached.keys)) {
+        const currentIds = new Set(catalog.map(key => String(key.id)));
+        const retired = cached.keys.filter(key => !currentIds.has(String(key.id)) &&
+          key.upstreamAmount !== null && key.complete === true &&
+          (Number(key.upstreamAmount) > 0 || Number(key.requests) > 0));
+        for (const key of retired) {
+          keys.push({ ...key, retired: true,
+            reasons: [...new Set([...(key.reasons || []), 'Key 已删除或轮换，保留当日已核验消费'])] });
+        }
+      }
       verify();
       if (keys.length > 1000) throw new Error('group row limit exceeded');
       // A stable account total can hide a missing or shortened Key. Compare each
       // prior group too, allowing only floating point noise from live summation.
-      if (cached?.keys.some(old => {
+      if (archive && cached?.keys.some(old => {
         if (!(old.upstreamAmount > 0 || old.requests > 0)) return false;
         const row = keys.find(k => k.id === old.id && k.identity === old.identity && k.groupRef === old.groupRef);
         return !row || row.requests < old.requests || decreased(old.upstreamAmount, row.upstreamAmount);
@@ -271,7 +327,8 @@ class GroupDailyCostService {
         ...(groupTotals ? { groupTotals } : {}),
         accountKey: crypto.createHmac('sha256', this.config.secret).update(JSON.stringify([connection.adapter_type,
           new URL(connection.base_url).origin, String(account.subjectId)])).digest('hex'),
-        keys, reasons: covered ? [] : ['Key 消费合计未覆盖上游账号日汇总，不认定分组消费完整'],
+        keys, reasons: covered ? [] : ['Key 消费合计未覆盖上游账号日汇总，不认定分组消费完整',
+          ...(snapshotError ? [`账号分组快照读取失败，已改用逐 Key/账号分组兼容读取（${snapshotError.code || 'unknown'}）`] : [])],
         computedAt: this.now().toISOString(), _configKey: this.configKey(this.providers.get(info.id, { forAdapter: true })),
         _archived: archive, _pagesVerified: scanLogs && keys.every(k => !k.retained && k.upstreamAmount !== null),
         _catalog: catalog, _account: account, _usageSnapshot: snapshot?.state || null, _settingsKey: digest(settings) };
