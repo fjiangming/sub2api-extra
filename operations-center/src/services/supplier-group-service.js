@@ -232,6 +232,41 @@ function applyGroupTotals(report, incoming, totals, before, end) {
   }
 }
 
+// Some upstreams expose a reliable account-day total while their per-Key
+// group endpoint is temporarily incomplete. Only use that total as the group
+// amount when attribution is unambiguous: exactly one group has main-site
+// accounts, every other known group is zero, and there are no pending main
+// accounts for the supplier. Multi-group suppliers keep the residual pending.
+function applySingleGroupAccountTotals(report, totals, live = true) {
+  if (!live) return;
+  const groupsByProvider = new Map();
+  for (const group of report.groups) {
+    if (!groupsByProvider.has(group.providerId)) groupsByProvider.set(group.providerId, []);
+    groupsByProvider.get(group.providerId).push(group);
+  }
+  const fallback = {};
+  for (const [providerId, groups] of groupsByProvider) {
+    const account = totals?.[providerId], provider = report.upstreamSnapshot?.items?.find(item => item.id === providerId);
+    if (!account?.complete || !provider || (provider.complete === true && provider.accountCovered === true && !provider.stale && !provider.archiveConflict)) continue;
+    const active = groups.filter(group => group.accountCount > 0);
+    if (active.length !== 1) continue;
+    const group = active[0], tolerance = Math.max(1e-7, Math.abs(account.amount || 0) * 1e-10);
+    if (groups.some(other => other !== group && other.knownUpstream > tolerance)) continue;
+    const pending = report.mappings.filter(mapping => !mapping.matched && Number(mapping.main) > 0 &&
+      (mapping.providerId === providerId || mapping.candidates?.some(candidate => candidate.id === providerId)));
+    if (pending.length || account.amount == null || account.amount + tolerance < (group.knownUpstream || 0)) continue;
+    group.upstream = account.amount;
+    group.upstreamComplete = false;
+    group.comparable = false;
+    group.diff = group.rate = null;
+    group.accountTotalFallback = true;
+    group.reasons = [...new Set([...(group.reasons || []),
+      '按供应商账号日总消费兼容显示；该供应商当日只有一个已关联主站分组'])];
+    fallback[providerId] = true;
+  }
+  if (Object.keys(fallback).length) report.accountTotalFallbacks = fallback;
+}
+
 function intradayFallback(provider, from, to) {
   if (!retryableStale(provider) || provider.complete) return false;
   if (provider.computedAt !== undefined) {
@@ -388,6 +423,7 @@ class SupplierGroupService {
           const report = buildGroupReport(upstream, source, policy, date, this.now().toISOString());
           report.upstreamSnapshot = upstream;
           applyGroupTotals(report, incoming, totals, before, archive ? to.toMillis() : null);
+          applySingleGroupAccountTotals(report, totals, !archive);
           if (dailyRead || savedTotals) {
             report.providerAccountTotals = totals || before?.providerAccountTotals || null;
             report.providerAccountTotalsStatus = totals ? 'available'
@@ -472,6 +508,7 @@ class SupplierGroupService {
     }
   }
   status(group, alert, stale = false) {
+    if (group.accountTotalFallback) return 'account_total_fallback';
     if (group.archiveConflict) return 'archive_conflict';
     if (group.checkedGroup && !group.upstreamComplete && group.upstream !== null && !stale) return 'group_verified';
     if (stale || group.stale) return 'stale';
@@ -549,7 +586,7 @@ class SupplierGroupService {
       const ids = new Set([...byProvider.keys(), ...pendingByProvider.keys(), ...Object.keys(report.providerAccountTotals || {})]
         .filter(id => !query.providerId || id === query.providerId));
       for (const id of ids) {
-        const residual = unmatchedProviderUsage(report, id);
+        const residual = report.accountTotalFallbacks?.[id] ? null : unmatchedProviderUsage(report, id);
         if (residual?.amount > 0) unmatchedByProvider.set(id, residual);
       }
     }
@@ -569,7 +606,7 @@ class SupplierGroupService {
       }
       const account = report.providerAccountTotals?.[id];
       const usable = report.providerAccountTotalsStatus === 'available' && account?.complete === true;
-      const residual = unmatchedProviderUsage(report, id);
+      const residual = report.accountTotalFallbacks?.[id] ? null : unmatchedProviderUsage(report, id);
       const retained = account?.retained === true;
       return { providerAccountTotal: usable || retained ? account.amount : null,
         providerAccountRequests: usable || retained ? account.requests : null,
@@ -577,9 +614,10 @@ class SupplierGroupService {
           : retained ? 'stale' : account?.complete === true ? 'available' : account ? 'partial' : 'unavailable',
         providerAccountTotalReason: account?.reasons?.length ? account.reasons.join('；') : report.providerAccountTotalsReason || null,
         knownUpstreamAll: knownAll.amount,
-        unmatchedUpstream: usable && residual?.amount > 0 ? residual.amount : null,
-        unmatchedRequests: usable && residual?.amount > 0 ? residual.requests : null,
-        unmatchedReason: usable && residual?.amount > 0 ? residual.reason : residual?.reason || null };
+        unmatchedUpstream: usable && !report.accountTotalFallbacks?.[id] && residual?.amount > 0 ? residual.amount : null,
+        unmatchedRequests: usable && !report.accountTotalFallbacks?.[id] && residual?.amount > 0 ? residual.requests : null,
+        unmatchedReason: report.accountTotalFallbacks?.[id] ? '已将唯一主站分组的供应商账号日总额作为该分组消费展示' :
+          (usable && residual?.amount > 0 ? residual.reason : residual?.reason || null) };
     };
     const result = { date, today, timezone: this.config.financeTimezone, currency: 'CNY', source: date === today ? 'live' : 'archive',
       computedAt: report.computedAt, siteComplete: report.siteComplete, settings, stale, warning,

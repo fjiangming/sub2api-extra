@@ -121,6 +121,20 @@ test('explicit same-day refresh bypasses the operations-center report snapshot',
   assert.equal(f.controls.calls.length, calls + 1);
 });
 
+test('a single active group can use the complete supplier account total when Key detail is incomplete', async t => {
+  const f = await fixture(t, { dailyTotals: { ling: { amount: 30, requests: 10 } } });
+  await f.database.exec("DELETE FROM usage_logs WHERE account_id IN (14,91); DELETE FROM accounts WHERE id IN (14,91)");
+  f.items[0].keys = f.items[0].keys.filter(key => key.groupRef === 'claude');
+  f.items[0].complete = false; f.items[0].accountCovered = false;
+  const report = await f.service.getReport({ date: f.date, providerId: 'ling' });
+  const group = report.groups.find(row => row.groupRef === 'claude');
+  assert.equal(group.upstream, 30);
+  assert.equal(group.status, 'account_total_fallback');
+  assert.equal(report.providerSummaries[0].groupUpstream, 30);
+  assert.equal(report.providerSummaries[0].unmatchedUpstream, null);
+  assert.equal(report.pendingProviders.length, 0);
+});
+
 test('identical upstream rows for one key are canonicalized once', () => {
   const row = { id: 'k1', identity: 'a'.repeat(64), groupRef: 'claude', cost: 12, upstreamAmount: 12, requests: 4 };
   const keys = canonicalizeKeys([row, { ...row }]);

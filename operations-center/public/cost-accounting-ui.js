@@ -249,7 +249,7 @@ const CostAccountingUi = (() => {
       const lowMargin = row => row?.rate != null && Number.isFinite(Number(row.rate)) && Number(row.rate) < Number(report.settings?.marginAlert?.threshold ?? 10);
       const rate = row => `<td class="numeric${lowMargin(row) ? ' supplier-group-low-margin' : ''}"><span class="cost-provider-mobile-label">收益率</span><span>${e(pct(row?.rate))}</span></td>`;
       const more = (group) => `<button type="button" class="accounting-link" data-provider-group="${e(group.id)}">查看全部 ${group.accountCount} 个账号</button>`;
-      const labels = { group_verified: '分组已核验，Key 待核对', upstream_missing: '上游数据待核验', upstream_group_unmatched: '上游分组待核对', archive_conflict: '历史归档冲突', site_incomplete: '主站数据不完整', history_unverified: '全天归属待核对', mapping_incomplete: '关联待核对', unlinked_key: '部分关联待核对', stale: '上次快照' };
+      const labels = { group_verified: '分组已核验，Key 待核对', upstream_missing: '上游数据待核验', upstream_group_unmatched: '上游分组待核对', account_total_fallback: '按上游日总额展示', archive_conflict: '历史归档冲突', site_incomplete: '主站数据不完整', history_unverified: '全天归属待核对', mapping_incomplete: '关联待核对', unlinked_key: '部分关联待核对', stale: '上次快照' };
       const notices = [report.warning, ...(report.missingProviders || []).flatMap(provider => provider.reasons || []),
         report.groups?.some(group => group.archiveConflict) || report.group?.archiveConflict
           ? '历史归档与后续上游数据不一致，显示原已知金额，完整合计和差额待核对' : null,
