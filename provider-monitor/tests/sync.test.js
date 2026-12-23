@@ -154,6 +154,65 @@ test('New API sync persists account balance, key quota and key groups', async (t
   assert.equal(queries.summary().accounts[0].status, 'error');
 });
 
+test('disabling background request-log sync keeps the complete key directory', async (t) => {
+  let requestLogCalls = 0;
+  const server = http.createServer((req, res) => {
+    if (req.url === '/api/status') return json(res, { success: true, data: { quota_per_unit: 500000 } });
+    if (req.url === '/api/user/self') return json(res, {
+      success: true, data: { id: 77, username: 'no-log-user', quota: 500000, used_quota: 0, status: 1 }
+    });
+    if (req.url === '/api/user/self/groups') return json(res, {
+      success: true, data: [{ id: 'default', name: 'Default', ratio: 1 }]
+    });
+    if (req.url.startsWith('/api/log/self/stat')) return json(res, {
+      success: true, data: { quota: 0, rpm: 0, tpm: 0 }
+    });
+    if (req.url.startsWith('/api/log/self?')) {
+      requestLogCalls += 1;
+      res.writeHead(500, { 'Content-Type': 'application/json' });
+      return res.end(JSON.stringify({ message: 'request logs should be disabled' }));
+    }
+    if (req.url.startsWith('/api/token/')) return json(res, {
+      success: true,
+      data: { total: 2, items: [
+        { id: 11, name: 'first', key: 'sk-first-secret', status: 1, group: 'default', unlimited_quota: true },
+        { id: 12, name: 'second', key: 'sk-second-secret', status: 1, group: 'default', unlimited_quota: true }
+      ] }
+    });
+    res.writeHead(404, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ message: 'not found' }));
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise((resolve) => server.close(resolve)));
+
+  const context = createTestContext();
+  t.after(() => context.cleanup());
+  context.config.requestLogSyncEnabled = false;
+  const providers = new ProviderRepository(context.db, context.config);
+  const provider = providers.create({
+    name: 'No request logs', adapterType: 'new-api',
+    baseUrl: `http://127.0.0.1:${server.address().port}`,
+    authMode: 'system_token', remoteUserId: '77',
+    credentials: { systemToken: 'system-token' }, enabled: true
+  });
+  const sync = new SyncService({
+    db: context.db, config: context.config, providers,
+    http: new HttpClient(context.config), metrics: null
+  });
+
+  const result = await sync.run(provider.id);
+  assert.equal(result.status, 'succeeded');
+  assert.equal(result.keyCount, 2);
+  assert.equal(result.requestLogCount, 0);
+  assert.equal(requestLogCalls, 0);
+  assert.deepEqual(context.db.prepare(`
+    SELECT remote_id, status FROM remote_keys WHERE connection_id = ? ORDER BY remote_id
+  `).all(provider.id), [
+    { remote_id: '11', status: 'enabled' },
+    { remote_id: '12', status: 'enabled' }
+  ]);
+});
+
 test('provider cost ledger freezes recharge rates and retains records deleted upstream', async (t) => {
   let phase = 0;
   const createdAt = Math.floor(Date.now() / 1000);
@@ -334,7 +393,9 @@ test('New API API Key mode monitors only the selected remote keys and their logs
   });
   const selected = await sync.run(provider.id);
   assert.equal(selected.status, 'succeeded');
-  assert.equal(selected.keyCount, 2);
+  // monitoredKeyIds limits request-log/dynamic-route work, not the local key
+  // directory used by cost attribution and mapping reconciliation.
+  assert.equal(selected.keyCount, 3);
   assert.equal(selected.dynamicRouteKeyCount, 2);
   const keys = context.db.prepare(`
     SELECT remote_id, status FROM remote_keys WHERE connection_id = ? ORDER BY remote_id
@@ -342,7 +403,7 @@ test('New API API Key mode monitors only the selected remote keys and their logs
   assert.deepEqual(keys, [
     { remote_id: '1', status: 'enabled' },
     { remote_id: '2', status: 'enabled' },
-    { remote_id: '3', status: 'missing' }
+    { remote_id: '3', status: 'enabled' }
   ]);
   const rates = context.db.prepare(`
     SELECT k.remote_id, dr.selected_multiplier, dr.status
@@ -466,13 +527,13 @@ test('Sub2API account modes monitor only the selected remote keys', async (t) =>
 
   const selected = await sync.run(provider.id);
   assert.equal(selected.status, 'succeeded');
-  assert.equal(selected.keyCount, 2);
+  assert.equal(selected.keyCount, 3);
   assert.deepEqual(context.db.prepare(`
     SELECT remote_id, status FROM remote_keys WHERE connection_id = ? ORDER BY remote_id
   `).all(provider.id), [
     { remote_id: '1', status: 'active' },
     { remote_id: '2', status: 'active' },
-    { remote_id: '3', status: 'missing' }
+    { remote_id: '3', status: 'active' }
   ]);
   assert.deepEqual(context.db.prepare(`
     SELECT k.remote_id, g.remote_id AS group_id
@@ -482,7 +543,8 @@ test('Sub2API account modes monitor only the selected remote keys', async (t) =>
     WHERE k.connection_id = ? ORDER BY k.remote_id
   `).all(provider.id), [
     { remote_id: '1', group_id: '10' },
-    { remote_id: '2', group_id: '20' }
+    { remote_id: '2', group_id: '20' },
+    { remote_id: '3', group_id: '30' }
   ]);
   assert.deepEqual(context.db.prepare(`
     SELECT k.remote_id, s.status, s.total_count

@@ -204,6 +204,15 @@ class SyncService {
     return { lookbackDays, since, sinceByKey };
   }
 
+  #requestLogSyncEnabled() {
+    const stored = this.db.prepare(
+      `SELECT value_json FROM settings WHERE key = 'requestLogSyncEnabled'`
+    ).get();
+    return stored
+      ? parseJson(stored.value_json, true) !== false
+      : this.config.requestLogSyncEnabled !== false;
+  }
+
   async #run(connectionId, options = {}) {
     const connection = this.providers.get(connectionId, { forAdapter: true });
     if (!options.manual) this.#assertCircuitClosed(connection);
@@ -219,6 +228,10 @@ class SyncService {
     try {
       const adapterContext = this.providers.adapterContext(connection, this.http);
       const adapter = createAdapter(connection.adapter_type, adapterContext);
+      const requestLogSyncEnabled = this.#requestLogSyncEnabled();
+      // Keep adapters that probe optional log endpoints in sync with the
+      // persisted system setting, even if a worker was started before a UI save.
+      this.config.requestLogSyncEnabled = requestLogSyncEnabled;
       const warnings = [];
       const { account, balances } = await this.balances.run(connectionId, { manual: true });
       let probe;
@@ -251,7 +264,6 @@ class SyncService {
             message: `Configured API Key ${remoteId} was not returned by the provider`
           });
         }
-        keysResult.value = keysResult.value.filter((key) => monitoredKeyIds.has(String(key.remoteId)));
       }
       const mappedRemoteKeyIds = connection.adapter_type === 'sub2api'
         ? new Set(this.db.prepare(`
@@ -261,18 +273,21 @@ class SyncService {
             WHERE m.connection_id = ? AND m.enabled = 1 AND k.status != 'missing'
           `).all(connectionId).map((row) => String(row.remote_id)))
         : null;
-      const requestLogKeys = keysResult.ok
+      const candidateRequestLogKeys = keysResult.ok
         ? connection.adapter_type === 'sub2api' && monitoredKeyIds == null
           ? keysResult.value.filter((key) => mappedRemoteKeyIds.has(String(key.remoteId)))
-          : keysResult.value
+          : monitoredKeyIds
+            ? keysResult.value.filter((key) => monitoredKeyIds.has(String(key.remoteId)))
+            : keysResult.value
         : [];
+      const requestLogKeys = requestLogSyncEnabled ? candidateRequestLogKeys : [];
       const requestLogOptions = connection.type_config_json?.requestLogs || {};
       const incrementalRequestLogOptions = this.#requestLogIncrementalOptions(
         connectionId,
         requestLogKeys,
         requestLogOptions
       );
-      const shouldLoadRequestLogs = probe.capabilities?.requestLogs &&
+      const shouldLoadRequestLogs = requestLogSyncEnabled && probe.capabilities?.requestLogs &&
         (connection.adapter_type !== 'sub2api' || requestLogKeys.length > 0);
       const requestLogResult = shouldLoadRequestLogs
         ? await this.#optional('getRequestLogs', () => adapter.getRequestLogs({
@@ -305,27 +320,35 @@ class SyncService {
           : providerDynamicRouteConfig || {}),
         officialModelPrices
       });
-      dynamicRouteConfig.restrictToKeys = monitoredKeyIds != null;
+      dynamicRouteConfig.restrictToKeys = monitoredKeyIds != null || mappedRemoteKeyIds?.size > 0;
+      const dynamicRouteKeys = dynamicRouteConfig.restrictToKeys
+        ? candidateRequestLogKeys
+        : (keysResult.ok ? keysResult.value : []);
+      dynamicRouteConfig.restrictedRemoteKeyIds = dynamicRouteConfig.restrictToKeys
+        ? dynamicRouteKeys.map((key) => String(key.remoteId))
+        : null;
       let dynamicRouteResult = null;
       if (dynamicRouteConfig.enabled) {
         if (probe.capabilities?.dynamicRouteRates) {
-          const dynamicRouteRequestLogs = requestLogResult?.ok
-            ? await this.#optional(
-                'getDynamicRouteRequestLogs',
-                () => adapter.getRequestLogs({
-                  lookbackDays: dynamicRouteConfig.lookbackDays,
-                  maxRecords: requestLogOptions.maxRecords || 10000,
-                  keys: requestLogKeys,
-                  restrictToKeys: dynamicRouteConfig.restrictToKeys
-                }),
-                warnings
-              )
-            : null;
+          const dynamicRouteRequestLogs = requestLogSyncEnabled
+            ? requestLogResult?.ok
+              ? await this.#optional(
+                  'getDynamicRouteRequestLogs',
+                  () => adapter.getRequestLogs({
+                    lookbackDays: dynamicRouteConfig.lookbackDays,
+                    maxRecords: requestLogOptions.maxRecords || 10000,
+                    keys: dynamicRouteKeys,
+                    restrictToKeys: dynamicRouteConfig.restrictToKeys
+                  }),
+                  warnings
+                )
+              : null
+            : { ok: true, value: { items: [], total: 0, truncated: false, keyCoverage: [] } };
           dynamicRouteResult = await this.#optional(
             'getDynamicRouteRates',
             () => adapter.getDynamicRouteRates({
               ...dynamicRouteConfig,
-              keys: keysResult.ok ? keysResult.value : [],
+              keys: dynamicRouteKeys,
               restrictToKeys: dynamicRouteConfig.restrictToKeys,
               requestLogs: dynamicRouteRequestLogs?.ok
                 ? dynamicRouteRequestLogs.value
@@ -640,14 +663,23 @@ class SyncService {
       count += 1;
     }
     if (config.restrictToKeys) {
-      this.db.prepare(`
+      const restrictedIds = new Set(
+        (config.restrictedRemoteKeyIds || []).map((remoteId) => String(remoteId))
+      );
+      const keyRows = this.db.prepare(`
+        SELECT id, remote_id FROM remote_keys WHERE connection_id = ?
+      `).all(connectionId);
+      const markNotMonitored = this.db.prepare(`
         UPDATE provider_dynamic_route_rates
         SET selected_multiplier = NULL, sample_count = 0, status = 'not_monitored',
           error_code = NULL, checked_at = ?, updated_at = ?
-        WHERE connection_id = ? AND key_id IN (
-          SELECT id FROM remote_keys WHERE connection_id = ? AND status = 'missing'
-        )
-      `).run(capturedAt, capturedAt, connectionId, connectionId);
+        WHERE connection_id = ? AND key_id = ?
+      `);
+      for (const keyRow of keyRows) {
+        if (!restrictedIds.has(String(keyRow.remote_id))) {
+          markNotMonitored.run(capturedAt, capturedAt, connectionId, keyRow.id);
+        }
+      }
     }
     return count;
   }

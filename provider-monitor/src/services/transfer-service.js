@@ -22,6 +22,9 @@ const SETTING_DEFAULTS = {
   catalogRefreshHours: 24,
   credentialBackupDays: 7,
   automationEnabled: false,
+  // Request logs are optional telemetry. Keep the switch in the persisted
+  // system settings so disabling it does not affect the key/group inventory.
+  requestLogSyncEnabled: true,
   allowedOrigins: [],
   allowedHosts: [],
   allowPrivateNetworks: false,
@@ -43,7 +46,7 @@ const SETTING_DEFAULTS = {
 };
 
 const RUNTIME_SETTING_KEYS = new Set([
-  'automationEnabled', 'allowedOrigins', 'allowedHosts', 'allowPrivateNetworks',
+  'automationEnabled', 'requestLogSyncEnabled', 'allowedOrigins', 'allowedHosts', 'allowPrivateNetworks',
   'sessionTtlMinutes', 'queryTimeoutMs', 'maxResponseBytes', 'defaultRefreshMinutes',
   'staleAfterMinutes', 'rawSnapshotRetentionDays', 'snapshotRetentionDays',
   'jobRetentionDays', 'auditRetentionDays', 'notificationRetentionDays',
@@ -51,7 +54,7 @@ const RUNTIME_SETTING_KEYS = new Set([
   'rechargeLinkTtlMinutes', 'builtInBalanceAlertChannelIds'
 ]);
 
-const BOOLEAN_SETTINGS = new Set(['automationEnabled', 'allowPrivateNetworks']);
+const BOOLEAN_SETTINGS = new Set(['automationEnabled', 'requestLogSyncEnabled', 'allowPrivateNetworks']);
 const LIST_SETTINGS = new Set([
   'allowedOrigins', 'allowedHosts', 'builtInBalanceAlertChannelIds'
 ]);
@@ -170,6 +173,7 @@ function normalizeSettingValue(key, value, fallback) {
 function runtimeDefaults(config) {
   return {
     automationEnabled: Boolean(config.automationEnabled),
+    requestLogSyncEnabled: config.requestLogSyncEnabled !== false,
     allowedOrigins: normalizeStringList(config.allowedOrigins),
     allowedHosts: normalizeStringList(config.allowedHosts),
     allowPrivateNetworks: Boolean(config.allowPrivateNetworks),

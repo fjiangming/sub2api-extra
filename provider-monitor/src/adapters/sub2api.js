@@ -352,7 +352,7 @@ class Sub2ApiAdapter extends ProviderAdapter {
   }
 
   async probe() {
-    if (usesGatewayApiKeyUsageLogs(this.connection)) {
+    if (this.config.requestLogSyncEnabled !== false && usesGatewayApiKeyUsageLogs(this.connection)) {
       await this.detectGatewayRequestLogs();
     }
     return {

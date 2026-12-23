@@ -193,6 +193,27 @@ test('system settings persist runtime policy and update the shared config object
   assert.equal(restartedConfig.providerMonitorPublicUrl, 'https://monitor.example.com');
 });
 
+test('request-log collection is a persisted system setting and defaults to enabled', (t) => {
+  const context = createTestContext();
+  t.after(() => context.cleanup());
+  const providers = new ProviderRepository(context.db, context.config);
+  const transfers = new TransferService({ db: context.db, config: context.config, providers });
+
+  assert.equal(transfers.settings().requestLogSyncEnabled, true);
+  transfers.saveSettings({ requestLogSyncEnabled: false });
+  assert.equal(transfers.settings().requestLogSyncEnabled, false);
+  assert.equal(context.config.requestLogSyncEnabled, false);
+
+  const restartedConfig = { ...context.config, requestLogSyncEnabled: true };
+  const restarted = new TransferService({
+    db: context.db,
+    config: restartedConfig,
+    providers: new ProviderRepository(context.db, restartedConfig)
+  });
+  restarted.applyRuntimeSettings();
+  assert.equal(restartedConfig.requestLogSyncEnabled, false);
+});
+
 test('system settings reject a non-HTTP Provider Monitor public URL', (t) => {
   const context = createTestContext();
   t.after(() => context.cleanup());

@@ -2460,6 +2460,7 @@ async function renderSettings() {
   const adminApiKeyPanel = `<div class="section-header ${securityPanel ? 'section' : ''}"><h2>Sub2API 管理员 API Key</h2></div><form class="panel" id="sub2api-admin-api-key-form"><div class="panel-header"><div class="primary-cell"><strong>${escapeHtml(adminKeySource)}</strong><small>${escapeHtml(adminApiKeyStatus.maskedKey || '未保存')} · ${adminKeyCapability}</small></div>${badge(adminApiKeyStatus.capabilities?.accountKeyExport === true ? 'healthy' : adminApiKeyStatus.configured ? 'warning' : 'unknown', adminApiKeyStatus.capabilities?.accountKeyExport === true ? '可用于重建' : adminApiKeyStatus.configured ? '待验证' : '未配置')}</div><div class="panel-body"><div class="form-grid"><label class="span-2"><span>管理员 API Key</span><input name="adminApiKey" type="password" minlength="16" maxlength="4096" autocomplete="new-password" placeholder="${adminApiKeyStatus.configured ? '输入新 Key 以替换当前配置' : 'admin-...'}"></label></div><p class="form-hint">Sub2API 必须关闭“敏感操作 step-up 2FA”；该开关已开启时，只能由完成 TOTP 验证的管理员会话关闭。</p><p class="form-error" id="sub2api-admin-api-key-error" role="alert"></p></div><footer class="dialog-actions">${adminApiKeyStatus.source === 'stored' ? '<button class="button danger" type="button" data-action="delete-sub2api-admin-api-key"><i data-lucide="trash-2"></i><span>删除</span></button>' : '<span class="action-spacer"></span>'}<span class="action-spacer"></span><button class="button primary" type="submit"><i data-lucide="shield-check"></i><span>保存并验证</span></button></footer></form>`;
   const systemSettingsPanel = `<section class="section"><form class="panel" id="system-settings-form"><div class="panel-header"><h2>系统参数</h2></div><div class="panel-body"><div class="form-grid">
     <label class="toggle-field"><input name="automationEnabled" type="checkbox" ${settings.automationEnabled ? 'checked' : ''}><span>允许真实自动化</span></label>
+    <label class="toggle-field"><input name="requestLogSyncEnabled" type="checkbox" ${settings.requestLogSyncEnabled !== false ? 'checked' : ''}><span>后台请求日志采集</span></label>
     <label class="toggle-field"><input name="allowPrivateNetworks" type="checkbox" ${settings.allowPrivateNetworks ? 'checked' : ''}><span>忽略私网主机限制</span></label>
     <label class="span-2"><span>Provider Monitor 公开地址</span><input name="providerMonitorPublicUrl" type="url" placeholder="https://monitor.example.com" value="${escapeHtml(settings.providerMonitorPublicUrl || '')}"></label>
     <label><span>充值入口有效期（分钟）</span><input name="rechargeLinkTtlMinutes" type="number" min="5" max="1440" value="${settings.rechargeLinkTtlMinutes || 60}"></label>
@@ -2589,6 +2590,7 @@ async function saveSystemSettings(eventOrForm) {
   try {
     const settings = await api('/api/settings', { method: 'PUT', body: {
       automationEnabled: form.elements.automationEnabled.checked,
+      requestLogSyncEnabled: form.elements.requestLogSyncEnabled.checked,
       allowPrivateNetworks: form.elements.allowPrivateNetworks.checked,
       providerMonitorPublicUrl: form.elements.providerMonitorPublicUrl.value.trim(),
       rechargeLinkTtlMinutes: Number(form.elements.rechargeLinkTtlMinutes.value),
