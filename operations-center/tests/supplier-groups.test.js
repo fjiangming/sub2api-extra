@@ -22,6 +22,21 @@ test('supplier matching fingerprints are identical across services and never acc
   assert.equal(keyIdentity('sk-1234...567890123456789'), null);
 });
 
+test('masked upstream keys can use one unique provider/name fallback without inventing a group', () => {
+  const upstream = { items: [{ id: 'masked', name: 'Masked API', complete: true, accountCovered: true, keys: [{
+    id: 'remote-1', name: 'gptpro-key', identity: null, groupRef: '42', groupName: 'GPT Pro',
+    cost: 10, upstreamAmount: 10, requests: 2, complete: true, reasons: []
+  }] }] };
+  const source = { complete: true, accounts: [{ id: '1', name: 'https://masked.example/--gptpro-key', identity: null, stable: true }],
+    usage: [{ account_id: '1', group_id: '9', group_name: '主站', amount: '12', requests: '2' }] };
+  const report = buildGroupReport(upstream, source, { aliases: {}, alert: {} }, '2026-11-25', new Date().toISOString());
+  assert.equal(report.mappings[0].matched, true);
+  assert.equal(report.mappings[0].method, '简称包含');
+  assert.match(report.mappings[0].reason, /Key 名称/);
+  assert.equal(report.groups[0].main, 12);
+  assert.equal(report.groups[0].upstream, 10);
+});
+
 test('real SQL groups all accounts by upstream group without account membership multiplication', async t => {
   const f = await fixture(t), r = await f.service.getReport({ date: f.date });
   assert.equal(r.summary.groupCount, 6); assert.equal(r.summary.accountCount, 10); assert.equal(r.summary.issueCount, 3);

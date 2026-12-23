@@ -15,6 +15,22 @@ const uniqueAccounts = accounts => {
 };
 const groupId = (provider, group) => crypto.createHash('sha256').update(JSON.stringify([provider, group])).digest('hex').slice(0, 32);
 
+// Some upstream APIs expose only a masked token after the initial sync. A
+// unique Key name is a conservative fallback for those rows; identity
+// matching remains authoritative whenever it is available.
+function accountNameHints(value) {
+  const raw = String(value || '').normalize('NFKC').trim();
+  const suffix = raw.split(/--+/u).pop().trim();
+  return unique([norm(raw), norm(suffix), norm(suffix.replace(/^.*[/:]/u, ''))].filter(Boolean));
+}
+
+function nameTargetMatches(account, key) {
+  const keyName = norm(key.name);
+  if (!keyName || keyName.length < 4 || key.identity || key.groupRef === null) return false;
+  return accountNameHints(account.name).some(hint => hint === keyName || hint.includes(keyName) ||
+    (hint.length >= 4 && keyName.includes(hint)));
+}
+
 function sameValue(left, right) {
   return left === right || (left !== null && right !== null && Number.isFinite(Number(left)) &&
     Number.isFinite(Number(right)) && new Decimal(left).eq(right));
@@ -90,7 +106,19 @@ function buildGroupReport(upstream, source, settings, date, at) {
     const name = norm(account.name);
     const full = names.filter(p => p.full.length >= 2 && name.includes(p.full)).map(p => p.provider);
     const candidates = full.length ? full : names.filter(p => p.aliases.some(alias => name.includes(alias))).map(p => p.provider);
-    const targets = (keyTargets.get(account.identity) || []).filter(t => candidates.some(p => p.id === t.provider.id));
+    const identityTargets = (keyTargets.get(account.identity) || []).filter(t => candidates.some(p => p.id === t.provider.id));
+    // If the identity was not returned by the upstream directory, use a
+    // unique Key-name match inside the already selected supplier candidates.
+    // A known identity collision is never overridden by this fallback.
+    const nameTargets = identityTargets.length || (account.identity && keyTargets.has(account.identity)) ? [] :
+      normalized.items.filter(provider => candidates.some(p => p.id === provider.id)).flatMap(provider =>
+        provider.keys.filter(key => nameTargetMatches(account, key)).map(key => ({
+          provider,
+          group: groups.get(groupId(provider.id, key.groupRef)),
+          key: groups.get(groupId(provider.id, key.groupRef))?.keys.find(item => item.id === key.id)
+        }))
+      );
+    const targets = identityTargets.length ? identityTargets : nameTargets;
     const usage = usageByAccount.get(account.id) || [];
     const main = total(usage, 'amount');
     const mapping = { id: account.id, name: account.name, status: account.status, deleted: account.deleted,
@@ -100,7 +128,7 @@ function buildGroupReport(upstream, source, settings, date, at) {
       matched: false, historyVerified: account.stable === true, method: full.length ? '完整名称' : '简称包含' };
     if (candidates.length === 1) Object.assign(mapping, { providerId: candidates[0].id, providerName: candidates[0].name });
     if (!candidates.length) mapping.reason = '名称未匹配供应商';
-    else if (!targets.length) mapping.reason = candidates.length > 1 ? '供应商候选不唯一，Key 未能核验' : '完整 Key 未匹配';
+    else if (!targets.length) mapping.reason = candidates.length > 1 ? '供应商候选不唯一，Key 未能核验' : '完整 Key 或名称未匹配';
     else if (targets.length > 1) mapping.reason = 'Key 对应多个供应商或当日上游分组';
     else if (!targets[0].group) mapping.reason = targets[0].key.upstream === 0
       ? 'Key 已核验零消费，历史上游分组未观察' : 'Key 已核验，历史上游分组未定位';
@@ -108,7 +136,7 @@ function buildGroupReport(upstream, source, settings, date, at) {
       const target = targets[0];
       Object.assign(mapping, { matched: true, providerId: target.provider.id, providerName: target.provider.name,
         groupId: target.group.id, groupName: target.group.name, keyId: target.key.id, maskedKey: target.key.maskedKey,
-        reason: account.stable ? '名称与完整 Key 指纹交叉核验唯一'
+        reason: account.stable ? (identityTargets.length ? '名称与完整 Key 指纹交叉核验唯一' : '供应商与上游 Key 名称唯一匹配')
           : '当前分组已唯一定位；当日账号身份发生变化或缺少有效历史依据，全天消费归属待核对' });
       target.key.accounts.push(mapping);
       if (!account.stable) {

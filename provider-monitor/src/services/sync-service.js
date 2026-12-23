@@ -692,12 +692,41 @@ class SyncService {
     const seen = [];
     const existingByRemoteId = this.db.prepare(`
       SELECT remote_id, status, primary_group_ref, backup_group_ref, unlimited,
-        quota_limit, quota_used, quota_remaining, currency, expires_at, last_used_at
+        quota_limit, quota_used, quota_remaining, currency, expires_at, last_used_at,
+        metadata_json
       FROM remote_keys WHERE connection_id = ?
     `).all(connectionId).reduce(
       (map, row) => map.set(String(row.remote_id), row),
       new Map()
     );
+    // Older builds could overwrite a learned identity with an empty metadata
+    // object. Keep a bounded recovery path for rows whose asset audit still
+    // contains the last known identity; normal sync data remains authoritative.
+    const recovery = new Map();
+    const missing = keys.filter(key => {
+      const existing = existingByRemoteId.get(String(key.remoteId));
+      let metadata = {};
+      try { metadata = JSON.parse(existing?.metadata_json || '{}'); } catch { /* ignore malformed legacy metadata */ }
+      return existing && !metadata?.costKeyIdentity && !key.metadata?.costKeyIdentity;
+    });
+    if (missing.length) {
+      const auditRows = this.db.prepare(`
+        SELECT asset_id, remote_id, before_json
+        FROM asset_change_events
+        WHERE connection_id = ? AND asset_type = 'key'
+        ORDER BY detected_at DESC, id DESC LIMIT 5000
+      `).all(connectionId);
+      const wanted = new Set(missing.flatMap(key => [String(key.remoteId), existingByRemoteId.get(String(key.remoteId))?.id]));
+      for (const row of auditRows) {
+        const references = [row.remote_id, row.asset_id].filter(value => value != null).map(String);
+        const reference = references.find(value => wanted.has(value));
+        if (!reference || recovery.has(reference)) continue;
+        try {
+          const identity = JSON.parse(row.before_json || '{}')?.metadata?.costKeyIdentity;
+          if (/^[a-f0-9]{64}$/.test(identity || '')) recovery.set(reference, identity);
+        } catch { /* ignore malformed audit rows */ }
+      }
+    }
     const statement = this.db.prepare(`
       INSERT INTO remote_keys(
         id, connection_id, remote_account_id, remote_id, name, masked_key, status,
@@ -718,6 +747,25 @@ class SyncService {
     for (const key of keys) {
       const remoteId = String(key.remoteId);
       const existing = existingByRemoteId.get(remoteId);
+      let existingMetadata = {};
+      try {
+        const parsed = JSON.parse(existing?.metadata_json || '{}');
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) existingMetadata = parsed;
+      } catch { /* keep an empty metadata object for legacy rows */ }
+      // Many upstream token APIs only return a masked token after the first
+      // successful sync.  Never erase the stable identity we learned while a
+      // full token was available; doing so makes the operations center lose
+      // the account-to-Key mapping on the next scheduled sync.  A newly
+      // observed full token still replaces the old identity, which preserves
+      // correct rotation semantics.
+      const observedIdentity = costKeyIdentity(key.maskedKey) || key.metadata?.costKeyIdentity || null;
+      const costIdentity = observedIdentity || existingMetadata.costKeyIdentity ||
+        recovery.get(remoteId) || recovery.get(existing?.id) || null;
+      const metadata = {
+        ...existingMetadata,
+        ...(key.metadata || {}),
+        costKeyIdentity: costIdentity
+      };
       const preserveUsage = Boolean(key.metadata?.usageError && existing);
       const preserveBilling = Boolean(key.metadata?.billingError && existing);
       seen.push(remoteId);
@@ -742,8 +790,7 @@ class SyncService {
         preserveUsage ? existing.currency : key.quota?.currency || null,
         preserveUsage ? existing.expires_at : key.expiresAt || null,
         preserveUsage ? existing.last_used_at : key.lastUsedAt || null,
-        stringifyJson({ ...(key.metadata || {}), costKeyIdentity:
-          costKeyIdentity(key.maskedKey) || key.metadata?.costKeyIdentity || null }),
+        stringifyJson(metadata),
         capturedAt,
         capturedAt
       );

@@ -631,12 +631,13 @@ test('ordinary supplier synchronization records complete-key fingerprints before
   const f = createTestContext(); t.after(() => f.cleanup()); const providers = new ProviderRepository(f.db, f.config);
   const provider = providers.create({ name: 'New API', adapterType: 'new-api', baseUrl: 'https://synthetic.example', authMode: 'system_token', credentials: { systemToken: 'synthetic' } });
   const secret = 'sk-synthetic-group-key-001122334455';
+  let exposeSecret = true;
   const sync = new SyncService({ ...f, providers, http: { async requestJson(input) {
     const url = new URL(input); let data;
     if (url.pathname === '/api/status') data = { quota_per_unit: 1000 };
     else if (url.pathname === '/api/user/self') data = { id: 7, username: 'synthetic', quota: 0, used_quota: 0, status: 1 };
     else if (url.pathname === '/api/user/self/groups') data = { premium: { ratio: 1 } };
-    else if (url.pathname.startsWith('/api/token')) data = { total: 1, items: [{ id: 123, name: 'Synthetic', key: secret, group: 'premium', status: 1 }] };
+    else if (url.pathname.startsWith('/api/token')) data = { total: 1, items: [{ id: 123, name: 'Synthetic', key: exposeSecret ? secret : 'sk-s...4455', group: 'premium', status: 1 }] };
     else if (url.pathname === '/api/log/self/stat') data = { quota: 0 };
     else data = { total: 0, items: [] };
     return { data: { success: true, data } };
@@ -644,6 +645,14 @@ test('ordinary supplier synchronization records complete-key fingerprints before
   const result = await sync.run(provider.id); assert.equal(result.status, 'succeeded');
   const row = f.db.prepare('SELECT * FROM remote_keys WHERE connection_id=?').get(provider.id);
   assert.equal(JSON.parse(row.metadata_json).costKeyIdentity, costKeyIdentity(secret)); assert(!JSON.stringify(row).includes(secret));
+  f.db.prepare('INSERT INTO asset_change_events(id,connection_id,asset_type,asset_id,remote_id,change_type,severity,before_json,after_json,detected_at) VALUES(?,?,?,?,?,?,?,?,?,?)')
+    .run('recovery-event', provider.id, 'key', row.id, row.remote_id, 'updated', 'warning',
+      JSON.stringify({ metadata: { costKeyIdentity: costKeyIdentity(secret) } }), '{}', '2026-11-25T00:01:00.000Z');
+  f.db.prepare('UPDATE remote_keys SET metadata_json=? WHERE id=?').run('{}', row.id);
+  exposeSecret = false;
+  await sync.run(provider.id);
+  const maskedRow = f.db.prepare('SELECT * FROM remote_keys WHERE connection_id=?').get(provider.id);
+  assert.equal(JSON.parse(maskedRow.metadata_json).costKeyIdentity, costKeyIdentity(secret));
 });
 
 test('group integration endpoint requires its token and rejects ranges without querying suppliers', async t => {
