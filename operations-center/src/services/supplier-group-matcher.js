@@ -26,9 +26,13 @@ function accountNameHints(value) {
 
 function nameTargetMatches(account, key) {
   const keyName = norm(key.name);
-  if (!keyName || keyName.length < 4 || key.identity || key.groupRef === null) return false;
+  // A missing main-site identity is common when credentials are stored behind
+  // an adapter. In that case an upstream identity is still safe to pair with
+  // one unique Key name; when both identities exist, the fingerprint remains
+  // authoritative and this fallback must not override a mismatch.
+  if (!keyName || keyName.length < 3 || (key.identity && account.identity) || key.groupRef === null) return false;
   return accountNameHints(account.name).some(hint => hint === keyName || hint.includes(keyName) ||
-    (hint.length >= 4 && keyName.includes(hint)));
+    (keyName.length >= 4 && hint.length >= 4 && keyName.includes(hint)));
 }
 
 function sameValue(left, right) {
