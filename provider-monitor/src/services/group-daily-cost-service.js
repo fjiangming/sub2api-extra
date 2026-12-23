@@ -74,6 +74,7 @@ class GroupDailyCostService {
     const { query, settings, periods } = this.dailyCosts.grossProfit.dailyCostOptions(input);
     if (query.from !== query.to || settings.currency !== 'CNY') throw new AppError('INVALID_REQUEST', 'One CNY finance day is required', { status: 400 });
     const archive = input.archive === '1' && !this.allowed(query.from, query.timezone, false), period = periods[0];
+    const forceLive = input.refresh === '1' || input.refresh === true;
     const connections = this.db.prepare('SELECT id,name FROM provider_connections WHERE enabled=1 ORDER BY id LIMIT 501').all();
     if (connections.length > 500) throw new AppError('SOURCE_LIMIT', 'Too many enabled suppliers', { status: 503 });
     const queue = archive ? 'archive' : 'live';
@@ -105,7 +106,7 @@ class GroupDailyCostService {
             const configKey = canFetch ? this.configKey(this.providers.get(connection.id, { forAdapter: true })) : null;
             const archived = cached?._archived === true;
             const age = this.now().getTime() - Date.parse(row?.fetched_at);
-            const liveCacheFresh = !archive && this.liveCacheMs > 0 && age >= 0 && age < this.liveCacheMs;
+            const liveCacheFresh = !forceLive && !archive && this.liveCacheMs > 0 && age >= 0 && age < this.liveCacheMs;
             if (cached && (!canFetch || (cached._configKey === configKey && (archive || cached._settingsKey === digest(settings)) &&
                 ((archive && archived && cached.complete) || liveCacheFresh)))) {
               items.push({ ...cached, cached: true }); continue;

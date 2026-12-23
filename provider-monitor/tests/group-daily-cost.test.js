@@ -69,6 +69,20 @@ test('daily upstream group reads use actual historical groups and verified accou
   assert.notEqual(refreshed.cached, true); assert(f.calls.length > calls);
 });
 
+test('explicit refresh bypasses a configured live group cache', async t => {
+  const f = fixture(t);
+  f.service.liveCacheMs = 60000;
+  const first = await f.service.report(query);
+  assert.equal(first.items[0].cached, undefined);
+  const calls = f.calls.length;
+  const cached = await f.service.report(query);
+  assert.equal(cached.items[0].cached, true);
+  assert.equal(f.calls.length, calls);
+  const refreshed = await f.service.report({ ...query, refresh: '1' });
+  assert.notEqual(refreshed.items[0].cached, true);
+  assert(f.calls.length > calls);
+});
+
 test('account group summary independently verifies an oversized day and does not allocate it to a missing key', async t => {
   const f = fixture(t), state = f.states[0], request = f.http.requestJson;
   Object.assign(state, { amount: 1202.52281101, requests: 410779,

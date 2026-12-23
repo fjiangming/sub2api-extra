@@ -285,7 +285,10 @@ const CostAccountingUi = (() => {
       q('[data-dialog]').scrollTop = 0;
       const request = state.dialogRequest, controller = new AbortController(); state.providerGroupController = controller;
       const params = { date: detail.date, providerId: detail.provider.id, view: detail.view, page: detail.page, pageSize: 20,
-        ...(detail.view === 'accounts' ? { groupId: detail.groupId } : {}) };
+        // The supplier-group drawer is an operator-initiated read. Ask the
+        // backend and Provider Monitor to bypass same-day report caches;
+        // historical dates remain archive-only regardless of this flag.
+        refresh: '1', ...(detail.view === 'accounts' ? { groupId: detail.groupId } : {}) };
       try {
         const report = await h.api(`/api/cost-analysis/supplier-groups?${new URLSearchParams(params)}`, { signal: controller.signal });
         if (!state.active || !h.isActive() || request !== state.dialogRequest || !q('[data-dialog]').open) return;

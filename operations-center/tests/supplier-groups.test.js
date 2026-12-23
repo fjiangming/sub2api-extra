@@ -112,6 +112,15 @@ test('real SQL groups all accounts by upstream group without account membership 
   assert(f.queries.every(sql => /^(SELECT|WITH|BEGIN|SET LOCAL|COMMIT|ROLLBACK)/.test(sql)));
 });
 
+test('explicit same-day refresh bypasses the operations-center report snapshot', async t => {
+  const f = await fixture(t);
+  await f.service.getReport({ date: f.date });
+  const calls = f.controls.calls.length;
+  const refreshed = await f.service.getReport({ date: f.date, refresh: '1' });
+  assert.equal(refreshed.source, 'live');
+  assert.equal(f.controls.calls.length, calls + 1);
+});
+
 test('identical upstream rows for one key are canonicalized once', () => {
   const row = { id: 'k1', identity: 'a'.repeat(64), groupRef: 'claude', cost: 12, upstreamAmount: 12, requests: 4 };
   const keys = canonicalizeKeys([row, { ...row }]);

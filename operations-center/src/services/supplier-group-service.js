@@ -9,7 +9,8 @@ const { buildGroupReport, total, canonicalizeKeys, canonicalizeUpstream } = requ
 const querySchema = z.object({ date: z.string().optional(), start: z.string().optional(), end: z.string().optional(),
   providerId: z.string().max(200).optional(), groupId: z.string().regex(/^[a-f0-9]{32}$/).optional(),
   keyId: z.string().max(200).optional(), view: z.enum(['groups', 'mapping', 'pending', 'accounts', 'keys', 'local', 'daily']).default('groups'),
-  issuesOnly: z.enum(['0', '1']).default('1'), page: z.coerce.number().int().min(1).max(100000).default(1),
+  issuesOnly: z.enum(['0', '1']).default('1'), refresh: z.enum(['0', '1']).default('0'),
+  page: z.coerce.number().int().min(1).max(100000).default(1),
   pageSize: z.coerce.number().int().min(1).max(100).default(20) });
 const settingsSchema = z.object({ aliases: z.record(z.string().min(1).max(200), z.array(z.string().trim().min(2).max(120)).max(20)),
   alert: z.object({ enabled: z.boolean(), amount: z.number().finite().min(0).max(1000000), percent: z.number().finite().min(0).max(1000) }),
@@ -492,7 +493,10 @@ class SupplierGroupService {
     if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !day.isValid || day.toISODate() !== date || date > today) throw new AppError('INVALID_DATE_RANGE', '消费日期无效或晚于今天', { status: 400 });
     const scope = this.scope(), settings = this.store.settings(scope);
     let report = this.store.get(scope, date), stale = false, warning = null;
-    if (date === today && (!report || Date.parse(report.computedAt) < this.now().getTime() - 60000 || JSON.stringify(report.policy) !== JSON.stringify(settings))) {
+    // A manual refresh is an explicit live-read contract. Keep the short
+    // report cache for background polls, but never let an operator refresh
+    // display a same-day supplier snapshot that may already be stale.
+    if (date === today && (query.refresh === '1' || !report || Date.parse(report.computedAt) < this.now().getTime() - 60000 || JSON.stringify(report.policy) !== JSON.stringify(settings))) {
       try { report = await this.collect(date, { accessToken }); }
       catch (error) { if (!report) throw error; stale = true; warning = '本次刷新失败，显示上次快照，差额暂不核定'; }
     }

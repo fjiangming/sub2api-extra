@@ -91,14 +91,14 @@ const SupplierGroupUi = (() => {
         `<div class="accounting-subtabs supplier-group-tabs" role="tablist" aria-label="分组明细">${tabs.map(([id, text]) => `<button type="button" role="tab" id="sg-detail-tab-${id}" aria-controls="sg-detail-panel" aria-selected="${state.detail === id}" tabindex="${state.detail === id ? 0 : -1}" data-sg-detail="${id}">${text}</button>`).join('')}</div><section id="sg-detail-panel" role="tabpanel" aria-labelledby="sg-detail-tab-${state.detail}">${content}</section>`;
     }
     function schedule() { clearTimeout(state.timer); if (state.active && h.isActive() && !document.hidden) state.timer = setTimeout(() => {
-      if (q('[data-sg-dialog]').open) return schedule(); load().catch(() => {});
+      if (q('[data-sg-dialog]').open) return schedule(); load({ refresh: false }).catch(() => {});
     }, 60000); }
-    async function load() {
+    async function load({ refresh = true } = {}) {
       state.active = true; clearTimeout(state.timer); state.controller?.abort(); state.controller = new AbortController(); const request = ++state.request;
       const outerEnd = h.query().end;
       if (outerEnd !== state.outerEnd) { state.outerEnd = outerEnd; state.date = outerEnd || ''; state.groupId = ''; state.page = 1; }
       const params = { ...(state.date ? { date: state.date } : {}), providerId: state.providerId, view: state.groupId ? state.detail : state.view,
-        ...(state.groupId ? { groupId: state.groupId } : {}), page: state.page, pageSize: 20, issuesOnly: state.issuesOnly ? '1' : '0' };
+        ...(refresh ? { refresh: '1' } : {}), ...(state.groupId ? { groupId: state.groupId } : {}), page: state.page, pageSize: 20, issuesOnly: state.issuesOnly ? '1' : '0' };
       const selection = JSON.stringify([params.date, params.providerId, params.view, params.groupId, params.page, params.issuesOnly]);
       if (selection !== state.selection) {
         state.report = null; state.selection = selection;
@@ -185,7 +185,7 @@ const SupplierGroupUi = (() => {
       } catch (error) { const node = form.querySelector('[data-sg-save-error]'); node.hidden = false; node.textContent = error.message; }
       finally { state.saving = false; button.disabled = false; }
     });
-    document.addEventListener('visibilitychange', () => { if (document.hidden) clearTimeout(state.timer); else if (state.active && h.isActive()) load(); });
+    document.addEventListener('visibilitychange', () => { if (document.hidden) clearTimeout(state.timer); else if (state.active && h.isActive()) load({ refresh: true }); });
     return { load, leave, state };
   }
   return { create };
