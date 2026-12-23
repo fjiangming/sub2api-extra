@@ -50,6 +50,18 @@ test('missing main-site identity can use a unique upstream Key name', () => {
   assert.equal(report.groups[0].main, 3);
 });
 
+test('stale main-site identity can use a unique upstream Key name when no fingerprint exists', () => {
+  const upstream = { items: [{ id: 'named', name: 'Named API', complete: true, accountCovered: true, keys: [{
+    id: 'remote-1', name: 'kimi', identity: 'a'.repeat(64), groupRef: '42', groupName: 'Kimi',
+    cost: 2, upstreamAmount: 2, requests: 1, complete: true, reasons: []
+  }] }] };
+  const source = { complete: true, accounts: [{ id: '1', name: 'https://named.example/--kimi', identity: 'b'.repeat(64), stable: true }],
+    usage: [{ account_id: '1', group_id: '9', group_name: '主站', amount: '3', requests: '1' }] };
+  const report = buildGroupReport(upstream, source, { aliases: {}, alert: {} }, '2026-11-25', new Date().toISOString());
+  assert.equal(report.mappings[0].matched, true);
+  assert.equal(report.mappings[0].groupName, 'Kimi');
+});
+
 test('real SQL groups all accounts by upstream group without account membership multiplication', async t => {
   const f = await fixture(t), r = await f.service.getReport({ date: f.date });
   assert.equal(r.summary.groupCount, 6); assert.equal(r.summary.accountCount, 10); assert.equal(r.summary.issueCount, 3);

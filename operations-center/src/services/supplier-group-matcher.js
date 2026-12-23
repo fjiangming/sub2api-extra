@@ -26,11 +26,11 @@ function accountNameHints(value) {
 
 function nameTargetMatches(account, key) {
   const keyName = norm(key.name);
-  // A missing main-site identity is common when credentials are stored behind
-  // an adapter. In that case an upstream identity is still safe to pair with
-  // one unique Key name; when both identities exist, the fingerprint remains
-  // authoritative and this fallback must not override a mismatch.
-  if (!keyName || keyName.length < 3 || (key.identity && account.identity) || key.groupRef === null) return false;
+  // A missing or stale main-site identity is common when credentials are
+  // rotated behind an adapter. The caller already disables this fallback when
+  // the account identity exists in the upstream directory, so a unique name
+  // match is safe here and keeps deleted/rotated identity rows reviewable.
+  if (!keyName || keyName.length < 3 || key.groupRef === null) return false;
   return accountNameHints(account.name).some(hint => hint === keyName || hint.includes(keyName) ||
     (keyName.length >= 4 && hint.length >= 4 && keyName.includes(hint)));
 }
