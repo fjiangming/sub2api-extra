@@ -143,20 +143,60 @@ function parseReportInput(input, config) {
   return { range, granularity, currency };
 }
 
+function profitMargin(profit, siteConsumption) {
+  return profit != null && siteConsumption > 0
+    ? new Decimal(profit).div(siteConsumption).times(100).toDecimalPlaces(2).toNumber() : null;
+}
+
+function dailyProfitRow(row, poolMaintenanceCost) {
+  const { siteConsumption, supplierConsumption, lotteryReward } = row;
+  const complete = row.complete === true && siteConsumption != null && supplierConsumption != null &&
+    lotteryReward != null && poolMaintenanceCost != null;
+  const profit = complete ? new Decimal(siteConsumption).minus(supplierConsumption)
+    .minus(poolMaintenanceCost).minus(lotteryReward).toDecimalPlaces(8).toNumber() : null;
+  return { ...row, poolMaintenanceCost, complete, profit, margin: profitMargin(profit, siteConsumption) };
+}
+
+function supplierDay(item, selfIds) {
+  const amount = value => (typeof value === 'number' || typeof value === 'string') &&
+    value !== '' && new Decimal(value).isFinite() && new Decimal(value).gte(0);
+  const providers = (Array.isArray(item.providers) ? item.providers : []).map(({ selfManaged, ...provider }) =>
+    selfIds.has(provider.id) ? { ...provider, selfManaged: true } : provider);
+  const unique = providers.length > 0 && providers.every(provider => typeof provider.id === 'string' && provider.id.trim()) &&
+    new Set(providers.map(provider => provider.id)).size === providers.length;
+  const verified = provider => provider.complete === true && amount(provider.cost);
+  const sum = rows => rows.reduce((total, provider) => total.plus(provider.cost), new Decimal(0));
+  const complete = item.complete === true && amount(item.cost) && unique && providers.every(verified) &&
+    sum(providers).minus(item.cost).abs().lte('0.00000001');
+  const monitoredTotals = { complete, cost: complete ? new Decimal(item.cost).toDecimalPlaces(8).toNumber() : null,
+    requests: item.requests ?? null };
+  const external = providers.filter(provider => !provider.selfManaged);
+  if (external.length === providers.length) return { date: item.date, ...monitoredTotals, providers };
+
+  // Keep the original monitor totals for archive validation. Only explicitly self-managed
+  // accounts may lack a valuation; a contradictory or incomplete external total stays unknown.
+  const missing = provider => provider.complete === false && provider.cost === null;
+  const partial = unique && !item.inconsistent && item.complete === false && item.cost === null &&
+    providers.some(missing) && providers.every(provider => verified(provider) || missing(provider));
+  const externalComplete = complete || (partial && external.every(verified));
+  if (!complete && !partial) monitoredTotals.inconsistent = true;
+  return { date: item.date, providers, monitoredTotals, complete: externalComplete,
+    cost: externalComplete ? sum(external).toDecimalPlaces(8).toNumber() : null,
+    requests: external.every(provider => Number.isSafeInteger(provider.requests))
+      ? external.reduce((total, provider) => total + provider.requests, 0) : null };
+}
+
 function dailyProfitReport(items, { range, currency, timezone, granularity = 'day', generatedAt = new Date().toISOString() }, notices = []) {
-  // Keep archived rows forward-compatible: reports produced before the lottery
-  // field existed are treated as having no identifiable reward for that day and
-  // are queued for a background refresh by DailyProfitService.
-  const normalizedItems = items.map(row => ({ lotteryReward: 0, ...row }));
+  const normalizedItems = items.map(row => ({ lotteryReward: 0, poolMaintenanceCost: 0, ...row }));
   const sum = (rows, key) => rows.every(row => row[key] != null)
     ? rows.reduce((total, row) => total.plus(row[key]), new Decimal(0)).toDecimalPlaces(8).toNumber() : null;
   const totals = rows => {
     const siteConsumption = sum(rows, 'siteConsumption');
     const lotteryReward = sum(rows, 'lotteryReward');
     const profit = sum(rows, 'profit');
-    return { siteConsumption, supplierConsumption: sum(rows, 'supplierConsumption'), lotteryReward, profit,
-      margin: profit != null && siteConsumption > 0
-        ? new Decimal(profit).div(siteConsumption).times(100).toDecimalPlaces(2).toNumber() : null };
+    return { siteConsumption, supplierConsumption: sum(rows, 'supplierConsumption'),
+      poolMaintenanceCost: sum(rows, 'poolMaintenanceCost'), lotteryReward, profit,
+      margin: profitMargin(profit, siteConsumption) };
   };
   const buckets = new Map();
   for (const row of normalizedItems) {
@@ -489,12 +529,13 @@ class CostAnalysisService {
     };
   }
 
-  async getDailyProfit(input = {}, { accessToken = null, supplierReader = null, signal = null } = {}) {
+  async getDailyProfit(input = {}, { accessToken = null, supplierReader = null, supplyPolicy = {}, signal = null } = {}) {
     const { range, currency, granularity } = parseReportInput(input, this.config);
     const [site, supplier, lottery] = await Promise.all([
       this.#dailyBalanceConsumption(range, currency),
-      currency === 'CNY' ? this.#supplierDailyCosts(range, currency, accessToken, input.refresh === '1' || input.refresh === true, supplierReader, signal) :
-        { items: [], notice: '主站消费没有币种字段，每日真实收入仅适用于 CNY。' },
+      currency !== 'CNY' ? { items: [], notice: '主站消费没有币种字段，每日真实收入仅适用于 CNY。' } :
+        supplyPolicy.selfOnly ? { items: [] } : this.#supplierDailyCosts(range, currency, accessToken,
+          input.refresh === '1' || input.refresh === true, supplierReader, signal, new Set(supplyPolicy.selfProviderIds)),
       currency === 'CNY' ? this.#dailyLotteryRewards(range) :
         { rows: [], notice: '抽奖奖励扣除仅适用于 CNY。' }
     ]);
@@ -504,7 +545,8 @@ class CostAnalysisService {
     const items = [];
     for (let date = range.start; date <= range.end; date = addUtcDays(date, 1)) {
       const usage = siteByDate.get(date);
-      const upstream = supplierByDate.get(date);
+      const upstream = currency === 'CNY' && supplyPolicy.selfOnly
+        ? { complete: true, cost: 0, requests: 0, selfOnly: true } : supplierByDate.get(date);
       const lotteryRow = lotteryByDate.get(date);
       const siteComplete = currency === 'CNY' && usage?.complete === true;
       const supplierComplete = upstream?.complete === true;
@@ -512,13 +554,11 @@ class CostAnalysisService {
       const siteConsumption = siteComplete ? new Decimal(usage.site_consumption).toDecimalPlaces(8).toNumber() : null;
       const supplierConsumption = supplierComplete ? upstream.cost : null;
       const lotteryReward = lotteryComplete ? new Decimal(lotteryRow.lottery_reward).toDecimalPlaces(8).toNumber() : null;
-      const profit = siteComplete && supplierComplete && lotteryComplete
-        ? new Decimal(siteConsumption).minus(supplierConsumption).minus(lotteryReward).toDecimalPlaces(8).toNumber() : null;
       const accountingSource = this.accounting ? await this.accounting.collectDay(date) : undefined;
-      items.push({ date, siteConsumption, supplierConsumption, lotteryReward, profit,
+      items.push(dailyProfitRow({ date, siteConsumption, supplierConsumption, lotteryReward,
         ...(accountingSource ? { accountingSource } : {}),
-        margin: profit != null && siteConsumption > 0
-          ? new Decimal(profit).div(siteConsumption).times(100).toDecimalPlaces(2).toNumber() : null,
+        ...(upstream?.selfOnly ? { selfOnly: true } : {}),
+        ...(upstream?.monitoredTotals ? { monitoredTotals: upstream.monitoredTotals } : {}),
         siteRequests: usage ? number(usage.site_requests) : null,
         supplierRequests: upstream?.requests ?? null,
         siteComplete, supplierComplete, lotteryComplete, complete: siteComplete && supplierComplete && lotteryComplete,
@@ -528,7 +568,7 @@ class CostAnalysisService {
           ...(lottery.notice ? [lottery.notice] : [])],
         status: currency !== 'CNY' ? 'unsupported_currency' :
           !siteComplete ? 'site_incomplete' : !supplierComplete ? 'supplier_incomplete' : !lotteryComplete ? 'lottery_incomplete' : 'complete'
-      });
+      }, currency === 'CNY' ? 0 : null));
     }
     return dailyProfitReport(items, { range, currency, granularity, timezone: this.config.financeTimezone }, [
         ...(site.notice ? ['主站消费无法核验，请检查用量表、明细覆盖和所选币种。'] : []),
@@ -585,7 +625,7 @@ class CostAnalysisService {
     return { date, provider };
   }
 
-  async #supplierDailyCosts(range, currency, accessToken, refresh = false, supplierReader = null, signal = null) {
+  async #supplierDailyCosts(range, currency, accessToken, refresh, supplierReader, signal, selfIds) {
     const items = [];
     const failures = [];
     try {
@@ -602,17 +642,7 @@ class CostAnalysisService {
               !Array.isArray(report.items) || report.items.length !== 1 || report.items[0]?.date !== date) {
             throw new AppError('PROVIDER_MONITOR_INVALID_DAILY_COSTS', 'invalid supplier report');
           }
-          const item = report.items[0];
-          const amount = (value) => (typeof value === 'number' || typeof value === 'string') &&
-            value !== '' && new Decimal(value).isFinite() && new Decimal(value).gte(0);
-          const providers = Array.isArray(item.providers) ? item.providers : [];
-          const ids = new Set(providers.map((provider) => provider.id));
-          const complete = item.complete === true && amount(item.cost) && providers.length > 0 &&
-            ids.size === providers.length && providers.every((provider) => provider.complete === true && amount(provider.cost)) &&
-            providers.reduce((total, provider) => total.plus(provider.cost), new Decimal(0))
-              .minus(item.cost).abs().lte('0.00000001');
-          items.push({ date: item.date, complete, cost: complete ? new Decimal(item.cost).toDecimalPlaces(8).toNumber() : null,
-            requests: item.requests, providers });
+          items.push(supplierDay(report.items[0], selfIds));
           consecutiveFailures = 0;
         } catch (error) {
           failures.push({ date, notice: supplierCostFailure(error, currency) });
@@ -809,7 +839,7 @@ class CostAnalysisService {
         '支出按手工台账的发生日期归集；不同币种不会自动换算。',
         '利润为总收入减手工支出，不包含税费，也不扣除退款估算。',
         '用户总余额是当前未删除用户的 balance 合计并排除 ID 1；实际利润为利润减用户总余额，余额是当前快照且不随查询日期回溯。',
-        '真实收入趋势与每日列表使用同一份数据：主站全部 usage_logs.actual_cost（排除 ID 1，包含订阅）减已启用定时检查供应商的账号日消费，再减当日充值抽奖奖励；不扣手工支出或当前余额，利润率以主站消费为分母。',
+        '消费毛利为主站全部 usage_logs.actual_cost（排除 ID 1，包含订阅）减外采供应商消费、号池维护支出和当日充值抽奖奖励；不扣其他手工支出或当前余额，毛利率以主站消费为分母。',
         '按资金时区每天 01:00 首次归档前一日，当天实时查询；历史重算复用原供应商消费、范围、倍率和汇率，更早消费缺口需从备份恢复。',
         '供应商汇总按完整历史充值倍率和配置汇率折算；缺失、异常或主站明细不完整时保持待核验，不以零成本推断利润；周期内任一天未知，趋势保留空缺。',
         '充值抽奖奖励按兑换记录的 used_at 资金日统计，奖励金额作为营销赠送成本从消费毛利和真实收入中扣除；旧日报会在升级后自动补算。',
@@ -983,6 +1013,7 @@ module.exports = {
   amountFromMinor,
   createPeriods,
   dailyProfitReport,
+  dailyProfitRow,
   parseAutomaticIncomeInput,
   parseAutomaticIncomeUserKey,
   parseReportInput,

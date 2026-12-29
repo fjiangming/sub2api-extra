@@ -5,6 +5,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const Decimal = require('decimal.js');
 const { DailyProfitStore } = require('../src/daily-profit-store');
 const { DailyProfitService } = require('../src/services/daily-profit-service');
 const { dailyProfitReport } = require('../src/services/cost-analysis-service');
@@ -67,6 +68,61 @@ function fixture(t, start = '2026-10-31T04:00:00Z') {
       store.finish(store.claim(service.scope()), { row, notices: [] });
     } };
 }
+
+test('pool costs overlay archived days, cached live and provider refresh exactly once without touching snapshots', async t => {
+  const f = fixture(t), yesterday = '2026-10-30', today = '2026-10-31';
+  f.reward(1.125);
+  f.seed(yesterday, { poolMaintenanceCost: 99, profit: -91.99999999, margin: -908.64 });
+  const before = f.store.list(f.service.scope(), yesterday, yesterday);
+  const costs = new Map([[yesterday, new Decimal('0.30')], [today, new Decimal('10.01')]]);
+  f.service.readPoolMaintenance = () => costs;
+  const query = { start: yesterday, end: today };
+  const first = await f.service.getDailyProfit(query);
+  assert.deepEqual(first.items.map(row => [row.date, row.poolMaintenanceCost, row.profit, row.margin]), [
+    [today, 10.01, -3.00999999, -29.73], [yesterday, 0.3, 6.70000001, 66.17]
+  ]);
+  const calls = f.supplierCalls.length;
+  for (const granularity of ['day', 'week', 'month', 'year']) {
+    const report = await f.service.getDailyProfit({ ...query, live: '0', granularity });
+    assert.equal(report.summary.poolMaintenanceCost, 10.31);
+    assert.equal(report.summary.profit, 3.69000002); assert.equal(report.summary.margin, 18.22);
+    assert.equal(report.completeSubtotal.profit, report.summary.profit);
+    assert.equal(report.periods.reduce((sum, period) => sum.plus(period.poolMaintenanceCost), new Decimal(0)).toNumber(), 10.31);
+  }
+  costs.set(today, new Decimal(0)); costs.set(yesterday, new Decimal(8));
+  const edited = await f.service.getDailyProfit({ ...query, poll: '1' });
+  assert.equal(edited.items[0].profit, 7.00000001);
+  const historical = await f.service.refreshProvider({ date: yesterday, providerId: 'p1' });
+  assert.equal(historical.row.profit, -0.99999999); assert.equal(historical.row.poolMaintenanceCost, 8);
+  assert.equal(f.supplierCalls.length, calls);
+  assert.deepEqual(f.store.list(f.service.scope(), yesterday, yesterday), before);
+  assert.deepEqual(f.store.jobs(f.service.scope(), yesterday, today), []);
+  costs.set(today, new Decimal(4));
+  assert.equal((await f.service.refreshProvider({ date: today, providerId: 'p1' })).row.profit, 3.00000001);
+  costs.clear();
+  assert.equal((await f.service.getDailyProfit({ ...query, live: '0' })).summary.profit, 14.00000002);
+});
+
+test('missing sources never produce a margin from known maintenance costs or a zero deduction on ledger failure', async t => {
+  const f = fixture(t), start = '2026-10-29', end = '2026-10-30';
+  f.seed(start, { siteConsumption: 0, profit: -2, margin: null });
+  f.seed(end, { complete: false, supplierConsumption: null, supplierComplete: false, status: 'supplier_incomplete' });
+  f.service.readPoolMaintenance = () => new Map([[start, new Decimal(50)], [end, new Decimal(100)]]);
+  const report = await f.service.getDailyProfit({ start, end, granularity: 'month' });
+  assert.equal(report.summary.poolMaintenanceCost, 150); assert.equal(report.summary.profit, null);
+  assert.equal(report.periods[0].profit, null); assert.equal(report.periods[0].margin, null);
+  assert.equal(report.completeSubtotal.poolMaintenanceCost, 50);
+  assert.equal(report.completeSubtotal.profit, -52); assert.equal(report.completeSubtotal.margin, null);
+  const future = await f.service.getDailyProfit({ start: '2026-11-01', end: '2026-11-01' });
+  assert.equal(future.summary.poolMaintenanceCost, null);
+  assert.equal((await f.service.getDailyProfit({ start, end, currency: 'USD' })).summary.poolMaintenanceCost, null);
+  f.service.readPoolMaintenance = () => { throw new Error('private storage diagnostics'); };
+  const failed = await f.service.getDailyProfit({ start, end: start });
+  assert.equal(failed.summary.poolMaintenanceCost, null);
+  assert.equal(failed.summary.profit, null); assert.equal(failed.summary.completeDays, 0);
+  assert.equal(failed.summary.supplierConsumption, 2); assert.equal(failed.items[0].status, 'pool_maintenance_incomplete');
+  assert.equal(failed.archive.pendingDays, 0); assert.doesNotMatch(JSON.stringify(failed), /private storage/);
+});
 
 test('history queries return immediately and recompute durable supplier snapshots without upstream backfill', async t => {
   const f = fixture(t);
@@ -379,6 +435,17 @@ test('missing older history stays unknown without authenticating or querying ups
   assert.equal(row.supplierConsumption, null);
   assert.equal(row.providers.length, 0);
   await assert.rejects(f.service.refreshProvider({ date, providerId: 'p1' }), { code: 'PROVIDER_NOT_ARCHIVED' });
+});
+
+test('a mixed archive retry cannot turn an inconsistent monitor total into a verified sum of account rows', async t => {
+  const f = fixture(t), date = '2026-10-30';
+  f.seed(date, { supplierConsumption: null, supplierComplete: false, complete: false, status: 'supplier_incomplete',
+    monitoredTotals: { complete: false, cost: null, inconsistent: true },
+    providers: [{ id: 'p1', complete: true, cost: 3 }, { id: 'self', selfManaged: true, complete: true, cost: 9 }] });
+  const read = t.mock.method(f.analysis, 'createSupplierDailyCostsReader');
+  const report = await f.service.calculateDay(date, null, { archivePreviousDay: true });
+  assert.equal(read.mock.callCount(), 0);
+  assert.equal(report.summary.profit, null); assert.equal(report.summary.supplierConsumption, null);
 });
 
 test('yesterday initial archive retries fill only missing accounts and never overwrite known costs', async t => {

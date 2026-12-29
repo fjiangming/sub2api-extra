@@ -154,6 +154,26 @@ class DailyProfitStore {
     return this.db.prepare('SELECT value FROM daily_profit_metadata WHERE scope=? AND key=?').get(scope, key)?.value;
   }
 
+  supplyPolicy(scope, date) {
+    const row = this.db.prepare(`SELECT value FROM daily_profit_metadata
+      WHERE scope=? AND key BETWEEN 'supply:' AND ? ORDER BY key DESC LIMIT 1`).get(scope, `supply:${date}`);
+    if (!row) return { from: null, selfOnly: false, selfProviderIds: [], version: null };
+    const { from, selfOnly, selfProviderIds, version } = JSON.parse(row.value);
+    return { from, selfOnly, selfProviderIds, version };
+  }
+
+  saveSupplyPolicy(scope, date, { selfOnly, selfProviderIds, version }, actor) {
+    return this.db.transaction(() => {
+      if (this.supplyPolicy(scope, date).version !== version) {
+        throw new AppError('SUPPLY_POLICY_CHANGED', '成本来源已变化，请刷新后重试', { status: 409 });
+      }
+      const entry = JSON.stringify({ selfOnly, selfProviderIds, from: date, version: crypto.randomUUID(),
+        actor: String(actor || 'administrator'), updatedAt: new Date(this.now()).toISOString() });
+      this.metadata(scope, `supply:${date}`, entry);
+      return this.supplyPolicy(scope, date);
+    })();
+  }
+
   close() { this.db?.close(); this.db = null; }
 }
 

@@ -90,8 +90,10 @@
 .accounting-tabs { display: flex; gap: 24px; border-bottom: 1px solid var(--line); margin-bottom: 18px; overflow-x: auto; }
 .accounting-tabs button { color: var(--muted); border: 0; border-bottom: 2px solid transparent; background: transparent; padding: 12px 0; white-space: nowrap; }
 .accounting-tabs button[aria-selected="true"] { color: var(--green); border-bottom-color: var(--green); font-weight: 600; }
-.accounting-metrics { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
-.accounting-cash-period { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.accounting-metrics { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+@media (min-width: 1200px) {
+  [data-automatic-metrics] { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+}
 .accounting-cash-history { grid-template-columns: repeat(5, minmax(0, 1fr)); margin-top: 12px; }
 .accounting-metric { background: var(--surface); text-align: left; border: 1px solid var(--line); border-radius: 5px; padding: 15px; display: grid; gap: 9px; align-content: start; min-width: 0; }
 .accounting-metric span, .accounting-metric small { color: var(--muted); font-size: 12px; font-weight: 400; }
@@ -108,7 +110,14 @@
 .accounting-section td small { display: block; color: var(--muted); margin-top: 4px; }
 .accounting-section tfoot { background: var(--surface-subtle); font-weight: 600; }
 .accounting-day-table { min-width: 1000px; }
-.accounting-automatic-table { min-width: 850px; }
+.accounting-automatic-table { min-width: 960px; }
+.accounting-automatic-table .numeric .accounting-link { padding: 0; font: inherit; }
+.accounting-pool-entries td:first-child { white-space: nowrap; }
+.accounting-pool-entries td:nth-child(2) { font-variant-numeric: tabular-nums; }
+.accounting-self-providers { min-width: 0; margin: 0; padding: 10px 0; border: 0; }
+.accounting-self-providers legend { margin-bottom: 8px; font-weight: 600; }
+.accounting-self-providers label { min-height: 36px; overflow-wrap: anywhere; }
+.accounting-form .supplier-group-check input { flex-shrink: 0; }
 .accounting-cash-table { min-width: 880px; }
 .accounting-cash-toolbar { display: flex; align-items: end; flex-wrap: wrap; gap: 12px 20px; margin-bottom: 14px; }
 .accounting-subtabs { display: flex; gap: 20px; }
@@ -220,6 +229,30 @@
 .accounting-pager { display: flex; gap: 10px; justify-content: space-between; align-items: center; margin-top: 12px; font-size: 12px; color: var(--muted); }
 .accounting-pager > div { display: flex; gap: 8px; }
 .accounting-policy { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 16px; }
+@media (max-width: 980px) {
+  .accounting-automatic-table, .accounting-automatic-table tbody, .accounting-automatic-table tfoot { display: block; min-width: 0; }
+  .accounting-automatic-table thead { display: none; }
+  .accounting-automatic-table tr {
+    display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px 8px;
+    grid-template-areas: 'date status action' 'requests status action';
+    padding: 12px 8px; border-bottom: 1px solid var(--line);
+  }
+  .accounting-automatic-table tfoot tr { grid-template-areas: 'date status status'; }
+  .accounting-automatic-table td, .accounting-automatic-table th {
+    padding: 0; text-align: left; position: static; border: 0; overflow-wrap: anywhere; white-space: normal;
+  }
+  .accounting-day-date { grid-area: date; }
+  .accounting-automatic-table td[data-label] { padding-top: 6px; font-variant-numeric: tabular-nums; }
+  .accounting-automatic-table td[data-label]::before {
+    content: attr(data-label); display: block; font-size: 11px; font-weight: 400; color: var(--muted); margin-bottom: 2px;
+  }
+  .accounting-day-requests { grid-area: requests; font-size: 11px; color: var(--muted); }
+  .accounting-day-requests::after { content: ' 次请求'; }
+  .accounting-day-status { grid-area: status; }
+  .accounting-day-status .badge { white-space: normal; }
+  .accounting-day-action { grid-area: action; justify-self: end; align-self: center; }
+  .accounting-day-action button { min-width: 44px; min-height: 36px; text-align: center; }
+}
 @media (max-width: 760px) {
   .accounting-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
   .accounting-cash-period [data-metric="net"] { grid-column: 1 / -1; }
@@ -228,6 +261,10 @@
   .accounting-tabs { gap: 20px; }
   .accounting-drawer-body { padding: 14px; }
   .accounting-drawer-header { padding: 14px; }
+  .accounting-section .panel-heading:has(.accounting-heading-actions) { flex-wrap: wrap; gap: 6px 10px; }
+  .accounting-heading-actions { gap: 6px; }
+  .accounting-heading-actions .icon-button { flex-shrink: 0; }
+  .accounting-pool-entries td,.accounting-pool-entries th { padding: 10px 5px; }
 }
 @media (max-width: 380px) {
   .accounting-form { grid-template-columns: minmax(0, 1fr); }

@@ -166,7 +166,8 @@ async function main() {
   });
   const dailyProfitStore = new DailyProfitStore(config.dataDir);
   dailyProfitStore.initialize();
-  const dailyProfit = new DailyProfitService({ analysis: costAnalysis, store: dailyProfitStore, config });
+  const dailyProfit = new DailyProfitService({ analysis: costAnalysis, store: dailyProfitStore, config,
+    readPoolMaintenance: range => cashFlow.poolMaintenanceByDay(range) });
   const supplierGroupStore = new SupplierGroupStore(config.dataDir);
   let supplierGroups = null;
   try {

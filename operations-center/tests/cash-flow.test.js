@@ -266,6 +266,71 @@ test('explicit duplicate order/redeem references are blocked, but identical amou
   assert.equal((await f.service.getReport(f.query)).summary.expense, 30);
 });
 
+test('only explicit, counted pool maintenance expenses enter the daily deduction and its drilldown', async t => {
+  const f = fixture(t), pool = { category: 'pool_maintenance', name: undefined };
+  f.ledger.snapshot = () => ({ entries: [{ id: 'old', date: '2026-10-02', name: '号池维护', amountMinor: 400, currency: 'CNY' }], incomes: [] });
+  await f.service.save(entry({ category: 'provider', providerId: 'upstream', name: '号池维护', amount: 20 }), 'admin');
+  await f.service.save(entry({ note: '号池维护', amount: 30 }), 'admin');
+  await f.service.save(entry({ direction: 'income', name: '号池维护', amount: 40 }), 'admin');
+  assert.equal(f.service.poolMaintenanceRows(f.query).length, 0);
+  const first = entry({ ...pool, providerId: 'upstream', amount: 0.1, note: '代理', sourceRef: 'expense-123' });
+  const saved = await f.service.save(first, 'admin');
+  assert.equal(saved.name, '号池维护'); assert.equal(saved.providerId, '');
+  assert.equal((await f.service.save(first, 'admin')).key, saved.key);
+  await assert.rejects(f.service.save({ ...first, amount: 2 }, 'admin'), { code: 'CASH_REQUEST_CONFLICT' });
+  await assert.rejects(f.service.save(entry({ ...pool, sourceRef: 'EXPENSE-123' }), 'admin'), { code: 'CASH_DUPLICATE_SOURCE' });
+  await f.service.save(entry({ ...pool, amount: 0.2 }), 'admin');
+  await f.service.save(entry({ ...pool, date: '2026-10-03', amount: 1.25 }), 'admin');
+  const linked = await f.service.save(entry({ ...pool, amount: 999, sourceRef: saved.key }), 'admin');
+  const report = await f.service.getReport(f.query);
+  assert.equal(report.items.find(row => row.key === linked.key).counted, false);
+  assert.equal(report.summary.expense, 55.55); assert.equal(report.cumulative.expense, 55.55);
+  const costs = f.service.poolMaintenanceByDay(f.query);
+  assert.equal(costs.get('2026-10-02').toNumber(), 0.3);
+  assert.equal(costs.get('2026-10-03').toNumber(), 1.25);
+  const detail = f.service.poolMaintenanceDetail({ ...f.query, pageSize: 1, page: 2 });
+  assert.equal(detail.total, 1.55); assert.equal(detail.pagination.total, 3);
+  assert.equal(detail.items.length, 1); assert.equal(detail.items[0].category, 'pool_maintenance');
+  assert.equal(f.service.poolMaintenanceDetail({ start: '2026-10-04', end: '2026-10-04' }).total, 0);
+  assert.throws(() => f.service.poolMaintenanceDetail({ ...f.query, pageSize: 101 }), { code: 'INVALID_PAGINATION' });
+  const original = f.config.databaseUrl;
+  f.config.databaseUrl = 'postgres://example:synthetic@other.invalid/other';
+  assert.equal(f.service.poolMaintenanceDetail(f.query).total, 0);
+  f.config.databaseUrl = original; f.store.close(); f.store.initialize();
+  assert.equal(f.service.poolMaintenanceDetail(f.query).total, 1.55);
+});
+
+test('ordinary pool expenses use only the selected dates but linked expenses are deduplicated across dates', async t => {
+  const f = fixture(t), maintenance = fields => f.service.save(entry({ category: 'pool_maintenance', ...fields }), 'admin');
+  const old = await maintenance({ date: '2026-09-30', amount: 20 });
+  const saved = await maintenance({ amount: 50 });
+  const last = await maintenance({ date: '2026-10-03', amount: 5 });
+  const deleted = await maintenance({ amount: 999 });
+  f.service.remove(deleted.key, 'admin');
+  const allRows = t.mock.method(f.service, 'rows');
+  const detail = f.service.poolMaintenanceDetail(f.query);
+  assert.deepEqual(detail.items.map(row => row.key), [last.key, saved.key]);
+  assert.equal(detail.total, 55);
+  assert.equal(allRows.mock.callCount(), 0);
+  await maintenance({ sourceRef: old.key, amount: 20 });
+  assert.equal(f.service.poolMaintenanceDetail(f.query).total, 55);
+  assert.equal((await f.service.getReport(f.query)).summary.expense, 55);
+});
+
+test('pool costs reject non-expenses and invalid dates or amounts, and cannot resolve cash refunds', async t => {
+  const f = fixture(t), pool = { category: 'pool_maintenance' };
+  for (const fields of [{ direction: 'income' }, { amount: 0 }, { amount: 2.001 }, { amount: -1 }, { date: '2026-11-03' }]) {
+    await assert.rejects(f.service.save(entry({ ...pool, ...fields }), 'admin'));
+  }
+  f.source.payments[0].refund_at = '2026-10-03T10:00:00+08:00';
+  f.source.payments[0].refund_quantity = '50';
+  await f.service.save(entry({ ...pool, sourceRef: 'refund:1', amount: 25 }), 'admin');
+  assert.equal((await f.service.getReport(f.query)).summary.net, null);
+  f.source.fail = true; await f.service.sync({ force: true });
+  assert.equal(f.service.sourceStatus().complete, false);
+  assert.equal(f.service.poolMaintenanceDetail(f.query).total, 25);
+});
+
 test('late automatic match suppresses manual duplicate without deleting either record', async t => {
   const f = fixture(t); f.source.payments = [];
   const manual = await f.service.save(entry({ direction: 'income', sourceRef: 'redeem:1', amount: 100 }), 'admin');

@@ -1,5 +1,18 @@
 # 个性化功能维护台账
 
+## 2026-12-29 运营中心号池维护支出与消费毛利
+
+按用户确认的付款日口径，只有明确选择“支出 → 号池维护”的有效现金记录同时扣减当日消费毛利。同日多笔相加，一次支出不跨日分摊；供应商付款、自定义支出不扣毛利。不凭名称或备注转换旧账，不另造支出、扣用户余额或写入主站。
+
+- `operations-center/src/accounting-store.js`、`src/services/cash-flow-service.js`：现有现金记录增加 `pool_maintenance` 类型，保留原幂等、审计、改删和来源去重。按数据源和付款日读取，带关联单号时复用全账合并结果，避免重复扣费。号池支出不能核销实际现金退款。
+- `src/services/cost-analysis-service.js`、`src/services/daily-profit-service.js`、`src/daily-profit-store.js`：消费毛利 = 主站消费 - 外采实际消费 - 号池维护 - 充值抽奖所得。报表、日明细、趋势、期间合计与完整日期小计均按当前账本计算，毛利率为合计毛利除以合计主站消费。补记、改日、改类型或删除不改写原归档和今日缓存，不重查历史上游。账本读取失败不按零处理。
+- `src/app.js`、`src/server.js`：接入现金成本读取、分页明细及管理员成本来源设置。默认保留全部启用供应商，可按 ID 排除仅监控的自营账号，明确选择纯自营时日报不请求上游消费。沿用日报元数据记录生效日、版本与操作者，变更仅从资金时区当日起生效；混合模式保留监控原始明细，外采缺失或汇总矛盾不得推断为零。
+- `public/cost-accounting-ui.js`、`public/cost-accounting.css`、`public/index.html`：在原有两个视图增加支出类型、六项指标、趋势与日明细、号池收支下钻及成本来源设置，兼容窄屏，更新资源版本。号池快捷记账不等待供应商目录。
+- `scripts/accounting-preview.cjs`、`scripts/accounting-browser-check.cjs`、`scripts/provider-group-browser-check.cjs`：接入隔离预览，覆盖记账、改删、图表、成本来源、分组与号池侧栏逐级返回，按现有双视图和手动分组刷新契约校正旧断言，保留历史不请求上游的检查。
+- `tests/cash-flow.test.js`、`tests/cost-consumption.test.js`、`tests/daily-profit.test.js`、`tests/pool-maintenance.test.js`：补充真实 SQLite、模拟主站、鉴权 HTTP、来源与防重、跨日编辑、纯自营和混合来源、归档保护及故障回归。同步 `operations-center/README.md`、`docs/cost-accounting.md`、`docs/cost-analysis.md`、`docs/metrics.md`。
+
+本地验证：运营中心 `npm test` 最终 1174 项全部通过（含 100 项相关测试），`npm run check`、400 天跨年日 / 周 / 月 / 年汇总校验、成本分析与供应商分组两套 Playwright 检查通过，覆盖桌面、嵌入、390px、320px 和系统深色偏好。隔离预览实测当日主站消费 140 元、外采 18.50 元、号池维护 150.25 元、抽奖 0 元，现金支出 150.25 元、消费毛利 -28.75 元。无新增依赖、环境变量或表结构变更，未部署。
+
 ## 2026-12-20 降智检测升级 Fingerpoint SDK 至 0.4.0
 
 - `degradation-detector/package.json`、`package-lock.json`、`README.md`：将官方 `lmfpd-sdk` 从 `0.3.0` 固定升级至 `0.4.0`，其他依赖不变。新版主要增加 `rerank_version=2` 参考数据的校准兼容，并保持现有 `loadDetector`、`buildRequest`、`detect` 和 `onSample` 公共接口不变。

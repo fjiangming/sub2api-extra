@@ -337,6 +337,33 @@ test('daily profit keeps missing, duplicate, inconsistent and unsupported suppli
   }
 });
 
+test('self-managed exclusions require a verified external total and do not trust classifications from the monitor', async () => {
+  const input = { start: '2026-01-02', end: '2026-01-02' };
+  const external = { id: 'p1', name: 'External', cost: 2.5, requests: 2, complete: true, selfManaged: true };
+  const internal = { id: 'p2', name: 'Self', cost: 100, requests: 20, complete: true };
+  const unpriced = { ...internal, cost: null, complete: false };
+  const policy = { selfProviderIds: ['p2'] };
+  const read = async (providers, cost, supplyPolicy = policy) => {
+    const analysis = withSuppliers(service(), async ({ from, to }) => dailyCosts(from, to,
+      item => ({ ...item, cost, providers, requests: 22, complete: cost != null })));
+    return (await analysis.getDailyProfit(input, { supplyPolicy })).items[0];
+  };
+  const ordinary = await read([external, internal], 102.5, {});
+  assert.equal(ordinary.supplierConsumption, 102.5); assert.equal(ordinary.providers[0].selfManaged, undefined);
+  const mixed = await read([external, internal], 102.5);
+  assert.equal(mixed.supplierConsumption, 2.5); assert.equal(mixed.supplierRequests, 2);
+  assert.equal(mixed.providers[1].cost, 100); assert.equal(mixed.providers[1].selfManaged, true);
+  assert.equal(mixed.profit, 1.5); assert.equal(mixed.monitoredTotals.cost, 102.5);
+  assert.equal((await read([external, unpriced], null)).profit, 1.5);
+  assert.equal((await read([internal], 100)).supplierConsumption, 0);
+  const mismatch = await read([external, internal], 101);
+  assert.equal(mismatch.profit, null); assert.equal(mismatch.monitoredTotals.inconsistent, true);
+  assert.equal((await read([external, unpriced, unpriced], null)).profit, null);
+  const partial = await read([{ ...external, complete: false, cost: null }, internal], null);
+  assert.equal(partial.profit, null); assert.equal(partial.monitoredTotals.inconsistent, undefined);
+  assert.equal((await read([], null)).profit, null);
+});
+
 test('daily profit accepts verified zero cost and does not infer cost from an unconfigured or failed monitor', async () => {
   const costs = withSuppliers(service(), async ({ from, to }) => dailyCosts(from, to,
     (item) => ({ ...item, cost: 0, providers: [{ ...item.providers[0], cost: 0 }] })));

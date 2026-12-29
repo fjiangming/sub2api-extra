@@ -45,6 +45,107 @@ async function credits(page) {
   await page.locator('#cost-auto-records-back').click(); assert.equal(await page.locator('#cost-auto-user-search [name=search]').inputValue(), 'paid@example.test');
   await page.locator('#cost-auto-income-close').click(); await waitFor(page, () => accountingUi.state.active && accountingUi.state.report?.automatic);
 }
+async function checkPoolMaintenance(page, preview, directory, name, paths) {
+  const date = preview.today, yesterday = addUtcDays(date, -1);
+  await page.locator('#cost-accounting-add').click();
+  const form = page.locator('[data-entry-form]');
+  await form.locator('[name=providerId]').selectOption('alpha');
+  await form.locator('[name=category]').selectOption('pool_maintenance');
+  assert.equal(await form.locator('[data-provider-field]').isVisible(), false);
+  assert.equal(await form.locator('[name=providerId]').isDisabled(), true);
+  assert.equal(await form.locator('[data-entry-name]').isVisible(), false);
+  await form.locator('[value=income]').check();
+  assert.equal(await form.locator('[name=category]').isDisabled(), true);
+  await form.locator('[value=expense]').check();
+  await form.locator('[name=amount]').fill('150.25');
+  await form.locator('[name=note]').fill('号池续费 <b>示例</b>');
+  await checkLayout(page);
+  await page.screenshot({ path: path.join(directory, `${name}-pool-form.png`) });
+  await form.locator('[type=submit]').click();
+  await waitFor(page, () => accountingUi.state.report?.items[0]?.category === 'pool_maintenance');
+  assert.equal(await page.evaluate(() => accountingUi.state.report.items[0].providerId), '');
+  assert.equal(await page.evaluate(() => accountingUi.state.report.summary.expense), 515.25);
+  assert.equal(await page.evaluate(() => accountingUi.state.report.cumulative.net), -91.25);
+  await page.locator('[data-tab=automatic]').click();
+  await waitFor(page, () => accountingUi.state.report?.summary.profit === 3616.25);
+  await page.locator('[data-detail-tab=days]').click();
+  assert.equal(await page.locator('[data-automatic-metrics] [data-metric]').count(), 6);
+  assert.match(await page.locator('[data-metric=poolMaintenanceCost]').innerText(), /150\.25/);
+  assert.match(await page.locator('[data-automatic-total]').innerText(), /150\.25/);
+  assert.equal(await page.evaluate(() => accountingUi.state.report.items[0].profit), -28.75);
+  await checkChart(page, '#accounting-automatic-chart'); await checkLayout(page);
+  assert.equal(await page.evaluate(() => echarts.getInstanceByDom(document.querySelector('#accounting-automatic-chart'))
+    .getOption().series.find(series => series.name === '号池维护成本').data.at(-1)), 150.25);
+  await page.evaluate(() => { document.getElementById('toast-region').replaceChildren(); scrollTo(0, 0); });
+  await page.screenshot({ path: path.join(directory, `${name}-pool-profit.png`), fullPage: true });
+  await page.locator(`[data-automatic-days] [data-day="${date}"]`).click();
+  await page.locator(`[data-dialog] [data-pool-day="${date}"]`).click();
+  await page.waitForSelector('.accounting-pool-entries');
+  assert.match(await page.locator('.accounting-pool-entries').innerText(), /号池续费 <b>示例<\/b>/);
+  assert.equal(await page.locator('.accounting-pool-entries b').count(), 0);
+  assert.equal(await page.locator('.accounting-automatic-table').evaluate(node => node.scrollWidth > node.parentElement.clientWidth + 1), false);
+  await page.locator('.accounting-pool-entries [data-record]').click();
+  await page.waitForSelector('[data-command=edit]');
+  assert.match(await page.locator('[data-drawer]').innerText(), /现金支出 · 毛利成本/);
+  await page.keyboard.press('Escape');
+  await page.waitForSelector('.accounting-pool-entries');
+  await page.locator('[data-provider-group-back]').click();
+  await page.locator(`[data-dialog] [data-pool-day="${date}"]`).click();
+  await page.waitForSelector('.accounting-pool-entries');
+  await checkLayout(page);
+  await page.screenshot({ path: path.join(directory, `${name}-pool-detail.png`) });
+  const catalogReads = () => paths.filter(pathname => pathname === '/api/cost-analysis/providers').length;
+  const before = catalogReads();
+  await page.locator('[data-pool-add]').click();
+  assert.equal(await form.locator('[name=category]').inputValue(), 'pool_maintenance');
+  assert.equal(await form.locator('[name=date]').inputValue(), date);
+  await closeDrawer(page);
+  await page.locator('[data-metric=poolMaintenanceCost]').click();
+  await page.locator('.accounting-pool-entries [data-record]').click();
+  await page.locator('[data-command=edit]').click();
+  assert.equal(await form.locator('[name=category]').inputValue(), 'pool_maintenance');
+  assert.equal(catalogReads(), before, 'pool entries do not need to fetch a supplier catalog');
+  await form.locator('[name=category]').selectOption('provider');
+  await form.locator('[name=providerId]').selectOption('alpha');
+  await form.locator('[name=category]').selectOption('pool_maintenance');
+  await form.locator('[name=amount]').fill('25.50'); await form.locator('[name=date]').fill(yesterday);
+  await form.locator('[type=submit]').click();
+  await waitFor(page, () => accountingUi.state.report?.summary.expense === 390.5);
+  await page.locator('[data-tab=automatic]').click();
+  await waitFor(page, () => accountingUi.state.report?.summary.profit === 3741);
+  assert.equal(await page.locator(`[data-automatic-days] [data-pool-day="${date}"]`).count(), 0);
+  await page.locator(`[data-automatic-days] [data-pool-day="${yesterday}"]`).click();
+  await page.locator('.accounting-pool-entries [data-record]').click();
+  page.once('dialog', dialog => dialog.accept()); await page.locator('[data-command=delete]').click();
+  await waitFor(page, () => accountingUi.state.report?.summary.profit === 3766.5);
+  assert.equal(await page.evaluate(() => accountingUi.state.report.summary.poolMaintenanceCost), 0);
+
+  const settings = page.locator('[data-supply-form]');
+  await page.locator('[data-supply-settings]').click();
+  await settings.locator('[name=selfProviderIds][value=beta]').check();
+  await checkLayout(page);
+  await page.screenshot({ path: path.join(directory, `${name}-pool-settings.png`) });
+  await settings.locator('[type=submit]').click();
+  await waitFor(page, () => accountingUi.state.report?.items[0]?.supplierConsumption === 12);
+  assert.equal(await page.evaluate(() => accountingUi.state.report.items[1].supplierConsumption), 18.5);
+  await page.locator(`[data-automatic-days] [data-day="${date}"]`).click();
+  assert.match(await page.locator('[data-drawer]').innerText(), /自营 · 不计入外采/);
+  await closeDrawer(page);
+  await page.locator('[data-supply-settings]').click();
+  await settings.locator('[name=selfOnly]').check();
+  assert.equal(await settings.locator('[data-self-providers]').isVisible(), false);
+  await settings.locator('[type=submit]').click();
+  await waitFor(page, () => accountingUi.state.report?.items[0]?.selfOnly === true);
+  assert.equal(await page.evaluate(() => accountingUi.state.report.items[0].profit), 140);
+  await page.locator('[data-supply-settings]').click();
+  await settings.locator('[name=selfOnly]').uncheck();
+  await settings.locator('[type=submit]').click();
+  await waitFor(page, () => accountingUi.state.report?.summary.profit === 3766.5);
+  await page.locator('[data-tab=cash]').click();
+  await waitFor(page, () => accountingUi.state.report?.cumulative?.net === 59);
+  assert.equal(await page.locator('[data-cash-search] [name=search]').inputValue(), '');
+  assert.equal(await page.evaluate(() => accountingUi.state.report.pagination.total), 6);
+}
 async function main() {
   const directory = process.env.ACCOUNTING_QA_DIR || path.join(os.tmpdir(), 'sub2api-automatic-cash-qa'); fs.mkdirSync(directory, { recursive: true });
   const browser = await chromium.launch({ headless: true, ...(process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE ? { executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE } : {}) });
@@ -60,7 +161,8 @@ async function main() {
         }, 'example', 'Isolated cutoff example');
         page = await context.newPage(); const errors = [], paths = []; page.on('pageerror', error => errors.push(error.message)); page.on('request', request => paths.push(new URL(request.url()).pathname));
         await page.goto(`http://127.0.0.1:${preview.port}/preview`); await waitFor(page, () => accountingUi.state.report?.automatic);
-        assert.equal(await page.locator('.accounting-tabs [role=tab]').count(), 3); assert.equal(await page.locator('.accounting-rules').first().evaluate(node => node.open), false);
+        assert.deepEqual(await page.locator('.accounting-tabs [role=tab]').allTextContents(), ['消费毛利', '现金收支']);
+        assert.equal(await page.locator('.accounting-rules').first().evaluate(node => node.open), false);
         assert.equal(await page.locator('#cost-analysis-filter [name=granularity]').inputValue(), 'day');
         await page.locator('#cost-analysis-filter [name=start]').fill(preview.start); await page.locator('#cost-analysis-filter [name=end]').fill(preview.today); await page.locator('#cost-analysis-filter [type=submit]').click();
         await waitFor(page, start => accountingUi.state.report?.range.start === start && accountingUi.state.report.summary.completeDays === 31, preview.start);
@@ -188,6 +290,7 @@ async function main() {
         await page.locator('#cost-analysis-filter [name=start]').fill(preview.start); await page.locator('#cost-analysis-filter [name=end]').fill(preview.today); await page.locator('#cost-analysis-filter [type=submit]').click();
         await waitFor(page, () => accountingUi.state.report?.summary.income === 12214);
 
+        await checkPoolMaintenance(page, preview, directory, name, paths);
         if (name === 'desktop') {
           await page.locator('#cost-accounting-add').click(); await page.waitForSelector('[data-entry-form]');
           await page.locator('[data-entry-form] [name=category]').selectOption('custom'); await page.locator('[data-entry-form] [name=amount]').fill('3');
@@ -264,7 +367,7 @@ async function main() {
           await page.evaluate(() => accountingUi.load({ refresh: true }));
           assert.equal(preview.controls.supplierCalls, historyOnlyCalls, 'Ordinary refresh only reads complete historical archives');
         }
-        assert.deepEqual(errors, []); console.log(`${name}: automatic consumption, supplier drilldown, credit/balance pagination, cash CRUD, cumulative filters, charts and layout passed`);
+        assert.deepEqual(errors, []); console.log(`${name}: automatic consumption, pool maintenance, supply scope, supplier drilldown, credit/balance pagination, cash CRUD, cumulative filters, charts and layout passed`);
       } catch (error) {
         if (page) {
           await page.screenshot({ path: path.join(directory, `${name}-failure.png`), fullPage: true });

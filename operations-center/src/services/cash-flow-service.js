@@ -17,6 +17,10 @@ const CUMULATIVE_START_DATE = '2026-10-01';
 const number = value => new Decimal(value).toDecimalPlaces(8).toNumber();
 const validAmount = value => { try { return value != null && value !== '' && new Decimal(value).isFinite() && new Decimal(value).gte(0); } catch { return false; } };
 const validCredit = value => { try { return value != null && value !== '' && new Decimal(value).isFinite(); } catch { return false; } };
+const newestFirst = (left, right) => right.date.localeCompare(left.date) ||
+  (right.createdAt || '').localeCompare(left.createdAt || '') || right.key.localeCompare(left.key);
+const activeRows = (rows, today) => rows.filter(row => row.active !== false && row.date <= today && row.userId !== '1')
+  .map(row => ({ ...row, amount: number(row.amount), counted: true }));
 const totals = rows => {
   const sum = direction => number(rows.filter(row => row.counted !== false && row.direction === direction).reduce((sum, row) => sum.plus(row.amount), new Decimal(0)));
   const income = sum('income'), expense = sum('expense');
@@ -26,7 +30,7 @@ const noncash = new Set(['gift', 'correction', 'excluded', 'reference', 'transfe
 const paidStatuses = new Set(['PAID', 'COMPLETED', 'RECHARGING', 'FAILED', 'REFUND_REQUESTED', 'REFUND_PENDING',
   'REFUND_FAILED', 'REFUNDING', 'REFUNDED', 'PARTIAL_REFUNDED', 'PARTIALLY_REFUNDED']);
 const entrySchema = z.object({
-  direction: z.enum(['income', 'expense']), category: z.enum(['custom', 'provider']).default('custom'),
+  direction: z.enum(['income', 'expense']), category: z.enum(['custom', 'provider', 'pool_maintenance']).default('custom'),
   name: z.string().trim().min(1).max(120), date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
   amount: z.coerce.number().finite().positive().max(1e12).refine(value => new Decimal(value).decimalPlaces() <= 2, '金额最多保留两位小数'),
   currency: z.string().trim().toUpperCase().regex(/^[A-Z][A-Z0-9_-]{0,11}$/).default('CNY'),
@@ -44,7 +48,7 @@ class CashFlowService {
 
   scope() {
     const scope = AccountingService.scope(this.config);
-    if (scope !== this.scopeKey) {
+    if (scope !== this.scopeKey || scope !== this.store.scope) {
       this.scopeKey = scope;
       this.store.scope = scope;
       this.balancesCache = null;
@@ -258,8 +262,7 @@ class CashFlowService {
       records.set(record.key, { ...record, ...(record.source === 'automatic' && matchesOld && excluded.has(record.key) ? { active: false } : {}),
         rate: record.rate || (matchesOld && decision?.rate) || null });
     }
-    const rows = [...records.values()].filter(row => row.active !== false && row.date <= today && row.userId !== '1')
-      .map(row => ({ ...row, amount: number(row.amount), counted: true }));
+    const rows = activeRows([...records.values()], today);
     // Excluded redemptions must also suppress linked orders so a late payment cannot restore excluded income.
     for (const row of rows) if (row.source === 'automatic' && row.basis !== 'redeem' &&
         (redeemedPayments.has(row.key) || (row.aliases || []).some(alias => redemptionKeys.has(alias)))) {
@@ -281,9 +284,36 @@ class CashFlowService {
       // Cash amounts are treated as RMB at face value; source currency remains archived.
       row.cnyAmount = row.amount;
     }
-    rows.sort((left, right) => right.date.localeCompare(left.date) || (right.createdAt || '').localeCompare(left.createdAt || '') || right.key.localeCompare(left.key));
+    rows.sort(newestFirst);
     this.rowsCache = { key: cacheKey, ledger: this.ledger.state, until: Date.now() + 30000, rows };
     return rows;
+  }
+
+  poolMaintenanceRows({ start, end }) {
+    this.scope();
+    const today = dateInTimezone(this.config.financeTimezone, this.now());
+    const rows = activeRows(this.store.poolMaintenanceRecords(start, end), today);
+    // Only a source reference can merge a manual expense with a record outside the report range.
+    if (!rows.some(row => row.sourceRef)) return rows.sort(newestFirst);
+    const keys = new Set(rows.map(row => row.key));
+    return this.rows().filter(row => row.counted && keys.has(row.key));
+  }
+
+  poolMaintenanceByDay(range) {
+    const costs = new Map();
+    for (const row of this.poolMaintenanceRows(range)) {
+      costs.set(row.date, (costs.get(row.date) || new Decimal(0)).plus(row.amount));
+    }
+    return costs;
+  }
+
+  poolMaintenanceDetail(input = {}) {
+    const { range, page: requestedPage, pageSize } = parseAutomaticIncomeInput(input, this.config);
+    const rows = this.poolMaintenanceRows(range);
+    const totalPages = Math.ceil(rows.length / pageSize), page = Math.min(requestedPage, Math.max(1, totalPages));
+    return { range, currency: 'CNY', total: totals(rows).expense,
+      items: rows.slice((page - 1) * pageSize, page * pageSize).map(row => this.publicRow(row)),
+      pagination: { page, pageSize, total: rows.length, totalPages } };
   }
 
   sourceStatus() {
@@ -400,7 +430,8 @@ class CashFlowService {
     return rows.filter(row => row.source === 'automatic' && row.refundDate && new Decimal(row.refundQuantity || 0).gt(0) &&
       row.refundDate <= dateInTimezone(this.config.financeTimezone, this.now()) &&
       (!range || (row.refundDate >= (range.start || range.key) && row.refundDate <= (range.end || range.key))) &&
-      !rows.some(other => other.counted && other.direction === 'expense' && [other.sourceRef?.toLowerCase(), other.key].includes(`refund:${row.key.slice(8)}`)));
+      !rows.some(other => other.counted && other.direction === 'expense' && other.category !== 'pool_maintenance' &&
+        [other.sourceRef?.toLowerCase(), other.key].includes(`refund:${row.key.slice(8)}`)));
   }
 
   async lotteryRewards() {
@@ -463,22 +494,28 @@ class CashFlowService {
   }
 
   normalize(input, existing = null) {
-    const parsed = entrySchema.safeParse(input);
+    const parsed = entrySchema.safeParse(input?.category === 'pool_maintenance' && input.direction === 'expense'
+      ? { ...input, name: '号池维护' } : input);
     if (!parsed.success) throw new AppError('CASH_INVALID_INPUT', parsed.error.issues.map(issue => issue.message).join('；'), { status: 400 });
     const value = parsed.data, date = DateTime.fromISO(value.date, { zone: this.config.financeTimezone });
     if (!date.isValid || date.toISODate() !== value.date || value.date.startsWith('0000') || value.date > dateInTimezone(this.config.financeTimezone, this.now())) throw new AppError('CASH_DATE_INVALID', '发生日期须为今天或以前的有效日期', { status: 400 });
-    if (value.direction !== 'expense' || value.category !== 'provider') { value.providerId = ''; value.category = 'custom'; }
-    else if (value.providerId !== existing?.providerId && !this.ledger.providers().items.some(provider => provider.id === value.providerId)) throw new AppError('CASH_PROVIDER_INVALID', '请选择供应商目录中的供应商，或改记自定义支出', { status: 400 });
+    if (value.category === 'pool_maintenance' && value.direction !== 'expense') throw new AppError('CASH_INVALID_INPUT', '号池维护只能记为支出', { status: 400 });
+    if (value.direction !== 'expense') value.category = 'custom';
+    if (value.category !== 'provider') value.providerId = '';
+    else if (!value.providerId || (value.providerId !== existing?.providerId && !this.ledger.providers().items.some(provider => provider.id === value.providerId))) {
+      throw new AppError('CASH_PROVIDER_INVALID', '请选择供应商目录中的供应商', { status: 400 });
+    }
     return { ...value, currency: 'CNY' };
   }
 
   async save(input, actor, key = null) {
-    this.scope();
+    const scope = this.scope();
     const value = this.normalize(input, key ? this.rows().find(row => row.key === key) : null);
     const fingerprintFor = fields => crypto.createHash('sha256').update(JSON.stringify({ ...fields, requestId: undefined })).digest('hex');
     const fingerprint = fingerprintFor(value);
     if (!key && !value.requestId) throw new AppError('CASH_REQUEST_REQUIRED', '请提供本次记账请求 ID', { status: 400 });
     await this.sync();
+    if (scope !== this.scope()) throw new AppError('CASH_SOURCE_CHANGED', '数据来源已变更，请刷新后重试', { status: 409 });
     return this.store.db.transaction(() => {
       if (!key) {
         const request = this.store.db.prepare('SELECT * FROM cash_requests WHERE scope=? AND request_id=?').get(this.scopeKey, value.requestId);

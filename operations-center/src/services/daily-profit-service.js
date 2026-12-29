@@ -5,7 +5,7 @@ const cron = require('node-cron');
 const { DateTime } = require('luxon');
 const Decimal = require('decimal.js');
 const { addUtcDays } = require('./metrics-service');
-const { parseReportInput, dailyProfitReport } = require('./cost-analysis-service');
+const { parseReportInput, dailyProfitReport, dailyProfitRow } = require('./cost-analysis-service');
 const { AppError } = require('../errors');
 
 function pendingRow(date, status = 'pending_archive') {
@@ -15,11 +15,12 @@ function pendingRow(date, status = 'pending_archive') {
 }
 
 class DailyProfitService {
-  constructor({ analysis, store, config, now = () => new Date(), cronImpl = cron, logger = console,
+  constructor({ analysis, store, config, readPoolMaintenance = () => new Map(), now = () => new Date(), cronImpl = cron, logger = console,
     calculationTimeoutMs = Math.min(60000, Math.max(config.queryTimeoutMs || 15000,
       config.providerMonitorRequestTimeoutMs || 10000) + 2000) }) {
     this.analysis = analysis;
     this.store = store;
+    this.readPoolMaintenance = readPoolMaintenance;
     this.config = config;
     this.now = now;
     this.cron = cronImpl;
@@ -45,6 +46,20 @@ class DailyProfitService {
 
   localNow() { return DateTime.fromJSDate(this.now(), { zone: this.config.financeTimezone }); }
 
+  configureSupply(input, actor) {
+    const scope = this.scope(), today = this.localNow().toISODate();
+    if (input.date !== today) throw new AppError('SUPPLY_DATE_CHANGED', '成本来源只能从今天起变更，请刷新后重试', { status: 409 });
+    const current = this.store.supplyPolicy(scope, today);
+    const ids = new Set(input.selfProviderIds);
+    const known = new Set([...current.selfProviderIds, ...this.analysis.store.providers().items.map(provider => provider.id)]);
+    if ((input.selfOnly && ids.size) || ids.size !== input.selfProviderIds.length || input.selfProviderIds.some(id => !known.has(id))) {
+      throw new AppError('INVALID_SELF_PROVIDERS', '请核对自营供应商选择', { status: 400 });
+    }
+    const policy = this.store.saveSupplyPolicy(scope, today, input, actor);
+    this.lastLive = null;
+    return policy;
+  }
+
   canFetchSupplier(date, archivePreviousDay = false) {
     const local = this.localNow();
     return date === local.toISODate() || (archivePreviousDay && local.hour >= 1 &&
@@ -53,11 +68,12 @@ class DailyProfitService {
 
   archivedSupplierReader(date, snapshot) {
     const row = snapshot?.row || pendingRow(date);
+    const monitored = row.monitoredTotals || { cost: row.supplierConsumption, complete: row.supplierComplete === true,
+      requests: row.supplierRequests ?? null };
     return async () => ({
       range: { start: date, end: date }, currency: 'CNY', timezone: this.config.financeTimezone,
       source: 'upstream_daily_summary', scope: 'account', providerFilter: 'scheduled_enabled',
-      items: [{ date, cost: row.supplierConsumption, complete: row.supplierComplete === true,
-        requests: row.supplierRequests ?? null, providers: row.providers || [] }]
+      items: [{ date, ...monitored, providers: row.providers || [] }]
     });
   }
 
@@ -86,9 +102,11 @@ class DailyProfitService {
   }
 
   ready(accessToken) {
-    if (this.analysis.accounting && this.analysis.pool?.configured?.() !== false) return true;
-    return this.analysis.pool?.configured?.() !== false && this.analysis.providerMonitor?.configured() && Boolean(
-      this.analysis.providerMonitor.integrationToken || accessToken || this.analysis.sub2api?.configured());
+    if (this.analysis.pool?.configured?.() === false) return false;
+    if (this.analysis.accounting || (this.analysis.providerMonitor?.configured() &&
+      (this.analysis.providerMonitor.integrationToken || accessToken || this.analysis.sub2api?.configured()))) return true;
+    const scope = this.scope(), today = this.localNow().toISODate();
+    return this.store.supplyPolicy(scope, today).selfOnly || this.store.supplyPolicy(scope, addUtcDays(today, -1)).selfOnly;
   }
 
   async supplierReader(date, accessToken, signal, archivePreviousDay = false) {
@@ -191,12 +209,14 @@ class DailyProfitService {
 
   async calculateDay(date, accessToken, { archivePreviousDay = false } = {}) {
     const scope = this.scope();
+    const supplyPolicy = this.store.supplyPolicy(scope, date);
     const snapshot = this.store.list(scope, date, date)[0];
     // ONLY today's initial archive of yesterday may fetch historical supplier consumption.
     // Every rearchive, rule migration and manual refresh MUST reuse persisted values.
     // Missing older history stays unknown; an upstream zero must never replace it.
-    const fetchSupplier = this.canFetchSupplier(date, archivePreviousDay) &&
-      (date === this.localNow().toISODate() || snapshot?.row.supplierComplete !== true);
+    const fetchSupplier = !supplyPolicy.selfOnly && this.canFetchSupplier(date, archivePreviousDay) &&
+      (date === this.localNow().toISODate() ||
+        (snapshot?.row.supplierComplete !== true && !snapshot?.row.monitoredTotals?.inconsistent));
     const controller = new AbortController();
     let timer;
     const timeout = new Promise((_, reject) => {
@@ -218,18 +238,33 @@ class DailyProfitService {
       }
       controller.signal.throwIfAborted();
       const report = await this.analysis.getDailyProfit({ start: date, end: date, currency: 'CNY', refresh: '1' },
-        { accessToken, supplierReader, signal: controller.signal });
-      if (!fetchSupplier && snapshot?.row.supplierComplete !== true) {
+        { accessToken, supplierReader, supplyPolicy, signal: controller.signal });
+      if (!supplyPolicy.selfOnly && !fetchSupplier && snapshot?.row.supplierComplete !== true) {
         const notice = '本地归档缺少完整供应商消费；仅当天归档前一天时拉取上游，历史缺口需从备份恢复。';
         report.notices = [...report.notices, notice];
         report.items[0].notices = [...(report.items[0].notices || []), notice];
       }
       controller.signal.throwIfAborted();
-      if (scope !== this.scope()) throw new AppError('DAILY_PROFIT_CONFIG_CHANGED', 'Daily data source changed during calculation', { status: 409 });
+      if (scope !== this.scope() || supplyPolicy.version !== this.store.supplyPolicy(scope, date).version) {
+        throw new AppError('DAILY_PROFIT_CONFIG_CHANGED', '统计来源已变化，请刷新后重试', { status: 409 });
+      }
       return report;
     })();
     try { return await Promise.race([operation, timeout]); }
     finally { clearTimeout(timer); }
+  }
+
+  // Cash entries are editable. Never persist their deduction into a supplier snapshot or the live cache.
+  withMaintenance(items, range, notices = []) {
+    let costs;
+    try { costs = this.readPoolMaintenance(range); }
+    catch {
+      const message = '号池维护支出读取失败，消费毛利暂不可用。';
+      notices.push(message);
+      return items.map(row => row.status === 'future' ? dailyProfitRow(row, null) :
+        dailyProfitRow({ ...row, status: 'pool_maintenance_incomplete', notices: [...(row.notices || []), message] }, null));
+    }
+    return items.map(row => dailyProfitRow(row, row.status === 'future' ? null : Number(costs.get(row.date) ?? 0)));
   }
 
   async refreshProvider({ date, providerId }, { accessToken = null } = {}) {
@@ -239,17 +274,17 @@ class DailyProfitService {
     }
     const id = String(providerId || '').trim();
     if (!id || id.length > 200) throw new AppError('INVALID_PROVIDER', '供应商账号无效', { status: 400 });
-    const today = this.localNow().toISODate();
+    const today = this.localNow().toISODate(), scope = this.scope();
     if (date > today) throw new AppError('INVALID_DATE', '不能刷新未来日期的消费', { status: 400 });
     if (date === today) {
+      const liveKey = `${scope}:${today}:${this.store.supplyPolicy(scope, today).version}`;
       const report = await this.calculateDay(date, accessToken);
-      this.lastLive = { key: `${this.scope()}:${today}`, report, at: this.now().getTime() };
-      const row = report.items[0];
+      this.lastLive = { key: liveKey, report, at: this.now().getTime() };
+      const [row] = this.withMaintenance(report.items, { start: date, end: date });
       const provider = row?.providers?.find((item) => String(item.id) === id);
       if (!provider) throw new AppError('PROVIDER_NOT_FOUND', '供应商账号不存在或未启用定时检查', { status: 404 });
       return { date, mode: 'live', row, provider };
     }
-    const scope = this.scope();
     const snapshot = this.store.list(scope, date, date)[0];
     if (!snapshot?.row || snapshot.row.date !== date) {
       throw new AppError('DAILY_PROFIT_NOT_ARCHIVED', '该日期尚未形成历史归档，请等待自动统计后重试', { status: 409 });
@@ -257,7 +292,8 @@ class DailyProfitService {
     // Manual historical refresh is archive-only, including yesterday before/after 01:00.
     const provider = snapshot.row.providers?.find(item => String(item.id) === id);
     if (!provider) throw new AppError('PROVIDER_NOT_ARCHIVED', '该历史日期没有此供应商的归档消费，请从备份恢复', { status: 409 });
-    return { ...snapshot, date, mode: 'archived', row: snapshot.row, provider, reused: true };
+    const [row] = this.withMaintenance([snapshot.row], { start: date, end: date });
+    return { ...snapshot, date, mode: 'archived', row, provider, reused: true };
   }
 
   async getDailyProfit(input = {}, { accessToken = null, refreshRange = null } = {}) {
@@ -265,13 +301,14 @@ class DailyProfitService {
     const local = this.localNow();
     const today = local.toISODate();
     const scope = this.scope();
+    const supplyPolicy = this.store.supplyPolicy(scope, today);
     const snapshots = new Map(this.store.list(scope, range.start, range.end).map(value => [value.row.date, value]));
     const force = input.recalculate === '1' || input.recalculate === true ||
       (input.accounting === '1' && (input.refresh === '1' || input.refresh === true));
     const items = [], notices = [], queued = [];
     let todayReport;
     if (currency === 'CNY' && range.start <= today && range.end >= today) {
-      const liveKey = `${scope}:${today}`;
+      const liveKey = `${scope}:${today}:${supplyPolicy.version}`;
       const recent = this.lastLive?.key === liveKey && this.now().getTime() - this.lastLive.at < 60000;
       if (input.live === '0') todayReport = this.lastLive?.key === liveKey ? this.lastLive.report :
         { items: [pendingRow(today, 'live_pending')], generatedAt: null, notices: [] };
@@ -283,6 +320,9 @@ class DailyProfitService {
       }
       catch { todayReport = { items: [pendingRow(today, 'live_failed')], generatedAt: this.now().toISOString(),
         notices: ['当日实时统计暂不可用，请稍后刷新。'] }; }
+      if (scope !== this.scope() || supplyPolicy.version !== this.store.supplyPolicy(scope, today).version) {
+        throw new AppError('DAILY_PROFIT_CONFIG_CHANGED', '统计来源已变化，请刷新后重试', { status: 409 });
+      }
       if (input.live !== '0' && !(input.poll === '1' && recent)) {
         this.lastLive = { key: liveKey, report: todayReport, at: this.now().getTime() };
       }
@@ -335,9 +375,11 @@ class DailyProfitService {
     if (pendingDays) notices.push(`${pendingDays} 天历史日报正在等待后台统计或重算。`);
     if (pendingDays && !this.ready(accessToken)) notices.push('自动统计需要可用的主站数据库、监控地址及集成 Token 或有效管理员认证。');
     this.wake(accessToken);
-    return { ...dailyProfitReport(items, { range, currency, granularity, timezone: this.config.financeTimezone,
+    const displayed = currency === 'CNY' ? this.withMaintenance(items, range, notices)
+      : items.map(row => dailyProfitRow(row, null));
+    return { ...dailyProfitReport(displayed, { range, currency, granularity, timezone: this.config.financeTimezone,
       generatedAt: this.now().toISOString() }, notices),
-      live: { date: today, included: currency === 'CNY' && range.start <= today && range.end >= today },
+      supplyPolicy, live: { date: today, included: currency === 'CNY' && range.start <= today && range.end >= today },
       archive: { pendingDays, schedule: '01:00', timezone: this.config.financeTimezone, ready: Boolean(this.ready(accessToken)) } };
   }
 }

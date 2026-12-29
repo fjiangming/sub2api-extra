@@ -129,6 +129,10 @@ async function run() {
         await until(page, () => accountingUi.state.report?.automatic && accountingUi.state.report.items.some(row => row.providers?.length));
         await openDay(page, fixture.date);
         assert.equal(await page.locator('[data-provider-groups]').count(), 3);
+        await page.locator('[data-open-day] [data-pool-day]').click();
+        await page.locator('[data-pool-add]').waitFor();
+        await page.keyboard.press('Escape');
+        assert.equal(await page.locator('[data-open-day]').getAttribute('data-open-day'), fixture.date);
         await page.evaluate(() => document.getElementById('toast-region').replaceChildren());
         await layout(page); await page.screenshot({ path: path.join(directory, `${name}-daily.png`), fullPage: true });
         await openGroups(page);
@@ -200,7 +204,8 @@ async function run() {
           await page.locator('[data-close]').click();
         }
         assert.deepEqual(errors, []);
-        assert(queries.every(query => query.has('date') && query.has('providerId') && !query.has('refresh')));
+        // The drawer requests a fresh read. The historical call-count checks above still require archive-only data.
+        assert(queries.length && queries.every(query => query.get('date') && query.get('providerId') && query.get('refresh') === '1'));
         outcomes.push({ viewport: name, passed: true });
         console.log(`${name}: provider group details passed`);
       } finally { await context.close(); }

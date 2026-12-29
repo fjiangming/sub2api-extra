@@ -50,7 +50,8 @@ async function startPreview({ port = 0, supplierGroups = null, dailyProviders = 
     getFinancialBalances: async () => ({ currency: 'CNY', providerFilter: 'scheduled_enabled', complete: true, total: 3150,
       items: [{ id: 'alpha', name: 'Sub2API 示例上游', available: 4000, currency: 'USD', cashValue: 2000, complete: true, capturedAt: new Date().toISOString() }, { id: 'beta', name: 'New API 示例上游', available: 1150, currency: 'USD', cashValue: 1150, complete: true, capturedAt: new Date().toISOString() }] }) };
   const analysis = new CostAnalysisService({ pool: database, inspector, config, store: ledger, providerMonitor: monitor });
-  const daily = new DailyProfitService({ analysis, store: dailyStore, config });
+  const daily = new DailyProfitService({ analysis, store: dailyStore, config,
+    readPoolMaintenance: range => cashFlow.poolMaintenanceByDay(range) });
   const accounting = new AccountingService({ pool: database, inspector, config, store, ledger, analysis, dailyProfit: daily });
   const cashFlow = new CashFlowService({ pool: database, inspector, config, store, ledger, analysis, accounting });
   accounting.configure({ startDate: start, reason: 'Isolated local example' }, 'example');

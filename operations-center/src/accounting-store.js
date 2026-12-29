@@ -43,6 +43,11 @@ class AccountingStore {
   documents() { return this.db.prepare('SELECT payload FROM accounting_documents WHERE scope=?').all(this.scope).map(row => JSON.parse(row.payload)); }
   document(key) { const row = this.db.prepare('SELECT payload FROM accounting_documents WHERE scope=? AND key=?').get(this.scope, key); return row ? JSON.parse(row.payload) : null; }
   cashRecords() { return this.db.prepare('SELECT payload FROM cash_records WHERE scope=?').all(this.scope).map(row => JSON.parse(row.payload)); }
+  poolMaintenanceRecords(start, end) {
+    return this.db.prepare(`SELECT payload FROM cash_records WHERE scope=? AND date BETWEEN ? AND ?
+      AND source='manual' AND json_extract(payload,'$.category')='pool_maintenance'
+      AND json_extract(payload,'$.direction')='expense'`).all(this.scope, start, end).map(row => JSON.parse(row.payload));
+  }
   cashRecord(key) { const row = this.db.prepare('SELECT payload FROM cash_records WHERE scope=? AND key=?').get(this.scope, key); return row ? JSON.parse(row.payload) : null; }
   saveCashSync(value) {
     this.db.prepare(`INSERT INTO accounting_settings(scope,key,payload) VALUES (?,'cash:sync',?)

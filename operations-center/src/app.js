@@ -25,6 +25,13 @@ const dailyProfitProviderRefreshSchema = z.object({
   providerId: z.string().trim().min(1).max(200)
 });
 
+const supplyPolicySchema = z.object({
+  date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+  selfOnly: z.boolean(),
+  selfProviderIds: z.array(z.string().trim().min(1).max(200)).max(500),
+  version: z.string().uuid().nullable()
+}).strict();
+
 const previewSchema = z.object({
   targets: z.array(z.string()).max(20).optional()
 });
@@ -555,6 +562,7 @@ function createApp({ config, database, auth, inspector, metrics, profiles, laten
   if (cashFlow) {
     api.use('/cost-analysis/cash', (_req, res, next) => { res.set('Cache-Control', 'no-store'); next(); });
     api.get('/cost-analysis/cash/report', asyncRoute(async (req, res) => res.json(await cashFlow.getReport(req.query))));
+    api.get('/cost-analysis/cash/pool-maintenance', (req, res) => res.json(cashFlow.poolMaintenanceDetail(req.query)));
     api.get('/cost-analysis/cash/balances', asyncRoute(async (req, res) => res.json(await cashFlow.getBalances(req.query))));
     api.get('/cost-analysis/cash/provider-balances', asyncRoute(async (req, res) => res.json(await cashFlow.providerBalances({ accessToken: req.auth.upstreamAccessToken || null, refresh: req.query.refresh === '1' }))));
     api.get('/cost-analysis/cash/records/:key', (req, res) => res.json(cashFlow.detail(req.params.key)));
@@ -581,6 +589,10 @@ function createApp({ config, database, auth, inspector, metrics, profiles, laten
       accessToken: req.auth.upstreamAccessToken || null
     }));
   }));
+  if (dailyProfit) api.put('/cost-analysis/daily-profit/supply-policy', csrf, (req, res) => {
+    const input = parse(supplyPolicySchema, req.body || {});
+    res.set('Cache-Control', 'no-store').json(dailyProfit.configureSupply(input, req.auth.actor));
+  });
   api.post('/cost-analysis/daily-profit/provider-refresh', csrf, asyncRoute(async (req, res) => {
     if (!dailyProfit?.refreshProvider) throw new AppError('DAILY_PROFIT_REFRESH_UNAVAILABLE', '每日供应商刷新暂不可用', { status: 503 });
     const input = parse(dailyProfitProviderRefreshSchema, req.body || {});
