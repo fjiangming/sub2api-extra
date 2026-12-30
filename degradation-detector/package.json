@@ -12,7 +12,9 @@
     "preview:model": "node scripts/model-preview.cjs",
     "test:model-ui": "node scripts/model-browser-check.cjs",
     "preview:providers": "node scripts/provider-preview.cjs",
-    "test:providers-ui": "node scripts/provider-browser-check.cjs"
+    "test:providers-ui": "node scripts/provider-browser-check.cjs",
+    "preview:alerts": "node scripts/alert-demo/preview.cjs",
+    "test:alerts-ui": "node scripts/alert-demo/browser-check.cjs"
   },
   "engines": {
     "node": ">=22.15.0"
