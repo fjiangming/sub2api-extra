@@ -25,7 +25,7 @@ window.PoolGuardUi = (() => {
 
   function create({ api, icon, escapeHtml: esc, refreshIcons, toast, setPageMeta, setConnection, isActive, openChannels }) {
     const root = document.getElementById('pg-root');
-    const initial = () => ({ tab:'overview', group:'', selectedGroups:[], scope:'', platform:'all', search:'', topic:'', scenario:'current',
+    const initial = () => ({ tab:'overview', group:'', selectedGroups:[], scope:'', platform:'all', accountFilter:'all', search:'', topic:'', scenario:'current',
       requests:100, failure:30, results:null, draft:null, dirty:false, busy:false, tick:0, page:0 });
     let s = initial(), data = null, timer = 0, sequence = 0, accounts = new Map(), groups = new Map();
     const active = () => groups.get(s.group);
@@ -37,6 +37,8 @@ window.PoolGuardUi = (() => {
     const note = (value, tone = '') => `<div class="pg-note ${tone}">${esc(value)}</div>`;
     const empty = message => `<div class="pg-empty">${esc(message)}</div>`;
     const heading = (title, extra = '') => `<div class="pg-head"><h3>${esc(title)}</h3>${extra}</div>`;
+    const demoHead = (title, description, actions = '') => `<div class="pg-demo-page-head"><div><h1>${esc(title)}</h1><p>${esc(description)}</p></div><div class="pg-demo-actions">${actions}</div></div>${demoPlatforms()}`;
+    const demoPanel = (title, description, body, actions = '') => `<section class="pg-demo-panel"><div class="pg-demo-panel-head"><div><h2>${esc(title)}</h2>${description ? `<p>${esc(description)}</p>` : ''}</div><div class="pg-demo-panel-tools">${actions}</div></div>${body}</section>`;
     const btn = (action, name, glyph, style = 'secondary', attrs = '') =>
       `<button type="button" class="button compact ${style}" data-pg="${action}" ${attrs}>${glyph ? icon(glyph) : ''}<span>${esc(name)}</span></button>`;
     const tool = (action, name, glyph, attrs = '') =>
@@ -52,18 +54,26 @@ window.PoolGuardUi = (() => {
       `<label class="pg-check"><input type="checkbox" data-field="${key}"${checked(read(draft(),key))}${disabled(off)}${reflow ? ' data-reflow' : ''}>${esc(name)}</label>`;
     const multi = (key, id, label, off = false) =>
       `<label class="pg-check"><input type="checkbox" data-list="${key}" value="${esc(id)}"${checked(read(draft(),key)?.includes(id))}${disabled(off)} aria-label="${esc(label)}">${esc(label)}</label>`;
-    const table = (heads, rows, none = '暂无匹配记录') => `<div class="pg-scroll"><table><thead><tr>${heads.map(title => '<th>' + title + '</th>').join('')}</tr></thead>
+    const table = (heads, rows, none = '暂无匹配记录', className = '') => `<div class="pg-scroll ${className}"><table><thead><tr>${heads.map(title => '<th>' + title + '</th>').join('')}</tr></thead>
       <tbody>${rows || `<tr><td colspan="${heads.length}" class="empty-row">${esc(none)}</td></tr>`}</tbody></table></div>`;
     const groupOptions = () => data.reports.map(r => [r.id, r.name + ' #' + r.id]);
     const platformOptions = () => [...new Set(data.reports.map(r => r.platform).filter(Boolean))].sort();
+    const demoPlatforms = () => `<div class="pg-demo-platform-strip" role="tablist" aria-label="平台筛选">
+      <button type="button" class="pg-demo-platform${s.platform==='all'?' active':''}" data-pg="platform" data-platform="all">全部平台 <small>${[...accounts.values()].filter(a=>a.oauth).length} 个 OAuth</small></button>
+      ${platformOptions().map(p => `<button type="button" class="pg-demo-platform${s.platform===p?' active':''}" data-pg="platform" data-platform="${esc(p)}">${esc(p)} <small>${[...accounts.values()].filter(a=>a.oauth && a.platform===p).length} 个</small></button>`).join('')}</div>`;
     const groupCards = (key, value, name, all = false) => {
       const list = all ? data.reports : data.reports.filter(r => s.platform === 'all' || r.platform === s.platform);
       const selected = key === 'group' ? (s.selectedGroups.length ? s.selectedGroups : value ? [value] : []) : value ? [value] : [];
-      const allCard = all ? `<label class="pg-group-card${!value ? ' selected' : ''}">
+      const selectedLabel = all && !value ? '全部分组' : `${selected.length} 组`;
+      const allCard = all ? `<label class="pg-demo-group-card${!value ? ' selected' : ''}">
           <input type="checkbox" data-group-choice="scope" value=""${!value ? ' checked' : ''}>
           <span><strong>全部分组</strong><small>不限定分组范围</small></span></label>` : '';
-      return `<fieldset class="pg-group-picker"><legend>${esc(name)}</legend>
-        <div class="pg-group-grid">${allCard}${list.map(r => `<label class="pg-group-card${selected.includes(r.id) ? ' selected' : ''}">
+      return `<fieldset class="pg-demo-group-picker"><legend>${esc(name)}</legend>
+        <div class="pg-demo-picker-actions"><strong>${esc(name)} · 已选 ${esc(key==='group' ? `${selected.length} 组` : selectedLabel)}</strong>
+          ${key==='group' ? btn('group-all','全选当前平台','check-square','secondary',`data-group-key="group"`) : ''}
+          ${key==='group' ? btn('group-none','清空','square','secondary',`data-group-key="group"`) : ''}
+          <small>按平台分组展示，不使用下拉框</small></div>
+        <div class="pg-demo-group-grid">${allCard}${list.map(r => `<label class="pg-demo-group-card${selected.includes(r.id) ? ' selected' : ''}">
           <input type="checkbox" data-group-choice="${esc(key)}" value="${esc(r.id)}"${selected.includes(r.id) ? ' checked' : ''}>
           <span><strong>${esc(r.name)}</strong><small>${esc(r.platform || '未知平台')} · #${esc(r.id)}</small></span></label>`).join('') || empty('暂无分组')}</div></fieldset>`;
     };
@@ -122,14 +132,14 @@ window.PoolGuardUi = (() => {
       const list = reports.filter(r => s.filter === 'all' || s.filter === 'risk' && r.cause ||
         s.filter === 'low' && low(r).length || s.filter === 'revoked' && r.members.some(m => accounts.get(m.id).revoked) ||
         s.filter === 'gaps' && r.enabled && r.gaps.length);
-      return `<div class="pg-kpis">${tiles.map(([id,title,num,hint,glyph,tone]) =>
+      return demoHead('OAuth 号池维护总览','按平台和分组查看 OAuth 账号可用性、额度风险与调度建议。',btn('jump','查看调度建议','sliders-horizontal','primary',`data-tab="policy" data-id="${esc(s.group)}"`)) +
+        `<div class="pg-kpis pg-demo-metrics">${tiles.map(([id,title,num,hint,glyph,tone]) =>
         `<button type="button" data-pg="filter" data-key="${id}" aria-pressed="${s.filter === id}"><span>${icon(glyph)}${title}</span>
           <strong class="${num ? 'pg-' + tone : ''}">${num}</strong><small>${hint}</small></button>`).join('')}</div>
         ${(!data.status.telemetry || totalFailed()) ? `<div class="pg-notice">${icon('info')}
           ${!data.status.telemetry ? '请求终态未接入，容量与订阅监控独立运行。' : ''}
           ${totalFailed() ? jump('audit','','未送达或待核实 ' + totalFailed() + ' 条') : ''}</div>` : ''}
-        ${heading('分组可用性',`<div class="pg-line">${jump('quota',s.group,'额度提醒')}${jump('policy',s.group,'调度策略')}</div>`)}
-        ${table(['分组 / 模型','服务状态','可用 OAuth / 保底','可用 OAuth','低额订阅','终态失败 / 请求','OAuth 冷备合格 / 在用','建议与缺口',''],list.map(r=>{
+        ${demoPanel('平台 / 分组可用性','每个平台独立统计，避免不同平台互相掩盖故障。',`${table(['分组 / 模型','服务状态','可用 OAuth / 保底','可用 OAuth','低额订阅','终态失败 / 请求','OAuth 冷备合格 / 在用','建议与缺口',''],list.map(r=>{
           const h=r.health, p=policy(r.id);
           return `<tr><td>${jump('policy',r.id,r.name)}<small>#${r.id} · ${esc(p.model || r.platform)}</small></td><td>${status(r)}</td>
           <td><strong>${r.oauthReady}</strong> / ${p.minReady}</td><td>${r.oauthReady}</td><td>${jump('quota',r.id,low(r).length + ' / ' + r.coverage.total)}</td>
@@ -137,9 +147,8 @@ window.PoolGuardUi = (() => {
           <td>${r.oauthQualified} / ${r.oauthCold}</td><td>${r.plan ? jump('policy',r.id,actionText(r.plan)) : mode(r.id)}
           <small>${esc(r.gaps.join('、') || '未发现缺口')}</small></td>
           <td>${tool('jump','分组调度策略','chevron-right',`data-tab="policy" data-id="${r.id}"`)}</td></tr>`;
-        }).join(''))}
-        ${heading('近期事件',jump('audit','','全部消息与审计'))}
-        ${eventList((s.filter==='revoked' ? issues() : data.events).slice(0,5))}`;
+        }).join(''))}`,`${jump('quota',s.group,'额度提醒')}${jump('policy',s.group,'调度策略')}`)}
+        ${demoPanel('近期事件','OAuth 401、额度与调度事件实时记录。',eventList((s.filter==='revoked' ? issues() : data.events).slice(0,5)),jump('audit','','全部消息与审计'))}`;
     }
 
     function meter(window) {
@@ -149,12 +158,11 @@ window.PoolGuardUi = (() => {
     }
 
     function inventory() {
-      return `<div class="pg-filters">${allGroups()}
-        <div class="pg-platform-tabs" role="group" aria-label="平台筛选"><span>平台</span>
-          ${[['all','全部平台'],...platformOptions().map(p=>[p,p])].map(([id,name]) =>
-            `<button type="button" class="pg-platform-tab${s.platform===id?' active':''}" data-pg="platform" data-platform="${esc(id)}">${esc(name)}</button>`).join('')}</div>
-        <label>账号名称 / ID<input type="search" data-search value="${esc(s.search)}" autocomplete="off" placeholder="搜索"></label></div>
-        <div data-account-table>${accountTable()}</div>`;
+      const filter = (id, name) => `<button type="button" class="button compact ${s.accountFilter===id?'primary':'secondary'}" data-pg="account-filter" data-filter="${id}">${esc(name)}</button>`;
+      return demoHead('OAuth 账号维护','完整显示账号名称；按平台和分组查看，筛选只作用于 OAuth 账号。') +
+        demoPanel('账号列表','5h、7d、质量检测、优先级和近 24 小时经营数据统一展示。',
+          `<div class="pg-demo-toolbar"><label class="pg-demo-search">搜索完整账号名称或账号 ID<input type="search" data-search value="${esc(s.search)}" autocomplete="off" placeholder="搜索"></label>
+          ${filter('all','全部')}${filter('low','低额')}${filter('revoked','401 撤销')}${filter('standby','冷备')}</div>${allGroups()}<div data-account-table>${accountTable()}</div>`);
     }
 
     function accountTable() {
@@ -166,7 +174,8 @@ window.PoolGuardUi = (() => {
       const matches = [...accounts.values()].filter(a => a.oauth && (!s.scope || a.groupIds.includes(s.scope)) &&
         (s.platform === 'all' || a.platform === s.platform) &&
         (a.name + ' #' + a.id).toLowerCase().includes(s.search.trim().toLowerCase()) &&
-        true);
+        (s.accountFilter === 'all' || s.accountFilter === 'low' && lookup.get(a.id)?.readings?.stage ||
+          s.accountFilter === 'revoked' && a.revoked || s.accountFilter === 'standby' && !a.schedulable));
       const qualityCell = (value, kind) => {
         if (!value) return badge('未检测','amber');
         const passed = kind === 'pelican' ? value.verdict === 'normal' : value.pass;
@@ -179,14 +188,14 @@ window.PoolGuardUi = (() => {
         '优先级<br><small>质量高优先，其次额度与重置</small>','成本 / 用户扣费 / 利润 / 利润率<br><small>近 24 小时</small>'],
         matches.slice(s.page*50,s.page*50+50).map(a => {
           const m = lookup.get(a.id), q = m?.readings, quality = m?.quality, f = a.finance || {};
-          return `<tr><td>${nameCell(a)}<small>${a.shared && a.groupIds.length ? '共享或影子' : ''}</small></td>
-          <td>${esc(a.platform || '未知平台')}<small>${a.groupIds.filter(id => groups.has(id)).map(id=>jump('policy',id,groups.get(id).name)).join('<br>') || '未绑定'}</small></td>
-          <td>${assigned(m,a)}<small>${a.blockedUntil>data.now ? '至 ' + date(a.blockedUntil) : a.quota ? '采样 ' + date(a.quota.at) : ''}</small></td>
-          <td>${meter(q?.windows[0])}</td><td>${meter(q?.windows[1])}</td>
-          <td>${qualityCell(quality?.pelican, 'pelican')}</td><td>${qualityCell(quality?.fingerprint, 'fingerprint')}</td>
-          <td><strong>${a.priority ?? '未知'}</strong><small>${quality?.score != null ? '质量分 ' + quality.score : '待质量评分'}</small></td>
-          <td><small>成本 ${money(f.cost)}<br>用户扣费 ${money(f.charge)}<br>利润 ${money(f.profit)}<br>利润率 ${f.margin == null ? '待采集' : f.margin + '%'}</small></td></tr>`;
-        }).join('')) + pager(matches.length);
+          return `<tr><td data-label="完整账号名称">${nameCell(a)}<small>${a.shared && a.groupIds.length ? '共享或影子' : ''}</small></td>
+          <td data-label="平台 / 分组">${esc(a.platform || '未知平台')}<small>${a.groupIds.filter(id => groups.has(id)).map(id=>jump('policy',id,groups.get(id).name)).join('<br>') || '未绑定'}</small></td>
+          <td data-label="调度 / 状态">${assigned(m,a)}<small>${a.blockedUntil>data.now ? '至 ' + date(a.blockedUntil) : a.quota ? '采样 ' + date(a.quota.at) : ''}</small></td>
+          <td data-label="5h 剩余">${meter(q?.windows[0])}</td><td data-label="7d 剩余">${meter(q?.windows[1])}</td>
+          <td data-label="鹈鹕检测">${qualityCell(quality?.pelican, 'pelican')}</td><td data-label="指纹检测">${qualityCell(quality?.fingerprint, 'fingerprint')}</td>
+          <td data-label="优先级"><strong>${a.priority ?? '未知'}</strong><small>${quality?.score != null ? '质量分 ' + quality.score : '待质量评分'}</small></td>
+          <td data-label="成本 / 用户扣费 / 利润 / 利润率"><small>成本 ${money(f.cost)}<br>用户扣费 ${money(f.charge)}<br>利润 ${money(f.profit)}<br>利润率 ${f.margin == null ? '待采集' : f.margin + '%'}</small></td></tr>`;
+        }).join(''), '暂无匹配的 OAuth 账号', 'pg-demo-account-table') + pager(matches.length);
     }
 
     function pager(n) {
@@ -217,7 +226,8 @@ window.PoolGuardUi = (() => {
       const p = draft(), r = active(), q = p.quota || data.global.quota;
       const list = r.members.filter(m=>accounts.get(m.id).paid);
       const selected = list.filter(m=>p.quotaIds===null || p.quotaIds.includes(m.id));
-      return `<div class="pg-filters">${picker()}${check('quotaEnabled','本组额度提醒')}
+      return demoHead('额度提醒','批量选择分组后统一设置提醒线；每个 OAuth 账号独立判断 5h、7d、积分和重置时间。',btn('save','保存额度规则','save','primary',disabled(!s.dirty))) +
+        demoPanel('额度提醒规则','额度提醒只记录和通知，不直接启用冷备账号。',`<div class="pg-demo-form-block">${picker()}<div class="pg-filters">${check('quotaEnabled','本组额度提醒')}
         ${nullable('quota','提醒阈值','继承全站阈值','本组自定义')}
         ${nullable('quotaIds','OAuth 范围','本组全部 OAuth 账号','指定 OAuth 账号')}</div>
         ${p.quota ? quotaFields() : note(`5h ≤ ${q.low5h}% 或 7d ≤ ${q.low7d}% 报低额，紧急线 ${q.urgent}%，余量保底 ${q.floor} 个，${q.reset ? '提前 ' + q.leadMinutes + ' 分钟预告重置' : '不报重置'}。`)}
@@ -233,7 +243,7 @@ window.PoolGuardUi = (() => {
             <td>${date(a.quota?.at)}</td></tr>`;
         }).join(''),'本组没有可识别的 OAuth 账号')}
         ${heading('消息预览',badge('不投递','blue'))}
-        <div class="pg-preview">${quotaPreview(selected,q)}</div>`;
+        <div class="pg-preview">${quotaPreview(selected,q)}</div></div>`);
     }
 
     function quotaPreview(list,q) {
@@ -269,7 +279,8 @@ window.PoolGuardUi = (() => {
 
     function policyForm() {
       const r = active(), p = draft();
-      return `<div class="pg-filters">${picker()}${model()}${select('mode','执行方式',Object.entries(modes),p.mode)}
+      return demoHead('调度策略','只维护 OAuth 账号；故障时从明确授权的冷备范围中按质量分数由高到低启用。',`${btn('trial','模拟当前策略','play')}${btn('save','保存策略','save','primary',disabled(!s.dirty))}`) +
+        demoPanel('分组调度策略','配置范围、质量门槛、故障触发和恢复条件。',`<div class="pg-demo-form-block"><div class="pg-filters">${picker()}${model()}${select('mode','执行方式',Object.entries(modes),p.mode)}
         ${check('enabled','分组监控')}${btn('trial','试算当前策略','play')}</div>
         ${recommendation(r)}
         ${heading('账号授权',jump('quality',s.group,'质量巡检'))}
@@ -287,14 +298,15 @@ window.PoolGuardUi = (() => {
         ${heading('供应商与优先级')}
         <div class="pg-fields">${select('currency','供应商币种',['USD','CNY','HKD','EUR','JPY'].map(k=>[k,k]),p.currency)}
           ${field('minBalance','准入保留额 >',0,10000000,0.01)}${field('lowBalance','余额预警 ≤',0,10000000,0.01)}
-          ${check('tune','质量领先时调优')}${field('minGap','最小质量分差',1,100)}${field('step','优先级下调步长',1,100)}</div>`;
+          ${check('tune','质量领先时调优')}${field('minGap','最小质量分差',1,100)}${field('step','优先级下调步长',1,100)}</div></div>`);
     }
 
     function qualityForm() {
       const r = active(), p = draft(), q = p.probe;
       const available = data.status.detector && data.global.probe && !data.global.frozen && data.current;
       const count = Number(q.pelican) + (q.fingerprint ? 3*q.rounds : 0);
-      return `<div class="pg-filters">${picker()}${model()}${check('probe.enabled','定时轮询')}
+      return demoHead('质量巡检','按平台、分组和账号授权范围轮询；鹈鹕与指纹检测结果分别记录。',`${btn('probe','检测选中账号','play','primary',disabled(!available || !q.ids.length || s.dirty))}${btn('save','保存巡检计划','save','secondary',disabled(!s.dirty))}`) +
+        demoPanel('质量巡检计划','质量证据会影响调度优先级；401 撤销账号不会进入巡检。',`<div class="pg-demo-form-block"><div class="pg-filters">${picker()}${model()}${check('probe.enabled','定时轮询')}
         ${data.status.pendingProbe ? btn('cancelProbe','停止当前巡检','square','danger') :
           btn('probe','检测下一个','play','primary',disabled(!available || !q.ids.length || s.dirty))}
         ${btn('global','全局题目','settings-2')}</div>
@@ -320,8 +332,8 @@ window.PoolGuardUi = (() => {
         }).join(''))}
         ${heading('最近巡检')}
         ${table(['时间','账号','预留请求','指纹库 · SDK / 参考版本','结论'],data.jobs.filter(j=>j.gid===r.id).slice(0,10).map(j =>
-          `<tr><td>${date(j.at)}</td><td>#${j.aid}</td><td>${j.cost}</td><td title="${esc(j.library || '')}">${esc(j.library?.slice(0,25) || '未使用')}</td>
-            <td>${esc(j.reason || (j.state==='pending'?'进行中':'已完成'))}</td></tr>`).join(''))}`;
+            `<tr><td>${date(j.at)}</td><td>#${j.aid}</td><td>${j.cost}</td><td title="${esc(j.library || '')}">${esc(j.library?.slice(0,25) || '未使用')}</td>
+            <td>${esc(j.reason || (j.state==='pending'?'进行中':'已完成'))}</td></tr>`).join(''))}</div>`);
     }
 
     function globalForm() {
@@ -353,7 +365,8 @@ window.PoolGuardUi = (() => {
 
     function simulation() {
       const trial = s.results;
-      return `<div class="pg-filters">${picker()}
+      return demoHead('模拟回放','用历史窗口演练“发现故障 → 选择 OAuth 冷备 → 复核 → 回收”，不写入主站。',btn('run','运行模拟','play','primary')) +
+        demoPanel('模拟输入与结果','只读试算，不会执行调度变更。',`<div class="pg-demo-form-block"><div class="pg-filters">${picker()}
         ${select('scenario','试算输入',[['current','当前快照'],['failure','请求故障'],['capacity','常开容量归零'],['revoked','订阅凭据撤销'],['replay','历史策略回放']],s.scenario,true)}
         ${s.scenario==='failure' ? `<label>请求数<input type="number" min="1" max="100000" required data-sim="requests" value="${s.requests}"></label>
           <label>失败率 %<input type="number" min="0" max="100" required data-sim="failure" value="${s.failure}"></label>` : ''}
@@ -369,7 +382,7 @@ window.PoolGuardUi = (() => {
             ${[row.before,row.after].map(r => `<td><strong>${esc(actionText(r.plan))}</strong>
               <small>${esc(r.cause || '未触发故障')} · 可用 ${r.ready} · 合格 ${r.qualified}</small><small>${esc(r.gates.join('，'))}</small></td>`).join('')}
               <td>${row.after.candidates.map(a=>esc('#'+a.id+' '+(a.skip || a.score+' 分'))).join('<br>') || '未授权'}</td></tr>`).join(''),
-            '本组还没有可回放的业务或故障窗口') : empty('尚未试算')}`;
+            '本组还没有可回放的业务或故障窗口') : empty('尚未试算')}</div>`);
     }
 
     function eventList(list) {
@@ -391,10 +404,11 @@ window.PoolGuardUi = (() => {
       const stats = data.status.stats;
       const list = data.events.filter(e => (!s.scope || s.scope===e.groupId || e.affected?.includes(s.scope)) &&
         (!s.topic || e.category===s.topic || s.topic==='failed' && e.deliveries.some(d=>['failed','uncertain','skipped'].includes(d.status))));
-      return `<div class="pg-filters">${allGroups()}${select('topic','事件类别',[['','全部类别'],...Object.entries(categories),
+      return demoHead('消息审计','查看 OAuth 额度、重置、401 与调度建议的投递状态；渠道沿用运营中心现有配置。',channelLink()) +
+        demoPanel('提醒渠道与事件','P1 OAuth 401 每次单独保留；P2 额度和质量事件按分时渠道规则投递。',`<div class="pg-demo-form-block"><div class="pg-filters">${allGroups()}${select('topic','事件类别',[['','全部类别'],...Object.entries(categories),
         ['config','策略与操作记录'],['failed','未送达或待核实']],s.topic,true)}
         ${badge('待投递 ' + (stats.pending || 0))}${badge('未送达或待核实 ' + totalFailed(),totalFailed()?'red':'')}
-        ${channelLink()}</div>${eventList(list.slice(s.page*50,s.page*50+50))}${pager(list.length)}`;
+        ${channelLink()}</div>${eventList(list.slice(s.page*50,s.page*50+50))}${pager(list.length)}</div>`);
     }
 
     function render() {
@@ -550,10 +564,17 @@ window.PoolGuardUi = (() => {
         }
         s.page = 0; render(); return;
       }
+      if (key==='group-all' || key==='group-none') {
+        const list = data.reports.filter(r => s.platform === 'all' || r.platform === s.platform).map(r => r.id);
+        s.selectedGroups = key === 'group-all' ? list : [];
+        s.group = s.selectedGroups[0] || '';
+        s.dirty = false; s.draft = null; s.page = 0; render(); return;
+      }
       if (key==='global') return changeView('global');
       if (key==='back') return changeView(s.back || 'overview');
       if (key==='channels') return openChannels();
       if (key==='filter') { s.filter=s.filter===b.dataset.key?'all':b.dataset.key; render(); return; }
+      if (key==='account-filter') { s.accountFilter=b.dataset.filter || 'all'; s.page=0; render(); return; }
       if (key==='prev' || key==='next') { s.page+=key==='prev'?-1:1; render(); return; }
       if (key==='discard') { discard(); render(); return; }
       if (key==='strategy') { s.tab='policy'; render(); return; }

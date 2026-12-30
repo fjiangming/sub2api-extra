@@ -21,6 +21,23 @@ test('primary modules use an accessible top tab bar', () => {
   assert.doesNotMatch(html, /class="sidebar"|id="mobile-menu"/);
 });
 
+test('pool maintenance keeps the operations shell and uses the demo interaction layout inside the tab', () => {
+  const poolUi = fs.readFileSync(path.join(__dirname, '..', 'public', 'pool-guard-ui.js'), 'utf8');
+  const poolStyles = fs.readFileSync(path.join(__dirname, '..', 'public', 'pool-guard.css'), 'utf8');
+  assert.match(html, /data-view="pool-guard"[^>]*role="tab"/);
+  assert.match(poolUi, /pg-demo-page-head/);
+  assert.match(poolUi, /pg-demo-platform-strip/);
+  assert.match(poolUi, /pg-demo-group-card/);
+  assert.match(poolUi, /账号（完整名称）/);
+  assert.match(poolUi, /5h 剩余/);
+  assert.match(poolUi, /7d 剩余/);
+  assert.match(poolUi, /鹈鹕检测/);
+  assert.match(poolUi, /指纹检测/);
+  assert.match(poolUi, /成本 \/ 用户扣费 \/ 利润 \/ 利润率/);
+  assert.match(poolStyles, /\.pg-demo-account-table/);
+  assert.match(poolStyles, /@media \(max-width: 540px\)/);
+});
+
 test('cost analysis exposes reporting plus editable income and expense ledgers', () => {
   assert.match(html, /data-view="costs"/);
   assert.match(html, /id="cost-analysis-filter"/);

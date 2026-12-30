@@ -4119,6 +4119,12 @@ GitHub Actions 运行 `45390778277` 的镜像流程在 `Provider monitor billing
 
 验证：`node --test tests/latency-telemetry.test.js tests/pool-guard.test.js` **30 项全部通过**；新增 OAuth 401 定向测试 4 项通过；目标文件 `node --check`、`npm run check:pool-guard` 与 `git diff --check` 通过。未连接服务器、未发送真实消息、未探测真实账号、未推送或部署。
 
+# 2026-12-30：号池维护页签内部对齐离线 Demo 交互
+
+保留运营中心顶部主导航和既有号池维护 API，仅重做页签内部呈现：总览、OAuth 账号、额度提醒、调度策略、质量巡检、模拟回放和消息审计统一使用 Demo 的标题区、平台筛选条、面板和批量复选卡；账号列表继续只展示 OAuth，并保留 5h / 7d、鹈鹕、指纹、优先级及经营数据列。分组选择支持按当前平台全选 / 清空，不再依赖下拉框；移动端账号表提供卡片化标签。未删除运营中心原有模块，也未提交 Demo、截图或临时预览文件。
+
+验证：`npm run check`、`node --test tests/pool-guard.test.js tests/frontend-layout.test.js`、`git diff --check` 通过；已在隔离预览中检查主导航、额度提醒和 OAuth 账号页面，无浏览器控制台错误。自动 Playwright 检查因本机未安装 `playwright` 未执行。
+
 首次推送后运营中心镜像流水线已启动；降智检测配置测试发现 `.env.example` 已包含号池保障签名配置但测试白名单未同步。本次只补充 `degradation-detector/tests/config.test.js` 的期望变量列表，不改变运行逻辑；本地配置测试 298 项通过。上一轮镜像流水线在该陈旧断言处失败，修复后将以新的提交重新推送并等待完整镜像流水线。
 
 # 2026-12-23 Provider Monitor 当日分组消费实时核验与 Key 生命周期兼容
