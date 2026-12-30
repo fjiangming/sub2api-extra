@@ -47,7 +47,7 @@ const titles = {
   latency: '慢请求',
   errors: '错误分析',
   'group-monitor': '分组监控',
-  'pool-guard': '号池保障',
+  'pool-guard': '号池维护',
   users: '用户分析',
   profiles: '用户画像',
   messages: '用户消息',

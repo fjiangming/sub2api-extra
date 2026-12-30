@@ -43,17 +43,26 @@ function admission(account, member, p, now) {
   if (member.problem) return member.problem;
   if (!account.direct) return '无可验证的定向通道';
   if (account.rate == null || account.rate < 0 || account.rate > p.maxRate) return '倍率未知或超限';
-  const wallet = account.wallet;
-  if (!wallet || wallet.currency !== p.currency || !fresh(wallet.at, now, 3600000)) return '钱包未验证或币种不符';
-  if (wallet.available <= p.minBalance) return '余额不足';
-  if (!p.probe.ids.includes(account.id)) return '未授权巡检';
-  if (!member.quality?.valid) return member.quality?.reason || '等待质量证据';
-  if (member.quality.score < p.minQuality) return '质量低于门槛';
+  // OAuth subscriptions have no supplier wallet. Keep wallet validation for
+  // supplier API keys without blocking OAuth admission.
+  if (account.type === 'apikey') {
+    const wallet = account.wallet;
+    if (!wallet || wallet.currency !== p.currency || !fresh(wallet.at, now, 3600000)) return '钱包未验证或币种不符';
+    if (wallet.available <= p.minBalance) return '余额不足';
+  }
+  // Quality is an optional gate. Once a group enables active polling, only
+  // explicitly authorised accounts with fresh passing evidence are admitted;
+  // a read-only OAuth setup can still keep serving while the detector is off.
+  if (p.probe.enabled || p.probe.ids.length || member.reserved || member.tune) {
+    if (!p.probe.ids.includes(account.id)) return '未授权巡检';
+    if (!member.quality?.valid) return member.quality?.reason || '等待质量证据';
+    if (member.quality.score < p.minQuality) return '质量低于门槛';
+  }
   return null;
 }
 
 function rank(a, b) {
-  return b.quality.score - a.quality.score || a.rate - b.rate || a.priority - b.priority ||
+  return (b.quality?.score ?? -1) - (a.quality?.score ?? -1) || (a.rate ?? 0) - (b.rate ?? 0) || a.priority - b.priority ||
     a.id.localeCompare(b.id, 'en', { numeric: true });
 }
 
@@ -80,9 +89,9 @@ function evaluate(input) {
     const lease = leases[a.id];
     const item = { id: a.id, priority: a.priority, schedulable: a.schedulable, rate: a.rate, type: a.type,
       problem, ready: Boolean(!problem && a.schedulable), quality: quality[a.id] || null, shadow: a.shadow,
-      readings: q, monitored: Boolean(a.paid && (p.quotaIds === null || p.quotaIds.includes(a.id))),
+      readings: q, monitored: Boolean(a.oauth && (p.quotaIds === null || p.quotaIds.includes(a.id))),
       managed: lease?.kind === 'enable', locked: p.lockedIds.includes(a.id),
-      reserved: p.reserveIds.includes(a.id), tune: p.tuneIds.includes(a.id),
+      reserved: p.reserveIds.includes(a.id), tune: p.tuneIds.includes(a.id), oauth: Boolean(a.oauth),
       walletId: a.wallet?.id || null, lease: lease || null };
     const reason = lease ? '已托管或待人工核对' : admission(a, item, p, now);
     item.skip = !item.reserved ? '未授权冷备' : a.schedulable ? '已开调度' : reason;
@@ -116,7 +125,8 @@ function evaluate(input) {
   const winner = members.filter(m => !m.tuneSkip).sort(rank);
   const best = winner[0];
   const tuneLead = !cause && !cold.length && best && best.priority > 0 &&
-    winner.some(m => m.id !== best.id && m.priority <= best.priority && best.quality.score - m.quality.score >= p.minGap);
+    winner.some(m => m.id !== best.id && m.priority <= best.priority &&
+      (best.quality?.score ?? -1) - (m.quality?.score ?? -1) >= p.minGap);
   const winnerId = tuneLead ? best.id : null;
   const wins = winnerId ? (linked && before.winnerId === winnerId ? before.wins + 1 : 1) : 0;
   const memory = { at: now, lowSince, stableSince, winnerId, wins };
@@ -125,7 +135,7 @@ function evaluate(input) {
   else if (!enabled) gaps.push('已暂停监控');
   if (!health.complete) gaps.push('请求窗口不完整');
   else if (!health.fresh) gaps.push('近期无有效终态');
-  if (!warmKeys.length) gaps.push('无常开 Key');
+  if (!primary.some(m => m.oauth)) gaps.push('无常开 OAuth');
   if (!candidates.length) gaps.push('无合规冷备');
   if (p.mode === 'advice') gaps.push('仅建议');
   const gates = [];
@@ -154,7 +164,9 @@ function evaluate(input) {
   }
   const cover = coverage(members, rules.floor);
   return { id: group.id, enabled, ready: ready.length, primary: primary.length, warmKeys: warmKeys.length,
-    paid: subscribed.length, cold: cold.length, qualified: candidates.length, members, cause,
+    oauthReady: primary.filter(m => m.oauth).length,
+    paid: subscribed.length, cold: cold.length, oauthCold: cold.filter(m => m.oauth).length,
+    qualified: candidates.length, oauthQualified: candidates.filter(m => m.oauth).length, members, cause,
     coverage: cover, gaps, memory, stable, plan, gates, health };
 }
 

@@ -13,7 +13,7 @@ function publicChannels(response) {
 function envelope(row) {
   const e = row.data;
   return {
-    title: `【号池保障 · ${e.level}】${e.title}`.slice(0, 200),
+    title: `【号池维护 · ${e.level}】${e.title}`.slice(0, 200),
     severity: e.level === 'P1' ? 'critical' : e.level === 'P2' ? 'warning' : 'info',
     message: e.message.slice(0, 9800) + '\n运营中心 · 事件 #' + row.event_id,
     triggered_at: new Date(row.at).toISOString(),

@@ -473,7 +473,7 @@ function createApp({ config, database, auth, inspector, metrics, profiles, laten
   const guardLimiter = rateLimit({ windowMs: 60000, limit: 30, standardHeaders: 'draft-8', legacyHeaders: false });
   api.use('/pool-guard', (_req, res, next) => {
     res.set('Cache-Control', 'no-store');
-    next(poolGuard ? undefined : new AppError('POOL_GUARD_UNAVAILABLE', '号池保障暂不可用，请检查服务启动日志', { status: 503 }));
+    next(poolGuard ? undefined : new AppError('POOL_GUARD_UNAVAILABLE', '号池维护暂不可用，请检查服务启动日志', { status: 503 }));
   });
   api.get('/pool-guard', asyncRoute(async (req, res) =>
     res.json(await poolGuard.report(req.auth.upstreamAccessToken || null, req.query.directory === '1'))));

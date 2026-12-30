@@ -1,5 +1,15 @@
 # 个性化功能维护台账
 
+## 2026-12-30 号池维护 OAuth-only 视图与财务列
+
+基于现有运营中心 `pool-guard` 模块改造，未删除其它运营中心模块，也未修改主站核心代码。页面名称改为“号池维护”，账号列表只展示所有平台的 OAuth 账号，按平台和分组区分；5h/7d 额度、鹈鹕检测、指纹检测、优先级评分规则、近 24 小时成本/用户扣费/利润/利润率分别展示。分组筛选改为可视复选卡，桌面账号表固定布局避免横向滚动，完整账号名称保留（仅凭据仍脱敏）。
+
+- `operations-center/src/services/pool-guard/source.js`：OAuth 识别扩展到所有平台；兼容 `codex_*` 与通用 daily/weekly 配额字段及旧数据库的 `usage_logs` 财务聚合；账号名称不再替换为 `[邮箱]`。
+- `operations-center/src/services/pool-guard/policy.js`：OAuth 调度不依赖供应商钱包，API Key 仍保留钱包门槛；增加可用 OAuth 统计。
+- `operations-center/public/pool-guard-ui.js`、`pool-guard.css`、`index.html`、`app.js`：号池维护页面、平台/分组卡片筛选、OAuth-only 账号表、质量拆列和财务列；原有运营中心页面与 API 路径保持兼容。
+
+验证：`node --test tests/pool-guard.test.js tests/frontend-layout.test.js` 26 项通过；目标 JavaScript 均通过 `node --check`。未部署、未推送、未提交 Demo 或生成物。
+
 ## 2026-12-30 降智检测失败提醒正式接入
 
 按用户确认的 Demo 方案开始实现降智检测提醒。未部署、未连接生产 Provider Monitor、未发送真实消息；默认提醒关闭。降智检测仅保存 Provider Monitor 通道 ID，不复制通道凭据，不修改计费、余额或运营中心对账逻辑。

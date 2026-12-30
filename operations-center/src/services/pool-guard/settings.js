@@ -134,7 +134,7 @@ function guardOptions(env) {
       throw new Error();
     }
     return { detectorUrl, detectorToken, writerUrl, writerKey, site, grants, exclude, allowInternalHttp };
-  } catch { throw new Error('号池保障服务地址、站点标识、独立授权或排除的 Key ID 无效'); }
+  } catch { throw new Error('号池维护服务地址、站点标识、独立授权或排除的 Key ID 无效'); }
 }
 
 module.exports = { globalSchema, groupSchema, saveSchema, commandSchema, simulateSchema, parse, categories, guardOptions };

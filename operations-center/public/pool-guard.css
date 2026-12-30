@@ -55,6 +55,28 @@
 .pg-amber { color: var(--amber); }
 .pg-blue { color: var(--blue); }
 .pg-scroll { overflow: auto; max-height: 620px; border: 1px solid var(--line); border-radius: 6px; background: var(--surface); }
+.pg-root [data-account-table] .pg-scroll { overflow: hidden; max-height: none; }
+.pg-root [data-account-table] table { width: 100%; table-layout: fixed; font-size: 11px; }
+.pg-root [data-account-table] th, .pg-root [data-account-table] td { padding: 8px 6px; }
+.pg-root [data-account-table] th:nth-child(1) { width: 15%; }
+.pg-root [data-account-table] th:nth-child(2) { width: 11%; }
+.pg-root [data-account-table] th:nth-child(3) { width: 10%; }
+.pg-root [data-account-table] th:nth-child(4), .pg-root [data-account-table] th:nth-child(5) { width: 10%; }
+.pg-root [data-account-table] th:nth-child(6), .pg-root [data-account-table] th:nth-child(7) { width: 10%; }
+.pg-root [data-account-table] th:nth-child(8) { width: 9%; }
+.pg-root [data-account-table] th:nth-child(9) { width: 15%; }
+.pg-group-picker { border: 0; padding: 0; margin: 0; min-width: min(100%, 520px); }
+.pg-group-picker legend { font-size: 12px; color: var(--muted); margin-bottom: 6px; }
+.pg-group-grid { display: flex; flex-wrap: wrap; gap: 6px; }
+.pg-group-card { display: inline-flex; align-items: center; gap: 7px; padding: 7px 9px; border: 1px solid var(--line); border-radius: 5px; background: var(--surface); cursor: pointer; min-width: 150px; }
+.pg-group-card.selected { border-color: var(--green); background: var(--green-soft); }
+.pg-group-card input { margin: 0; accent-color: var(--green); }
+.pg-group-card strong { display: block; font-size: 12px; color: var(--text); }
+.pg-group-card small { display: block; font-size: 10px; }
+.pg-platform-tabs { display: flex; align-items: center; flex-wrap: wrap; gap: 5px; }
+.pg-platform-tabs > span { color: var(--muted); font-size: 12px; }
+.pg-platform-tab { border: 1px solid var(--line); background: var(--surface); color: var(--muted); border-radius: 4px; padding: 6px 9px; font-size: 12px; }
+.pg-platform-tab.active { color: var(--green); border-color: var(--green); background: var(--green-soft); }
 .pg-root table { text-align: left; }
 .pg-root td { max-width: 300px; vertical-align: middle; white-space: normal; overflow-wrap: anywhere; line-height: 1.55; }
 .pg-root td:first-child { min-width: 130px; }
@@ -106,6 +128,15 @@
   .pg-fields { grid-template-columns: repeat(2,minmax(0,1fr)); }
   .pg-filters { gap: 9px; }
   .pg-tab { padding: 9px; }
+  .pg-root [data-account-table] table { font-size: 10px; }
+  .pg-root [data-account-table] th, .pg-root [data-account-table] td { padding: 6px 4px; }
+  .pg-root [data-account-table] th:nth-child(2), .pg-root [data-account-table] td:nth-child(2),
+  .pg-root [data-account-table] th:nth-child(3), .pg-root [data-account-table] td:nth-child(3) { display: none; }
+  .pg-root [data-account-table] th:nth-child(1) { width: 24%; }
+  .pg-root [data-account-table] th:nth-child(4), .pg-root [data-account-table] th:nth-child(5) { width: 14%; }
+  .pg-root [data-account-table] th:nth-child(6), .pg-root [data-account-table] th:nth-child(7) { width: 13%; }
+  .pg-root [data-account-table] th:nth-child(8) { width: 10%; }
+  .pg-root [data-account-table] th:nth-child(9) { width: 12%; }
 }
 @media (max-width: 540px) {
   .pg-kpis { grid-template-columns: repeat(2,minmax(0,1fr)); }

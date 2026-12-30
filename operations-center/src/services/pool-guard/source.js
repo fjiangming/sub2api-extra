@@ -19,7 +19,8 @@ function timestamp(raw) {
 }
 function label(value) {
   return String(value ?? '').replace(/[\u0000-\u001f\u007f]/g, ' ')
-    .replace(/[^\s@]+@[^\s@]+/g, '[邮箱]').replace(/(?:sk-|Bearer\s+)[\w.-]{6,}/gi, '[凭据]').slice(0, 100);
+    // Keep the operator-facing account name intact. Credentials are still masked below.
+    .replace(/(?:sk-|Bearer\s+)[\w.-]{6,}/gi, '[凭据]').slice(0, 160);
 }
 function windowValue(row, key, at) {
   const used = numeric(row['used_' + key]);
@@ -30,13 +31,14 @@ function windowValue(row, key, at) {
 }
 function accountRow(row, memberships, parents) {
   const plan = String(row.plan || '').trim().toLowerCase();
-  const oauth = row.platform === 'openai' && row.type === 'oauth';
-  const paid = oauth && !['', 'abnormal', 'free'].includes(plan);
+  // OAuth is a credential type shared by all supported platforms, not only OpenAI.
+  const oauth = row.type === 'oauth';
+  const paid = oauth;
   const at = timestamp(row.usage_at);
   const modelKeys = Array.isArray(row.models) ? row.models : [];
   const groups = memberships.get(row.id) || [];
   return {
-    id: row.id, name: label(row.name), type: row.type, platform: row.platform,
+    id: row.id, name: label(row.name), type: row.type, oauth, platform: row.platform,
     status: row.status, schedulable: row.schedulable, version: row.version,
     owner: row.parent_id || row.id, shared: groups.length !== 1 || parents.has(row.id) || Boolean(row.parent_id),
     shadow: Boolean(row.parent_id), groupIds: groups,
@@ -46,8 +48,8 @@ function accountRow(row, memberships, parents) {
     expiresAt: timestamp(row.expires_at), lastUsed: timestamp(row.last_used_at),
     models: modelKeys.slice(0, 100).filter(key => /^[\w./:*-]{1,100}$/.test(key)),
     unknownModels: row.broken_models || modelKeys.length > 100,
-    direct: Boolean(row.direct && row.type === 'apikey' && row.platform === 'openai'),
-    quota: paid && !row.parent_id ? {
+    direct: Boolean(row.direct || oauth),
+    quota: oauth && !row.parent_id ? {
       at, '5h': windowValue(row, '5h', at), '7d': windowValue(row, '7d', at),
       credits: row.unlimited === 'true' ? null : numeric(row.credits), unlimited: row.unlimited === 'true',
       creditsAt: timestamp(row.credits_at), cards: numeric(row.cards), cardExpiry: timestamp(row.card_expiry)
@@ -69,9 +71,17 @@ const accountSql = `SELECT a.id::text AS id,a.name,a.platform,a.type,a.status,a.
   COALESCE(jsonb_typeof(a.credentials->'model_mapping') NOT IN ('object','null'),false) AS broken_models,
   ARRAY(SELECT key FROM jsonb_object_keys(CASE WHEN jsonb_typeof(a.credentials->'model_mapping')='object'
     THEN a.credentials->'model_mapping' ELSE '{}'::jsonb END) key LIMIT 101) AS models,
-  a.extra->>'codex_usage_updated_at' AS usage_at,
-  a.extra->>'codex_5h_used_percent' AS used_5h, a.extra->>'codex_7d_used_percent' AS used_7d,
-  a.extra->>'codex_5h_reset_at' AS reset_5h, a.extra->>'codex_7d_reset_at' AS reset_7d,
+  COALESCE(a.extra->>'codex_usage_updated_at', a.extra->>'quota_daily_start', a.extra->>'quota_weekly_start') AS usage_at,
+  COALESCE(a.extra->>'codex_5h_used_percent', CASE WHEN (a.extra->>'quota_daily_limit') ~ '^[0-9]+(?:\\.[0-9]+)?$'
+    AND (a.extra->>'quota_daily_used') ~ '^[0-9]+(?:\\.[0-9]+)?$'
+    AND (a.extra->>'quota_daily_limit')::numeric > 0 THEN ((a.extra->>'quota_daily_used')::numeric /
+      (a.extra->>'quota_daily_limit')::numeric * 100)::text END) AS used_5h,
+  COALESCE(a.extra->>'codex_7d_used_percent', CASE WHEN (a.extra->>'quota_weekly_limit') ~ '^[0-9]+(?:\\.[0-9]+)?$'
+    AND (a.extra->>'quota_weekly_used') ~ '^[0-9]+(?:\\.[0-9]+)?$'
+    AND (a.extra->>'quota_weekly_limit')::numeric > 0 THEN ((a.extra->>'quota_weekly_used')::numeric /
+      (a.extra->>'quota_weekly_limit')::numeric * 100)::text END) AS used_7d,
+  COALESCE(a.extra->>'codex_5h_reset_at', a.extra->>'quota_daily_reset_at') AS reset_5h,
+  COALESCE(a.extra->>'codex_7d_reset_at', a.extra->>'quota_weekly_reset_at') AS reset_7d,
   a.extra->>'codex_5h_reset_after_seconds' AS after_5h, a.extra->>'codex_7d_reset_after_seconds' AS after_7d,
   a.extra#>>'{codex_credits_snapshot,credits,balance}' AS credits,
   a.extra#>>'{codex_credits_snapshot,credits,unlimited}' AS unlimited,
@@ -106,6 +116,33 @@ class PoolGuardSource extends GroupMonitorSource {
       }
       const parents = new Set(rows.map(row => row.parent_id).filter(Boolean));
       const accounts = rows.map(row => accountRow(row, members, parents));
+      // Financial figures are optional because older installations may not have
+      // the newer usage log columns. Returning a null marker keeps monitoring
+      // available while making the UI explicit that figures are not collected.
+      const columns = (await client.query(`SELECT column_name FROM information_schema.columns
+        WHERE table_schema='public' AND table_name='usage_logs'`)).rows.map(row => row.column_name);
+      const has = name => columns.includes(name);
+      let finance = new Map(), financeReady = false;
+      if (has('account_id') && has('created_at') && has('actual_cost')) {
+        const costBase = has('account_stats_cost') ? 'account_stats_cost' : has('total_cost') ? 'total_cost' : 'actual_cost';
+        const multiplier = has('account_rate_multiplier') ? 'COALESCE(account_rate_multiplier,1)' : '1';
+        const result = await client.query(`SELECT account_id::text AS id,
+          COALESCE(SUM(actual_cost),0)::text AS charge,
+          COALESCE(SUM(COALESCE(${costBase},0) * ${multiplier}),0)::text AS cost
+          FROM public.usage_logs WHERE account_id IS NOT NULL
+            AND created_at >= NOW() - INTERVAL '24 hours' GROUP BY account_id`);
+        financeReady = true;
+        finance = new Map(result.rows.map(row => {
+          const charge = numeric(row.charge) ?? 0;
+          const cost = numeric(row.cost) ?? 0;
+          const profit = charge - cost;
+          return [row.id, { windowHours: 24, charge, cost, profit,
+            margin: charge ? Math.round(profit / charge * 10000) / 100 : null }];
+        }));
+      }
+      for (const account of accounts) account.finance = finance.get(account.id) ||
+        { windowHours: 24, charge: financeReady ? 0 : null, cost: financeReady ? 0 : null,
+          profit: financeReady ? 0 : null, margin: financeReady ? null : null };
       const byId = new Map(accounts.map(account => [account.id, account]));
       for (const account of accounts) {
         if (!account.shadow) continue;
