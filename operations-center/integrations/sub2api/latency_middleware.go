@@ -2,6 +2,7 @@ package middleware
 
 import (
 	"io"
+	"net/http"
 	"strconv"
 	"strings"
 	"sync"
@@ -12,7 +13,10 @@ import (
 )
 
 func LatencyTrace() gin.HandlerFunc {
-	exporter := latencytrace.FromEnv()
+	return latencyTraceWithExporter(latencytrace.FromEnv())
+}
+
+func latencyTraceWithExporter(exporter *latencytrace.Exporter) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		if exporter == nil || c.Request == nil || c.Request.Method != "POST" || strings.HasPrefix(c.Request.URL.Path, "/api/") {
 			c.Next()
@@ -24,9 +28,8 @@ func LatencyTrace() gin.HandlerFunc {
 			return
 		}
 		c.Request = c.Request.WithContext(ctx)
-		c.Request.Header.Set("X-Request-ID", trace.ID)
-		c.Header("X-Request-ID", trace.ID)
-		if c.Request.Body != nil {
+		// Trace IDs are private. The gateway owns both correlation and billing IDs.
+		if c.Request.Body != nil && c.Request.Body != http.NoBody {
 			c.Request.Body = &latencyRequestBody{ReadCloser: c.Request.Body, trace: trace, length: c.Request.ContentLength}
 		}
 		writer := &latencyResponseWriter{ResponseWriter: c.Writer, trace: trace, delivery: latencytrace.NewDeliveryObserver(c.Request.URL.Path)}
@@ -122,6 +125,7 @@ func (w *latencyResponseWriter) Write(p []byte) (int, error) {
 	return n, err
 }
 func (w *latencyResponseWriter) WriteString(s string) (int, error) { return w.Write([]byte(s)) }
+func (w *latencyResponseWriter) Unwrap() http.ResponseWriter       { return w.ResponseWriter }
 func (w *latencyResponseWriter) Flush() {
 	w.ResponseWriter.Flush()
 	w.flush.Do(func() { w.trace.Record("", "downstream_flush", latencytrace.Attributes{}) })

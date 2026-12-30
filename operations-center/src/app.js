@@ -149,7 +149,7 @@ function frameAncestorSources(config) {
   return [...sources];
 }
 
-function createApp({ config, database, auth, inspector, metrics, profiles, latency, requestErrors, telemetry, costAnalysis, dailyProfit, supplierGroups, providerMonitor, accounting, cashFlow, messages, domainAccess, groupMonitor, conversations, conversationArchive, conversationRead, conversationExport, conversationPush, conversationCleanup, conversationRepair, conversationCompaction, billingRecovery, billingImports, storage, retention, scheduler, sub2api, settings }) {
+function createApp({ config, database, auth, inspector, metrics, profiles, latency, requestErrors, telemetry, costAnalysis, dailyProfit, supplierGroups, providerMonitor, accounting, cashFlow, messages, domainAccess, groupMonitor, poolGuard, conversations, conversationArchive, conversationRead, conversationExport, conversationPush, conversationCleanup, conversationRepair, conversationCompaction, billingRecovery, billingImports, storage, retention, scheduler, sub2api, settings }) {
   const app = express();
   if (config.trustProxy) app.set('trust proxy', 1);
   app.disable('x-powered-by');
@@ -470,6 +470,19 @@ function createApp({ config, database, auth, inspector, metrics, profiles, laten
   api.post('/billing-recovery/:id/settle', csrf, asyncRoute(async (req, res) => res.json(await billingRecovery.settle(req.params.id, req.body, req.auth.upstreamAccessToken))));
 
   api.get('/overview', asyncRoute(async (_req, res) => res.json(await metrics.getOverview())));
+  const guardLimiter = rateLimit({ windowMs: 60000, limit: 30, standardHeaders: 'draft-8', legacyHeaders: false });
+  api.use('/pool-guard', (_req, res, next) => {
+    res.set('Cache-Control', 'no-store');
+    next(poolGuard ? undefined : new AppError('POOL_GUARD_UNAVAILABLE', '号池保障暂不可用，请检查服务启动日志', { status: 503 }));
+  });
+  api.get('/pool-guard', asyncRoute(async (req, res) =>
+    res.json(await poolGuard.report(req.auth.upstreamAccessToken || null, req.query.directory === '1'))));
+  api.put('/pool-guard/settings', csrf, guardLimiter, asyncRoute(async (req, res) =>
+    res.json(await poolGuard.save(req.body, req.auth.actorId || req.auth.actor))));
+  api.post('/pool-guard/commands', csrf, guardLimiter, asyncRoute(async (req, res) =>
+    res.json(await poolGuard.command(req.body, req.auth.actorId || req.auth.actor))));
+  api.post('/pool-guard/simulate', csrf, guardLimiter, asyncRoute(async (req, res) =>
+    res.json(poolGuard.simulate(req.body))));
   const groupMonitorLimiter = rateLimit({ windowMs: 60000, limit: 30, standardHeaders: 'draft-8', legacyHeaders: false });
   api.use('/group-monitor', (_req, _res, next) => groupMonitor ? next() : next(new AppError('GROUP_MONITOR_UNAVAILABLE', '分组监控暂不可用，请检查服务启动日志', { status: 503 })));
   api.get('/group-monitor', asyncRoute(async (req, res) => res.json(await groupMonitor.report(req.query))));

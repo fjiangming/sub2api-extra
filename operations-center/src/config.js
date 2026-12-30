@@ -4,6 +4,7 @@ const path = require('path');
 const { z } = require('zod');
 const { publicOrigins } = require('./public-origins');
 const { domain: domainName } = require('./services/domain-access-format');
+const { guardOptions } = require('./services/pool-guard/settings');
 
 const boolFromEnv = z.preprocess((value) => {
   if (typeof value === 'boolean') return value;
@@ -344,6 +345,7 @@ function loadConfig(env = process.env, runtime = {}) {
     providerMonitorBaseUrl: value.PROVIDER_MONITOR_BASE_URL?.replace(/\/$/, '') || null,
     providerMonitorIntegrationToken: value.PROVIDER_MONITOR_INTEGRATION_TOKEN || null,
     providerMonitorRequestTimeoutMs: value.PROVIDER_MONITOR_REQUEST_TIMEOUT_MS,
+    poolGuard: guardOptions(env),
     retention: {
       usageLogsDays: value.RETENTION_USAGE_LOGS_DAYS,
       usageHourlyDays: value.RETENTION_USAGE_HOURLY_DAYS,

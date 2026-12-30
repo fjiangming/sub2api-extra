@@ -93,6 +93,12 @@ class LatencyTelemetryStore {
       CREATE TABLE IF NOT EXISTS trace_links (request_id TEXT NOT NULL, trace_id TEXT NOT NULL,
         PRIMARY KEY(request_id, trace_id));
       CREATE INDEX IF NOT EXISTS link_trace ON trace_links(trace_id);
+      CREATE TABLE IF NOT EXISTS trace_oauth401 (
+        request_id TEXT NOT NULL, sequence INTEGER NOT NULL, attempt_id TEXT, account_id TEXT,
+        at INTEGER NOT NULL, group_id TEXT, model TEXT, upstream_request_id TEXT,
+        notified INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY(request_id, sequence));
+      CREATE INDEX IF NOT EXISTS oauth401_pending ON trace_oauth401(notified, at);
       CREATE TABLE IF NOT EXISTS resources (host TEXT NOT NULL, at INTEGER NOT NULL, data TEXT NOT NULL,
         PRIMARY KEY(host, at));
       CREATE INDEX IF NOT EXISTS resource_time ON resources(at);
@@ -152,7 +158,16 @@ class LatencyTelemetryStore {
     try {
       this.checkSpace();
       if (this.now() - this.lastPrune > 60000) this.prune();
-      if (payload.type === 'events') this.db.transaction(() => this.saveEvents(payload.events))();
+      if (payload.type === 'events') {
+        const result = this.db.transaction(() => this.saveEvents(payload.events))();
+        // Optional observers must never affect trace persistence or ingestion responses.
+        if (result.terminals.length) {
+          try { this.onTerminals?.(result.terminals); } catch { /* fail independently of diagnostics */ }
+        }
+        if (result.oauth401.length) {
+          try { this.onOAuth401?.(result.oauth401); } catch { /* fail independently of diagnostics */ }
+        }
+      }
       else if (payload.type === 'resource') {
         this.db.prepare('INSERT OR REPLACE INTO resources(host, at, data) VALUES (?, ?, ?)')
           .run(payload.host, Date.parse(payload.at), JSON.stringify(payload));
@@ -169,11 +184,28 @@ class LatencyTelemetryStore {
   }
 
   saveEvents(events) {
+    const terminals = [], oauth401 = [];
     const grouped = Map.groupBy ? Map.groupBy(events, (row) => row.requestId) :
       events.reduce((map, row) => map.set(row.requestId, [...(map.get(row.requestId) || []), row]), new Map());
     for (const [requestId, batch] of grouped) {
       const previous = this.db.prepare('SELECT * FROM traces WHERE request_id = ?').get(requestId);
       const combined = new Map((previous ? JSON.parse(previous.events) : []).map((row) => [row.sequence, row]));
+      const attemptAccounts = new Map();
+      for (const row of combined.values()) {
+        if (row.attemptId && row.attributes.accountId) attemptAccounts.set(row.attemptId, row.attributes.accountId);
+      }
+      for (const row of batch) {
+        if (row.attemptId && row.attributes.accountId) attemptAccounts.set(row.attemptId, row.attributes.accountId);
+      }
+      const insertOAuth401 = this.db.prepare(`INSERT OR IGNORE INTO trace_oauth401
+        (request_id, sequence, attempt_id, account_id, at, group_id, model, upstream_request_id)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)`);
+      for (const row of batch) {
+        if (combined.has(row.sequence) || row.name !== 'response_headers' || row.attributes.statusCode !== 401) continue;
+        insertOAuth401.run(requestId, row.sequence, row.attemptId || null,
+          row.attributes.accountId || attemptAccounts.get(row.attemptId) || null, Date.parse(row.at),
+          row.attributes.groupId || null, row.attributes.model || null, row.attributes.upstreamRequestId || null);
+      }
       let dropped = previous?.dropped || 0;
       let terminal = [...combined.values()].some((row) => row.name === 'request_end');
       for (const row of batch) {
@@ -186,9 +218,23 @@ class LatencyTelemetryStore {
         if (row.name === 'request_end') terminal = true;
       }
       const ordered = [...combined.values()].sort((a, b) => a.sequence - b.sequence).slice(0, 129);
+      const pendingOAuth401 = this.db.prepare(`SELECT sequence,attempt_id AS attemptId,account_id AS accountId,
+        at,group_id AS groupId,model,upstream_request_id AS upstreamRequestId
+        FROM trace_oauth401 WHERE request_id=? AND notified=0 ORDER BY sequence`).all(requestId);
+      const markOAuth401 = this.db.prepare('UPDATE trace_oauth401 SET account_id=?,notified=1 WHERE request_id=? AND sequence=?');
+      for (const row of pendingOAuth401) {
+        const accountId = row.accountId || attemptAccounts.get(row.attemptId);
+        if (!accountId) continue;
+        markOAuth401.run(accountId, requestId, row.sequence);
+        oauth401.push({ requestId, attemptId: row.attemptId || null, at: new Date(row.at).toISOString(),
+          accountId, groupId: row.groupId || null, model: row.model || null,
+          upstreamRequestId: row.upstreamRequestId || null });
+      }
       const metadata = Object.assign({}, previous ? JSON.parse(previous.metadata) : {}, ...ordered.map((row) => row.attributes));
       const startedAt = Math.min(previous?.started_at ?? Infinity, ...batch.map((row) => Date.parse(row.at) - row.elapsedMs));
       const end = ordered.find((row) => row.name === 'request_end');
+      if (end && this.onTerminals) terminals.push({ requestId, end, metadata, dropped,
+        firstMs: ordered.find(row => row.name === 'first_semantic')?.elapsedMs });
       const outcome = end ? end.attributes.outcome || 'completed' : previous?.outcome || 'active';
       const slow = (end?.elapsedMs >= 300000) || ordered.some((row) => row.name === 'first_semantic' && row.elapsedMs >=
         (['high', 'xhigh', 'max'].includes(metadata.effort) ? 180000 : 60000));
@@ -207,6 +253,7 @@ class LatencyTelemetryStore {
         if (row.attributes.usageRequestId) link.run(row.attributes.usageRequestId, requestId);
       }
     }
+    return { terminals, oauth401 };
   }
 
   prune(pressure = false) {
@@ -216,6 +263,7 @@ class LatencyTelemetryStore {
       this.db.prepare('DELETE FROM traces WHERE keep_until < ?').run(this.now());
       this.db.prepare('DELETE FROM resources WHERE at < ?').run(cutoff);
       this.db.prepare('DELETE FROM proxies WHERE at < ?').run(cutoff);
+      this.db.prepare('DELETE FROM trace_oauth401 WHERE at < ? OR request_id NOT IN (SELECT request_id FROM traces)').run(cutoff);
       for (const [table, order, cap] of [['traces', 'updated_at', 100000], ['resources', 'at', 200000], ['proxies', 'at', 100000]]) {
         this.db.prepare(`DELETE FROM ${table} WHERE rowid IN
           (SELECT rowid FROM ${table} ORDER BY ${order} DESC LIMIT -1 OFFSET ?)`).run(pressure ? Math.floor(cap / 2) : cap);

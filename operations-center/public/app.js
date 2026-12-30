@@ -47,6 +47,7 @@ const titles = {
   latency: '慢请求',
   errors: '错误分析',
   'group-monitor': '分组监控',
+  'pool-guard': '号池保障',
   users: '用户分析',
   profiles: '用户画像',
   messages: '用户消息',
@@ -207,6 +208,38 @@ function setConnection(ok, text) {
   $('connection-label').textContent = text;
 }
 
+function bindModuleSwitcher() {
+  const opener = $('module-switcher'), list = $('module-list');
+  const nav = $('main-nav');
+  if (!opener || !list || !nav?.querySelectorAll) return;
+  const toggle = open => {
+    list.hidden = !open;
+    opener.setAttribute('aria-expanded', String(open));
+    if (!open) return;
+    for (const item of list.children) {
+      if (item.dataset.module === state.currentView) item.setAttribute('aria-current', 'page');
+      else item.removeAttribute('aria-current');
+    }
+    list.querySelector('[aria-current]')?.focus();
+  };
+  for (const tab of nav.querySelectorAll('.module-tab')) {
+    const item = document.createElement('button');
+    item.type = 'button';
+    item.dataset.module = tab.dataset.view;
+    item.innerHTML = tab.innerHTML;
+    item.addEventListener('click', () => { toggle(false); opener.focus(); navigate(tab.dataset.view); });
+    list.append(item);
+  }
+  opener.addEventListener('click', () => toggle(list.hidden));
+  document.addEventListener('click', event => {
+    if (!list.hidden && !opener.contains(event.target) && !list.contains(event.target)) toggle(false);
+  });
+  document.addEventListener('keydown', event => {
+    if (event.key === 'Escape' && !list.hidden) { toggle(false); opener.focus(); }
+  });
+}
+bindModuleSwitcher();
+
 function revealActiveTab() {
   requestAnimationFrame(() => {
     const nav = $('main-nav');
@@ -258,6 +291,10 @@ function showLogin(message = '') {
   latencyUi.reset();
   requestErrorsUi.reset();
   groupMonitorUi.reset();
+  poolGuardUi.reset();
+  $('notification-channel-dialog').close();
+  state.notificationChannels = [];
+  $('notification-channel-list').replaceChildren();
   domainAccessUi.reset();
   conversationLogsUi.reset();
   billingUi.reset();
@@ -1450,13 +1487,14 @@ async function loadSettings() {
 }
 
 const notificationChannelLabels = { webhook: 'Webhook', telegram: 'Telegram', gotify: 'Gotify', bark: 'Bark', email: 'Email', wecom: '企业微信', serverchan: 'Server酱', dingtalk: '钉钉', feishu: '飞书' };
+const channelEditor = typeof NotificationChannelUi !== 'undefined' && $('notification-channel-form') ? NotificationChannelUi.create($('notification-channel-form'), refreshIcons) : null;
 function showNotificationChannelError(message = '') {
   const node = $('notification-channel-error'); node.textContent = message; node.hidden = !message;
 }
 function renderNotificationChannels(items = []) {
   const root = $('notification-channel-list');
   if (!items.length) { root.innerHTML = '<p class="empty-state">尚未配置消息提醒渠道</p>'; return; }
-  root.innerHTML = items.map(channel => `<div class="notification-channel-row"><div><strong>${escapeHtml(channel.name)}</strong><small>${escapeHtml(notificationChannelLabels[channel.type] || channel.type)} · ${channel.enabled ? '已启用' : '已停用'}${(channel.credentialFields || []).length ? ` · ${(channel.credentialFields || []).map(field => `${escapeHtml(field.name)}=${escapeHtml(field.masked)}`).join('、')}` : ''}</small></div><div class="notification-channel-actions"><button type="button" class="icon-button" data-notification-action="edit" data-channel-id="${escapeHtml(channel.id)}" title="编辑渠道" aria-label="编辑渠道">${icon('pencil')}</button><button type="button" class="icon-button" data-notification-action="test" data-channel-id="${escapeHtml(channel.id)}" title="发送测试" aria-label="发送测试">${icon('send')}</button><button type="button" class="icon-button" data-notification-action="delete" data-channel-id="${escapeHtml(channel.id)}" title="删除渠道" aria-label="删除渠道">${icon('trash-2')}</button></div></div>`).join('');
+  root.innerHTML = items.map(channel => `<div class="notification-channel-row"><div><strong>${escapeHtml(channel.name)}</strong><small>${escapeHtml(notificationChannelLabels[channel.type] || channel.type)} · ${channel.enabled ? '已启用' : '已停用'}${channel.type === 'bark' ? ' · ' + escapeHtml(NotificationChannelUi.summary(channel)) : ''}${(channel.credentialFields || []).length ? ` · ${(channel.credentialFields || []).map(field => `${escapeHtml(field.name)}=${escapeHtml(field.masked)}`).join('、')}` : ''}</small></div><div class="notification-channel-actions"><button type="button" class="icon-button" data-notification-action="edit" data-channel-id="${escapeHtml(channel.id)}" title="编辑渠道" aria-label="编辑渠道">${icon('pencil')}</button><button type="button" class="icon-button" data-notification-action="test" data-channel-id="${escapeHtml(channel.id)}" title="发送测试" aria-label="发送测试">${icon('send')}</button><button type="button" class="icon-button" data-notification-action="delete" data-channel-id="${escapeHtml(channel.id)}" title="删除渠道" aria-label="删除渠道">${icon('trash-2')}</button></div></div>`).join('');
   refreshIcons();
 }
 async function loadNotificationChannels() {
@@ -1469,6 +1507,7 @@ function openNotificationChannelEditor(channel = null) {
   form.elements.enabled.checked = channel ? channel.enabled !== false : true;
   form.elements.config.value = JSON.stringify(channel?.config || {}, null, 2);
   form.elements.credentials.value = '';
+  channelEditor.open(channel);
   $('notification-channel-title').textContent = channel ? '编辑消息渠道' : '新增消息渠道';
   showSettingsFormError('notification-channel-form-error');
   $('notification-channel-dialog').showModal(); refreshIcons();
@@ -1476,12 +1515,10 @@ function openNotificationChannelEditor(channel = null) {
 async function saveNotificationChannel(event) {
   event.preventDefault(); const form = event.currentTarget, button = form.querySelector('[type="submit"]'); button.disabled = true; showSettingsFormError('notification-channel-form-error');
   try {
-    const config = form.elements.config.value.trim() ? JSON.parse(form.elements.config.value) : {};
-    const credentials = form.elements.credentials.value.trim() ? JSON.parse(form.elements.credentials.value) : undefined;
-    const payload = { name: form.elements.name.value.trim(), type: form.elements.type.value, enabled: form.elements.enabled.checked, config, ...(credentials ? { credentials } : {}) };
+    const payload = channelEditor.payload();
     const id = form.elements.id.value; await api(`/api/settings/notification-channels${id ? `/${encodeURIComponent(id)}` : ''}`, { method: id ? 'PUT' : 'POST', body: JSON.stringify(payload) });
     $('notification-channel-dialog').close(); toast('消息渠道已保存'); await loadNotificationChannels();
-  } catch (error) { showSettingsFormError('notification-channel-form-error', error.message.includes('JSON') ? '配置或凭据必须是有效 JSON' : error.message); }
+  } catch (error) { showSettingsFormError('notification-channel-form-error', error.message); }
   finally { button.disabled = false; }
 }
 async function handleNotificationChannelAction(event) {
@@ -1675,6 +1712,7 @@ async function loadCurrentView(options = {}) {
     latency: () => latencyUi.load(options),
     errors: () => requestErrorsUi.load(options),
     'group-monitor': () => groupMonitorUi.load(options),
+    'pool-guard': () => poolGuardUi.load(options),
     users: loadUsers,
     profiles: () => profilesUi.load(options),
     messages: () => messagesUi.load(),
@@ -1693,7 +1731,7 @@ async function loadCurrentView(options = {}) {
   try {
     await loaders[requestedView]();
     if (requestedSequence !== viewLoadSequence || requestedView !== state.currentView || !state.user) return;
-    if (!['maintenance', 'settings', 'group-monitor'].includes(state.currentView)) setConnection(true, '数据源正常');
+    if (!['maintenance', 'settings', 'group-monitor', 'pool-guard'].includes(state.currentView)) setConnection(true, '数据源正常');
   } catch (error) {
     if (error.name === 'AbortError' || requestedSequence !== viewLoadSequence || requestedView !== state.currentView || !state.user) return;
     setConnection(false, '数据源异常');
@@ -1705,6 +1743,7 @@ async function loadCurrentView(options = {}) {
 }
 
 function navigate(view) {
+  if (state.currentView === 'pool-guard' && !poolGuardUi.leave()) return;
   if (window.CostAccountingUi && accountingUi) accountingUi.leave();
   ++state.costReportRequestId;
   clearTimeout(state.costProfitTimer);
@@ -1730,7 +1769,7 @@ function navigate(view) {
   revealActiveTab();
   $('page-title').textContent = titles[view];
   history.replaceState(null, '', `#${view}`);
-  loadCurrentView();
+  return loadCurrentView();
 }
 
 async function initialize() {
@@ -1966,6 +2005,15 @@ const requestErrorsUi = window.RequestErrorsUi.create({
   isActive: () => state.currentView === 'errors' && Boolean(state.user)
 });
 
+const poolGuardUi = window.PoolGuardUi.create({
+  api, escapeHtml, icon, refreshIcons, toast, setPageMeta, setConnection,
+  isActive: () => state.currentView === 'pool-guard' && Boolean(state.user),
+  openChannels: async () => {
+    await navigate('settings');
+    if (state.currentView === 'settings') $('notification-channel-panel').scrollIntoView({ block:'start' });
+  }
+});
+$('notification-back-pool').addEventListener('click', () => navigate('pool-guard'));
 const groupMonitorUi = window.GroupMonitorUi.create({
   api, escapeHtml, icon, refreshIcons, toast, setPageMeta, setConnection,
   isActive: () => state.currentView === 'group-monitor' && Boolean(state.user)

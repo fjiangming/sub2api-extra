@@ -35,12 +35,13 @@ func TestLatencyTraceLiveEventsAndUsageAlias(t *testing.T) {
 		}
 	}))
 	defer collector.Close()
-	t.Setenv("LATENCY_TELEMETRY_URL", collector.URL)
-	t.Setenv("LATENCY_TELEMETRY_TOKEN", strings.Repeat("a", 32))
-	t.Setenv("LATENCY_RESOURCE_HOST", "test-host")
+	exporter, err := latencytrace.NewExporter(collector.URL, strings.Repeat("a", 32), "test-host")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer exporter.Close()
 	router := gin.New()
-	router.Use(gin.Recovery(), LatencyTrace(), RequestLogger(), ClientRequestID())
-	defer latencytrace.FromEnv().Close()
+	router.Use(gin.Recovery(), RequestLogger(), latencyTraceWithExporter(exporter), ClientRequestID())
 	release := make(chan struct{})
 	router.POST("/v1/responses", func(c *gin.Context) {
 		io.Copy(io.Discard, c.Request.Body)
@@ -75,12 +76,16 @@ func TestLatencyTraceLiveEventsAndUsageAlias(t *testing.T) {
 	})
 	recorder := httptest.NewRecorder()
 	done := make(chan struct{})
+	request := httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader("{}"))
+	request.Header.Set("X-Request-ID", "test-trace-12345678")
 	go func() {
-		router.ServeHTTP(recorder, httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader("{}")))
+		router.ServeHTTP(recorder, request)
 		close(done)
 	}()
+	var startID string
 	select {
-	case <-started:
+	case event := <-started:
+		startID = event.RequestID
 	case <-time.After(3 * time.Second):
 		close(release)
 		t.Fatal("start events were not exported while the handler was waiting")
@@ -94,8 +99,11 @@ func TestLatencyTraceLiveEventsAndUsageAlias(t *testing.T) {
 	<-done
 	select {
 	case event := <-ended:
-		if event.RequestID != recorder.Header().Get("X-Request-ID") || event.Attributes.Outcome != "completed" {
+		if event.RequestID == "" || event.RequestID != startID || event.Attributes.Outcome != "completed" {
 			t.Fatal("root ID or completion was lost", event)
+		}
+		if recorder.Header().Get("X-Request-ID") != "test-trace-12345678" || request.Header.Get("X-Request-ID") != "test-trace-12345678" {
+			t.Fatal("gateway request ID changed")
 		}
 		if event.Attributes.UsageRequestID != "client:"+recorder.Header().Get("X-Client-Request-ID") {
 			t.Fatal("usage log alias was not linked", event.Attributes)

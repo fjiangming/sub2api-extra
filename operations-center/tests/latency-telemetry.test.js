@@ -34,6 +34,53 @@ test('stage events survive restart, deduplicate and link retries to upstream req
   assert.equal(store.find(['client:client-request-1'])[0].requestId, 'root-1');
 });
 
+test('emits one OAuth 401 observation per new upstream attempt and deduplicates replayed sequences', (t) => {
+  const { store, event } = setup(t);
+  const seen = [];
+  store.onOAuth401 = items => seen.push(...items);
+  const attempt = (sequence, attemptId, accountId) => event(sequence, 'attempt_start', {
+    attemptId, attributes: { accountId }
+  });
+  const response = (sequence, attemptId, upstreamRequestId) => event(sequence, 'response_headers', {
+    attemptId, attributes: { statusCode: 401, upstreamRequestId }
+  });
+  const first = [attempt(1, '1', '270'), response(2, '1', 'remote-1')];
+  store.ingest({ type: 'events', events: first });
+  assert.equal(seen.length, 1);
+  assert.deepEqual(seen[0], {
+    requestId: 'root-1', attemptId: '1', at: first[1].at, accountId: '270',
+    groupId: null, model: null, upstreamRequestId: 'remote-1'
+  });
+
+  // Retransmitting the same sequence is idempotent and must not page twice.
+  store.ingest({ type: 'events', events: first });
+  assert.equal(seen.length, 1);
+
+  const second = [attempt(3, '2', '270'), response(4, '2', 'remote-2')];
+  store.ingest({ type: 'events', events: second });
+  assert.equal(seen.length, 2);
+  assert.equal(seen[1].attemptId, '2');
+  assert.equal(seen[1].upstreamRequestId, 'remote-2');
+
+  // A 401 beyond the bounded trace event window is still retained in the
+  // dedicated marker table and remains idempotent.
+  store.ingest({ type: 'events', events: [attempt(9, '3', '270')] });
+  const filler = Array.from({ length: 140 }, (_, index) => event(10 + index, 'response_byte', {
+    attemptId: '3'
+  }));
+  store.ingest({ type: 'events', events: filler.slice(0, 64) });
+  store.ingest({ type: 'events', events: filler.slice(64, 128) });
+  store.ingest({ type: 'events', events: filler.slice(128) });
+  const overflow401 = event(300, 'response_headers', {
+    attemptId: '3', attributes: { statusCode: 401, upstreamRequestId: 'remote-overflow' }
+  });
+  store.ingest({ type: 'events', events: [overflow401] });
+  assert.equal(seen.length, 3);
+  assert.equal(seen[2].upstreamRequestId, 'remote-overflow');
+  store.ingest({ type: 'events', events: [overflow401] });
+  assert.equal(seen.length, 3);
+});
+
 test('error analysis reads only direct roots including admin traffic and preserves whitelisted final-response evidence', t => {
   const { store, event } = setup(t);
   store.ingest({ type: 'events', events: [event(0, 'request_start'), event(1, 'request_end', { attributes: {

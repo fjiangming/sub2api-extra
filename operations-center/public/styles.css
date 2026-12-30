@@ -124,6 +124,15 @@ input:focus, select:focus { border-color: var(--green); box-shadow: 0 0 0 3px rg
 .module-tab.active::after { background: var(--green); }
 .module-tab:focus-visible { outline: 2px solid var(--green); outline-offset: -3px; }
 .header-account { min-width: 164px; padding: 0 14px; border-left: 1px solid var(--line); display: flex; align-items: center; gap: 8px; }
+#module-list {
+  position: absolute; top: 54px; right: 12px; width: min(500px, calc(100vw - 24px)); max-height: calc(100dvh - 74px);
+  z-index: 35; overflow: auto; display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
+  gap: 4px; padding: 8px; background: var(--surface); border: 1px solid var(--line);
+  box-shadow: 0 6px 20px rgba(24, 31, 27, 0.13); border-radius: 7px;
+}
+#module-list button { display: flex; align-items: center; gap: 9px; color: var(--text); background: none; border: 0; border-radius: 4px; padding: 10px; }
+#module-list button[aria-current], #module-list button:hover { color: var(--green); background: var(--green-soft); }
+#module-list svg { width: 17px; height: 17px; flex: none; }
 .user-chip { min-width: 0; flex: 1; color: var(--muted); display: flex; align-items: center; gap: 8px; }
 .user-chip span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .user-chip svg { width: 18px; height: 18px; }
@@ -411,6 +420,27 @@ tbody tr:hover { background: #fafbf9; }
 .notification-channel-row small { margin-top: 4px; color: var(--muted); overflow-wrap: anywhere; }
 .notification-channel-actions { display: flex; gap: 6px; flex: 0 0 auto; }
 .notification-channel-form textarea { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 12px; }
+#notification-channel-panel { scroll-margin-top: 158px; }
+#notification-channel-panel .panel-heading, .notification-channel-row { flex-wrap: wrap; }
+.notification-channel-row > div:first-child { flex: 1 1 210px; min-width: 0; overflow-wrap: anywhere; }
+.notification-channel-form > * + * { margin-top: 16px; }
+.notification-channel-form .settings-grid { grid-template-columns: repeat(2, minmax(0,1fr)); }
+.notification-channel-form fieldset { padding: 0; margin-inline: 0; min-width: 0; border: 0; }
+.notification-channel-form input:not([type=checkbox]), .notification-channel-form select { width: 100%; min-width: 0; }
+.notification-channel-form [data-bark-schedule], .notification-channel-form output { grid-column: 1 / -1; }
+.notification-channel-form [data-bark-schedule] { padding-block: 12px; border-bottom: 1px solid var(--line); }
+.notification-channel-form legend { font-size: 14px; font-weight: 600; }
+.notification-channel-form [data-bark-period] { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)) 36px; align-items: end; gap: 10px; margin-block: 12px; }
+.notification-channel-form .bark-current { font-size: 13px; color: var(--green); overflow-wrap: anywhere; }
+.notification-channel-form .bark-current.invalid { color: #ae3636; }
+@media (max-width: 760px) { #notification-channel-panel { scroll-margin-top: 182px; } }
+@media (max-width: 540px) {
+  .notification-channel-form .settings-grid { grid-template-columns: minmax(0,1fr); }
+  .notification-channel-form [data-bark-period] { grid-template-columns: repeat(2,minmax(0,1fr)) 36px; border-top: 1px solid var(--line); padding-top: 12px; }
+  .notification-channel-form [data-bark-period] label:nth-child(3) { grid-column: 1/3; }
+  .notification-channel-form [data-bark-period] button { grid-column: 3; grid-row: 1; }
+  #notification-channel-panel .notification-channel-actions { flex-wrap: wrap; max-width: 100%; }
+}
 
 .run-list { padding: 4px 16px; }
 .run-row { display: grid; grid-template-columns: minmax(160px, 1fr) 120px 130px 130px auto; gap: 12px; align-items: center; min-height: 64px; border-bottom: 1px solid #edf0eb; }

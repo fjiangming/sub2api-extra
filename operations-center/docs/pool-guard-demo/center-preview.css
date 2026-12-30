@@ -1,0 +1,46 @@
+.workspace:has(#view-pool-guard.active) .topbar { display: none; }
+.content:has(#view-pool-guard.active) { padding: 0; width: 100%; }
+#view-pool-guard { margin-top: 0; }
+.header-account { position: relative; }
+.header-account .user-chip { color: #54675c; font-size: 12px; }
+#module-switcher { display: inline-flex; gap: 6px; padding: 0 9px; min-height: 34px; }
+#module-switcher svg { width: 16px; }
+#module-list {
+  position: absolute; z-index: 50; right: 12px; top: calc(100% - 2px);
+  display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); width: min(464px,calc(100vw - 24px));
+  max-height: calc(100vh - 108px); overflow-y: auto; padding: 8px; background: white;
+  border: 1px solid var(--line); border-radius: 7px; box-shadow: 0 10px 35px #122d241f;
+}
+#module-list[hidden] { display: none; }
+#module-list button {
+  display: flex; align-items: center; gap: 8px; border-radius: 5px; color: var(--text);
+  border: 0; padding: 12px 10px; font-size: 13px; text-align: left; background: transparent;
+}
+#module-list button[aria-current],#module-list button:hover { background: #eaf6f0; color: var(--green); }
+#module-list svg { width: 17px; height: 17px; flex-shrink: 0; }
+#preview-channels { scroll-margin-top: 156px; }
+#preview-channels .panel-heading, .preview-shortcuts { flex-wrap: wrap; gap: 10px; }
+#preview-channels .panel-heading p { margin-block: 4px; }
+#preview-channels strong { overflow-wrap: anywhere; }
+.preview-shortcuts { display: flex; align-items: center; }
+#view-group-monitor:not(.active) + .view.active { margin-top: 0; }
+#view-pool-guard:not(.active) + .view.active { margin-top: 0; }
+#view-settings form[inert] { opacity: .7; }
+#notification-channel-dialog .settings-grid { grid-template-columns: repeat(2,minmax(0,1fr)); }
+#notification-channel-dialog .settings-form { padding: 18px; }
+@media (max-width:760px) {
+  #preview-channels { scroll-margin-top: 182px; }
+  .module-header .header-account .user-chip span { display: block; }
+  .header-account .user-chip svg { display: none; }
+  .header-account, .module-header .brand { padding-inline: 9px; }
+  #module-switcher { min-height: 38px; font-size: 12px; }
+  #module-list { grid-template-columns: repeat(2,minmax(0,1fr)); }
+  #module-list button { min-height: 44px; }
+  #notification-channel-dialog .settings-grid { grid-template-columns: 1fr; }
+  #preview-channels .notification-channel-row { flex-wrap: wrap; }
+}
+@media (max-width:364px) {
+  #module-switcher { padding-inline: 6px; }
+  #module-switcher svg { display: none; }
+  .module-header .brand { gap: 6px; }
+}

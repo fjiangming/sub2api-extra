@@ -1,0 +1,177 @@
+'use strict';
+
+const { randomUUID, createHash, createHmac } = require('node:crypto');
+const { z } = require('zod');
+const { fail } = require('../../pool-guard-store');
+const { unavailable, fresh } = require('./policy');
+
+function profile(global, policy) {
+  const q = policy.probe;
+  return createHash('sha256').update(JSON.stringify([policy.model, q.pelican ? global.prompt : null,
+    q.fingerprint ? q.rounds : null])).digest('hex');
+}
+
+function quiet(q, now) {
+  if (!q.quietStart || !q.quietEnd) return false;
+  const t = new Date(now + 28800000).toISOString().slice(11, 16);
+  return q.quietStart < q.quietEnd ? t >= q.quietStart && t < q.quietEnd : t >= q.quietStart || t < q.quietEnd;
+}
+
+const time = z.number().nonnegative().finite().nullable();
+const response = z.object({
+  id: z.string().uuid(), accountId: z.string(), version: z.string(), stamp: z.string().regex(/^[\da-f]{64}$/),
+  library: z.string().max(160).nullable(),
+  pelican: z.object({ verdict: z.enum(['normal', 'degraded']), firstMs: time, duration: time,
+    inputTokens: time, outputTokens: time }).strict().optional(),
+  fingerprint: z.object({ pass: z.boolean(), rounds: z.array(z.object({
+    round: z.number().int().positive(), valid: z.boolean(), verdict: z.string().max(50),
+    candidate: z.string().max(100).nullable()
+  }).strict()).min(1).max(10) }).strict().optional()
+}).strict();
+
+class DetectorClient {
+  constructor(options, { request = fetch, now = Date.now } = {}) {
+    this.options = options;
+    this.request = request;
+    this.now = now;
+  }
+
+  configured() { return Boolean(this.options?.detectorUrl && this.options.detectorToken && this.options.site); }
+
+  async requestJob(kind, id, account, groupId, global, policy, signal) {
+    if (!this.configured()) fail('未接入降智检测的定向服务');
+    const { detectorToken, detectorUrl, site } = this.options;
+    const { pelican, fingerprint, rounds, timeoutSeconds } = policy.probe;
+    const body = JSON.stringify({ kind, id, at: this.now(), site, groupId, accountId: account.id, model: policy.model,
+      version: account.version, pelican, fingerprint, prompt: global.prompt, rounds, timeoutSeconds });
+    const signature = createHmac('sha256', detectorToken).update(body).digest('hex');
+    const result = await this.request(detectorUrl + '/api/integrations/account-quality', {
+      method: 'POST', body, redirect: 'error', headers: { 'content-type': 'application/json', 'x-pool-guard-signature': signature },
+      signal: AbortSignal.any([signal, AbortSignal.timeout(kind === 'inspect' ? 5000 : timeoutSeconds * 1000 + 3000)])
+    });
+    if (!result.ok) throw new Error('unverified');
+    const data = response.parse(await result.json());
+    if (data.id !== id || data.accountId !== account.id || data.version !== account.version ||
+      kind === 'run' && (Boolean(data.pelican) !== pelican || Boolean(data.fingerprint) !== fingerprint ||
+        fingerprint && (data.fingerprint.rounds.length !== rounds || !data.library))) throw new Error('unverified');
+    return data;
+  }
+}
+
+function score(history, setting, traffic, now) {
+  const latest = history[0];
+  if (!latest) return null;
+  const result = latest.result;
+  const base = { at: latest.at, valid: false, jobId: latest.id, score: null,
+    pelican: result?.pelican || null, fingerprint: result?.fingerprint || null, library: result?.library || null };
+  if (!result) return { ...base, reason: '巡检中或等待核对' };
+  if (result.failed) return { ...base, failed: true, reason: result.reason };
+  if (!fresh(latest.at, now, setting.maxAgeHours * 3600000)) return { ...base, reason: '质量证据过期' };
+  if (setting.fingerprint && (!result.fingerprint?.pass ||
+    !result.fingerprint.rounds.every(r => r.valid && r.verdict === 'candidate_match'))) {
+    return { ...base, failed: true, reason: '指纹不符或有效样本不足' };
+  }
+  if (setting.pelican && result.pelican?.verdict !== 'normal') return { ...base, failed: true, reason: '鹈鹕未通过' };
+  const samples = history.filter(row => row.result?.stamp === result.stamp && !row.result.failed &&
+    fresh(row.at, now, setting.maxAgeHours * 3600000)).slice(0, 5);
+  if (setting.pelican && samples.length < setting.minPelican) {
+    return { ...base, reason: `鹈鹕样本 ${samples.length}/${setting.minPelican}` };
+  }
+  let weighted = 0, total = 0;
+  function add(value, weight) {
+    if (Number.isFinite(value)) { weighted += Math.max(0, Math.min(100, value)) * weight; total += weight; }
+  }
+  if (traffic?.total >= 10) add(100 * (1 - traffic.failed / traffic.total), 40);
+  if (setting.pelican) {
+    add(100 * samples.filter(s => s.result.pelican?.verdict === 'normal').length / samples.length, 35);
+    const gen = result.pelican;
+    if (gen.firstMs != null) add(100 - (gen.firstMs - 500) / 35, 15);
+    if (gen.outputTokens && gen.duration > 0) add(gen.outputTokens * 1000 / gen.duration / 1.2, 10);
+  } else if (traffic?.p95 != null) add(100 - (traffic.p95 - 500) / 35, 15);
+  if (!total) return { ...base, reason: '指纹已核对，缺少性能样本' };
+  return { ...base, valid: true, score: Math.round(weighted / total), samples: samples.length,
+    source: traffic?.total >= 10 ? '业务与巡检' : '定向巡检' };
+}
+
+function qualityView(jobs, groupId, global, policy, health, now) {
+  if (!policy.probe.ids.length) return {};
+  const tag = profile(global, policy);
+  const byId = {};
+  for (const row of jobs) if (row.gid === groupId && row.profile === tag) (byId[row.aid] ??= []).push(row);
+  const result = {};
+  for (const aid of policy.probe.ids) result[aid] = score(byId[aid] || [], policy.probe, health.accounts[aid], now);
+  return result;
+}
+
+class GuardQuality {
+  constructor({ store, detector, isCurrent, now = Date.now, onFinish }) {
+    Object.assign(this, { store, detector, isCurrent, now, onFinish });
+  }
+
+  next(site, cfg, frames, manual = null, actor = null) {
+    if (!this.detector.configured() || !cfg.global.probe || cfg.global.frozen || !cfg.global.enabled) {
+      if (manual) fail('请检查全站冻结、监控、巡检开关和定向服务授权');
+      return;
+    }
+    if (this.pending) {
+      if (manual) fail('巡检正在进行');
+      return;
+    }
+    const jobs = this.store.jobs(site);
+    const now = this.now(), eligible = [];
+    for (const frame of frames) {
+      const { policy: p, group, accounts } = frame;
+      const q = p.probe;
+      if (!p.enabled || !p.model || !q.ids.length || group.status !== 'active' ||
+        (manual ? group.id !== manual : !q.enabled) || quiet(q, now)) continue;
+      const last = jobs.find(job => job.gid === group.id);
+      if (last && now - last.at < (manual ? 30 : q.intervalMinutes * 60) * 1000) continue;
+      const choices = accounts.filter(a => q.ids.includes(a.id) && !p.lockedIds.includes(a.id) &&
+        !a.shared && a.direct && !unavailable(a, p.model, now));
+      if (!choices.length) continue;
+      const age = a => jobs.find(j => j.gid === group.id && j.aid === a.id)?.at || 0;
+      choices.sort((a, b) => age(a) - age(b));
+      eligible.push({ frame, account: choices[0], last: last?.at || 0 });
+    }
+    eligible.sort((a, b) => a.last - b.last);
+    for (const { frame, account } of eligible) {
+      const { policy: p, group } = frame;
+      const job = { gid: group.id, aid: account.id, id: randomUUID(), at: now,
+        cost: Number(p.probe.pelican) + (p.probe.fingerprint ? 3 * p.probe.rounds : 0), profile: profile(cfg.global, p) };
+      try { this.store.startJob(site, cfg, job); }
+      catch (error) { if (manual || error.code !== 'POOL_GUARD_CONFLICT') throw error; continue; }
+      this.controller = new AbortController();
+      this.pending = this.run(site, cfg, job, account, p, actor).catch(() => {}).finally(() => {
+        this.pending = this.controller = null;
+        if (this.isCurrent(site)) this.onFinish?.();
+      });
+      return job.id;
+    }
+    if (manual) fail('当前无可巡检账号，请检查范围、冷却、暂停时段或人工锁定');
+  }
+
+  async run(site, cfg, job, account, policy, actor) {
+    let result;
+    try {
+      result = await this.detector.requestJob('run', job.id, account, job.gid, cfg.global, policy, this.controller.signal);
+      if (!this.isCurrent(site) || this.store.config(site).revision !== cfg.revision || this.controller.signal.aborted) {
+        throw new Error('obsolete');
+      }
+    } catch {
+      result = { failed: true, reason: this.controller.signal.aborted ? '巡检已中止' : '定向授权、版本或检测结果未验证' };
+    }
+    this.store.atomic(() => {
+      this.store.finishJob(site, job.id, result);
+      this.store.append(site, { category: 'quality', level: '记录', actor, groupId: job.gid, accountId: job.aid,
+        title: result.failed ? '巡检未完成' : '定向巡检已完成',
+        message: `账号 #${job.aid} · 预留 ${job.cost} 次目标请求 · ${result.reason || [
+          result.pelican && '鹈鹕 ' + (result.pelican.verdict === 'normal' ? '正常' : '异常'),
+          result.fingerprint && '指纹 ' + (result.fingerprint.pass ? '候选相符' : '未通过')
+        ].filter(Boolean).join('，')}` });
+    });
+  }
+
+  cancel() { this.controller?.abort(); }
+}
+
+module.exports = { DetectorClient, GuardQuality, profile, score, qualityView, quiet };

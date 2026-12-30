@@ -11,7 +11,11 @@ async function main() {
   const prepared = sdk.buildRequest(config, 'validation');
   if (prepared.error) throw new Error('FINGERPOINT_CONFIG_INVALID');
   const network = securedModelFetch(prepared.url, controller.signal);
-  globalThis.fetch = network.fetch;
+  let remaining = workerData.requestLimit;
+  globalThis.fetch = remaining == null ? network.fetch : (...args) => {
+    if (!(remaining-- > 0)) throw new Error('FINGERPOINT_REQUEST_LIMIT');
+    return network.fetch(...args);
+  };
   try {
     const detector = await sdk.loadDetector({ source: workerData.directory });
     for (let round = 1; round <= workerData.rounds && !controller.signal.aborted; round++) {

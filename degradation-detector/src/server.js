@@ -23,6 +23,7 @@ const { installModelRoutes } = require('./model-routes');
 const { ProviderStore } = require('./provider-store');
 const { ProviderDetection } = require('./provider-detection');
 const { installProviderRoutes } = require('./provider-routes');
+const { AccountQuality } = require('./account-quality');
 const { Store, publicRun, publicValidationResult } = require('./store');
 const { Sub2ApiClient } = require('./sub2api-client');
 const { publicVisualSettings, storeVisualTest } = require('./visual-config');
@@ -610,6 +611,12 @@ function createApp(config, overrides = {}) {
   const requireAuth = runtime.auth.middleware();
   const requireAdmin = runtime.auth.adminMiddleware();
   const requireCsrf = runtime.auth.csrfMiddleware();
+  if (config.accountQuality && !config.demoMode && runtime.groupMetrics?.pool) {
+    const quality = runtime.accountQuality = overrides.accountQuality || new AccountQuality(runtime);
+    app.post('/api/integrations/account-quality',
+      rateLimit({ windowMs: 60000, limit: 60, standardHeaders: true, legacyHeaders: false }),
+      (req, res) => quality.handle(req, res));
+  }
   installModelRoutes(app, runtime, { requireAuth, requireAdmin, requireCsrf, runLimiter, historyLimiter, discoverGroups, setNoStore });
   installProviderRoutes(app, runtime, {
     requireAuth, requireAdmin, requireCsrf, runLimiter, configLimiter, historyLimiter, discoverGroups, setNoStore, previewHeaders,
@@ -1083,6 +1090,7 @@ async function main() {
     closing = true;
     server.close();
     await runtime.scheduler.close();
+    await runtime.accountQuality?.close();
     await runtime.sub2api.close?.();
     await runtime.groupMetrics.close();
     runtime.auth.close();

@@ -12,9 +12,12 @@ const styles = fs.readFileSync(path.join(__dirname, '..', 'public', 'styles.css'
 test('primary modules use an accessible top tab bar', () => {
   assert.match(html, /<header class="module-header">/);
   assert.match(html, /<nav id="main-nav" class="module-tabs"[^>]*role="tablist">/);
-  assert.equal((html.match(/class="module-tab(?: active)?"/g) || []).length, 17);
+  assert.equal((html.match(/class="module-tab(?: active)?"/g) || []).length, 18);
   assert.match(html, /data-view="domains"[^>]*role="tab"/);
   assert.match(html, /data-view="group-monitor"[^>]*role="tab"/);
+  assert.match(html, /data-view="pool-guard"[^>]*role="tab"/);
+  assert.match(html, /id="view-pool-guard"/);
+  assert.match(script, /poolGuardUi\.load\(options\)/);
   assert.doesNotMatch(html, /class="sidebar"|id="mobile-menu"/);
 });
 
@@ -90,6 +93,8 @@ test('supplier settings live in cost analysis and daily provider details', () =>
   assert.match(html, /<h2>消息提醒渠道<\/h2>/);
   assert.match(html, /id="notification-channel-list"/);
   assert.match(html, /id="notification-channel-form"/);
+  assert.match(html, /name="barkScheduleTimezone"/);
+  assert.match(html, /data-bark-add-period/);
   assert.match(script, /loadNotificationChannels\(\)/);
   assert.match(script, /\/api\/settings\/notification-channels/);
   assert.doesNotMatch(html, /supplier-group-ui\.js/);

@@ -41,6 +41,9 @@ const { DomainAccessStore } = require('./domain-access-store');
 const { DomainAccessSource } = require('./services/domain-access-source');
 const { DomainAccessService } = require('./services/domain-access-service');
 const { GroupMonitorStore } = require('./group-monitor-store');
+const { PoolGuardStore } = require('./pool-guard-store');
+const { PoolGuardService } = require('./services/pool-guard/service');
+const { PoolGuardSource } = require('./services/pool-guard/source');
 const { GroupMonitorSource } = require('./services/group-monitor-source');
 const { GroupMonitorService } = require('./services/group-monitor-service');
 const { ConversationLogStore } = require('./conversation-log-store');
@@ -112,6 +115,16 @@ async function main() {
     telemetry.close();
     telemetry.lastError = error.code || 'TELEMETRY_INITIALIZATION_FAILED';
     console.warn(`latency telemetry unavailable: ${telemetry.lastError}`);
+  }
+  const poolGuardStore = new PoolGuardStore(config.dataDir);
+  let poolGuard = null;
+  try {
+    poolGuardStore.initialize();
+    poolGuard = new PoolGuardService({ config, store: poolGuardStore, provider: providerMonitor, telemetry,
+      source: new PoolGuardSource({ pool: database.read, config }) });
+  } catch {
+    poolGuardStore.close();
+    console.warn('pool guard unavailable: POOL_GUARD_INITIALIZATION_FAILED');
   }
   const costStore = new CostLedgerStore(config.dataDir);
   await costStore.initialize();
@@ -201,7 +214,7 @@ async function main() {
     sub2api
   });
   const app = createApp({
-    config, database, auth, inspector, metrics, profiles, latency, requestErrors, telemetry, costAnalysis, dailyProfit, supplierGroups, providerMonitor, accounting, cashFlow, messages, domainAccess, groupMonitor, conversations, conversationArchive, conversationRead, conversationExport, conversationPush, conversationCleanup, conversationRepair, conversationCompaction, billingRecovery, billingImports, storage, retention, scheduler, sub2api, settings
+    config, database, auth, inspector, metrics, profiles, latency, requestErrors, telemetry, costAnalysis, dailyProfit, supplierGroups, providerMonitor, accounting, cashFlow, messages, domainAccess, groupMonitor, poolGuard, conversations, conversationArchive, conversationRead, conversationExport, conversationPush, conversationCleanup, conversationRepair, conversationCompaction, billingRecovery, billingImports, storage, retention, scheduler, sub2api, settings
   });
   const server = http.createServer(app);
   server.requestTimeout = 120000;
@@ -220,6 +233,7 @@ async function main() {
   billingRecovery.start();
   domainAccess?.start();
   groupMonitor?.start();
+  poolGuard?.start();
   conversationPush?.start();
   conversationCleanup?.start();
   conversationRepair?.start();
@@ -232,6 +246,7 @@ async function main() {
     stopping = true;
     console.info(`operations-center shutting down (${signal})`);
     scheduler.stop();
+    await poolGuard?.stop();
     await conversationCompaction?.stop();
     await groupMonitor?.stop();
     await conversationExport?.stop();
@@ -254,6 +269,7 @@ async function main() {
     accountingStore.close();
     domainStore.close();
     groupMonitorStore.close();
+    poolGuardStore.close();
     conversations?.close();
     billingRecoveryStore.close();
     telemetry.close();

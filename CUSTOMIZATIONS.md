@@ -1,5 +1,39 @@
 # 个性化功能维护台账
 
+## 2026-12-30 运营中心号池保障与分时提醒
+
+按确认的方案开始正式改造，未部署、推送、启用真实调度或付费检测。首次运行默认只读采集、冻结变更，真实通知、巡检、条件写分别授权。未修改计费、对账或发布渠道。
+
+- `operations-center/public/index.html`、`app.js`、`styles.css`、`notification-channel-ui.js`：保留运营中心原有 17 个模块，在分组监控之后增加号池保障。系统设置的 Bark 编辑器使用供应商监控原生 `levelSchedule`，支持时区、跨日、空档默认级别和重叠校验。已有凭据留空不覆盖；非 Bark 渠道保留原 JSON 编辑。
+- `operations-center/public/pool-guard-ui.js`、`pool-guard.css`：服务总览、账号额度、分组额度提醒、调度策略、质量巡检、模拟回放、消息审计及全站安全闸门，复用渠道目录。
+- `operations-center/src/{app,config,server,latency-telemetry-store,pool-guard-store}.js`、`src/services/pool-guard/{settings,source,signals,alerts,policy,notifications,quality,actions,service}.js`：接入管理员与 CSRF 路由、按主站隔离的 SQLite 状态/审计/发件箱、只读快照和单次最终请求信号。实现 5h/7d、积分、卡、到期、撤销 401、钱包与分组故障、授权名单、质量排序、预算、冻结、审核及自动条件写、人工接管、脱敏回放。条件写依赖主站 dev 的独立窄接口，不直接写主站数据库。
+- `degradation-detector/src/{config,server,account-quality,fingerpoint-worker}.js`：可选受签名保护的账号定向任务。仅限受信主站、明确授权且未过期的单组直连 OpenAI Key 和模型；后端读取原地址和凭据并核验目标。复用鹈鹕 HTML 分类、Fingerpoint 数据租约和判断，定向请求限额、凭据不出检测服务。未配置时不注册入口。
+- `operations-center/docs/pool-guard-demo/{export-center.cjs,center-preview.js}`：适配新导航和 Bark 字段，离线示例继续隔离真实接口与凭据。`tests/frontend-layout.test.js`、`tests/pool-guard-fixture.js`、`scripts/pool-guard-preview.cjs`、`scripts/pool-guard-browser-check.cjs`：布局、PGlite 虚构主站、隔离预览与跨尺寸交互检查。
+- `operations-center/integrations/sub2api/{install.cjs,latency_middleware.go,latency_middleware_test.go}`：适配主站 dev 共用上游 HTTP 调用及会话尾读，已接入时校验模板不重复安装；保留网关请求 ID 与计费标识，支持关闭采集，使用本地回环测试。
+- `operations-center/tests/pool-guard.test.js`、`degradation-detector/tests/account-quality.test.js`：覆盖分时段、告警、权限、窗口、定向巡检、预算、并发变更与回放，均使用隔离数据。
+
+## 2026-12-29 运营中心集成评审与分组订阅额度提醒
+
+本次仍仅更新 `operations-center/docs/pool-guard-demo/` 下的离线评审稿。用户确认前不注册生产模块、不连接主站或 Provider Monitor、不发送真实通知、不检测或调度真实账号。原有运营中心生产代码、配置、依赖、数据库、计费与发布流程均未改动。
+
+- 新增 `export-center.cjs`、`center-preview.js`、`center-preview.css`：按白名单打包公共前端及许可，仅在导出的副本里于「分组监控」之后插入一级模块「号池保障」。保留 17 个原模块，补充全部模块菜单、分组监控入口和渠道设置往返。旧业务使用只读样例或空态，系统设置和号池共用可增改、停用、删除的内存示例目录。禁用真实会话、敏感输入、网络和外部表单提交，不改原有静态文件。
+- 新增 `alerts.js`，更新 `simulator.js`：按现有消息渠道接口投影 ID、名称、类型和启用状态。按组继承或指定订阅账号及渠道，5h / 7d 低额、紧急、耗尽、常开余量保底、提前与确认重置、未知值保护、跨档升级和回升去重。按 ID 留存回执，无可用渠道时不擅自转投，变更通知不可用时阻断模拟调度。401 仍独立告警，模拟触发不改实时余额或告警状态。
+- 更新 `index.html`、`style.css`、`demo.js`、`export-demo.cjs`：保留独立评审入口，增加嵌入生命周期、低额清单、分组额度提醒编辑、全站默认渠道、指定已启用渠道、示例正文、模拟回执和审计。更新 `README.md` 的评审步骤、模块边界、通知契约和正式接入前提。
+- 更新 `simulator.test.cjs`、`browser-check.cjs`：补充阈值穿越、紧急升级、组保底、有效快照、去重、同类型渠道区分、停用与改名、目录字段白名单、投递隔离和设置往返。检查原模块首屏、七个号池视图和多尺寸无网络演练。
+
+本地验证：45 项模拟器测试通过。源码页、号池独立单页和运营中心集成版均通过 Playwright 1440、1060、390、320 像素及系统深色偏好检查，未发现外部请求、控制台警告或页面错误；集成版桌面和移动端逐一打开原有 17 个模块，已实测模拟渠道增改、停用、删除及定向投递。生成物放在仓库外，未部署、推送或改动线上数据。
+
+## 2026-12-29 运营中心号池保障与质量巡检离线评审
+
+仅在 `operations-center/docs/pool-guard-demo/` 新增独立评审材料。按用户要求先演示，正式接入、付费检测和自动调度待确认。未修改生产入口、服务代码、数据库、依赖、环境变量、计费或发布配置，未部署、推送或操作真实账号。
+
+- `README.md`：基于主站 fork 的 `dev`（`b54f02962`）说明插件范围、订阅优先的真实回退条件、401 撤销的单号补报、全组保障与独立白名单、额度及重置、检测授权、条件写与回收、通知和分期验收。定向检测及原子条件写均列为前置条件，不把原生分组巡检当作单号检测。
+- `index.html`、`style.css`、`demo.js`：六个离线视图，含保障缺口、401 待处理与模拟复核、策略草稿试算、质量轮询和预算、演练回放、投递重试与审计。仅内存示例，禁用网络连接；`export-demo.cjs` 可将本地 Lucide、ECharts、许可和演示资源打包成不覆盖已有文件的单页，未将生成物纳入仓库。
+- `simulator.js`：模拟 7 组的请求窗口、OAuth 额度与 Key 余额、认证撤销与冷却分流、质量排序和保护条件、授权启用和优先级托管、主力稳定回收、全局冻结、固定桶回放与独立情景推演。鹈鹕题目、指纹库版本、检测和通知均为本地模拟。
+- `simulator.test.cjs`、`browser-check.cjs`：离线验证授权、并发冲突、恢复、质量门槛、用户 401 排除、真实报错格式补报与去重，以及交互、窄屏、回放隔离、消息重试和无外部请求。
+
+本地验证：33 项模拟器测试通过；源码页和导出单文件分别通过 Playwright 1440、1060、390、320 像素及系统深色偏好检查，均无外部请求或页面错误。主站只读核对并运行 37 项相关 Go 顶层单元测试，覆盖订阅优先及粘性、401、插件账号目录和池模式 Key 熔断，全部通过。未接触线上数据或发送真实提醒。
+
 ## 2026-12-29 运营中心号池维护支出与消费毛利
 
 按用户确认的付款日口径，只有明确选择“支出 → 号池维护”的有效现金记录同时扣减当日消费毛利。同日多笔相加，一次支出不跨日分摊；供应商付款、自定义支出不扣毛利。不凭名称或备注转换旧账，不另造支出、扣用户余额或写入主站。
@@ -12,6 +46,14 @@
 - `tests/cash-flow.test.js`、`tests/cost-consumption.test.js`、`tests/daily-profit.test.js`、`tests/pool-maintenance.test.js`：补充真实 SQLite、模拟主站、鉴权 HTTP、来源与防重、跨日编辑、纯自营和混合来源、归档保护及故障回归。同步 `operations-center/README.md`、`docs/cost-accounting.md`、`docs/cost-analysis.md`、`docs/metrics.md`。
 
 本地验证：运营中心 `npm test` 最终 1174 项全部通过（含 100 项相关测试），`npm run check`、400 天跨年日 / 周 / 月 / 年汇总校验、成本分析与供应商分组两套 Playwright 检查通过，覆盖桌面、嵌入、390px、320px 和系统深色偏好。隔离预览实测当日主站消费 140 元、外采 18.50 元、号池维护 150.25 元、抽奖 0 元，现金支出 150.25 元、消费毛利 -28.75 元。无新增依赖、环境变量或表结构变更，未部署。
+
+## 2026-12-24 活动中心与用量排行榜恢复 PostgreSQL 服务名解析
+
+按用户要求排查并修复生产环境。两个容器已经接入主站数据库所在的 Docker 网络，但生产 Compose 额外把 `sub2api-postgres` 指向宿主机网关，覆盖了 Docker DNS。宿主机没有监听 5432，导致活动中心查询充值记录返回 `RECHARGE_UNAVAILABLE`，用量排行榜 `/readyz` 返回 503。仅检查容器健康状态无法发现这两个错误。
+
+- 生产 `/root/sub2api-extra/activity-center/compose.yaml` 仅移除 `sub2api-postgres:host-gateway`，保留 `host.docker.internal`；生产 `/root/sub2api-extra/usage-leaderboard/compose.yaml` 移除同一映射和随之清空的 `extra_hosts`。保留外部网络、只读连接串和活动数据卷，不固定容器 IP，不开放数据库端口。仓库模板无该错误映射，未改本地服务源码、模板或测试。
+- 原配置与活动账本 SQLite 在线备份在服务器 `/root/sub2api-pg-dns-20261224-ZLQlZ8/`，备份完整性及外键检查通过。核对配置差异后，用原 Compose 和在用镜像逐个重建活动中心、用量排行榜，未拉取或构建镜像。主站、PostgreSQL 及另外五个扩展服务的容器 ID 与启动时间均未变化。
+- 上线后复查七个扩展服务的生效配置与容器，均无上述覆盖。两个服务通过原只读连接访问主站，活动中心按原活动起点核验充值与可用次数，排行榜实际查询今日前十和个人七日趋势成功。三个入口的公网首页和 `/readyz` 均为 200，源站未登录业务接口仍为 401。活动库结构和数据的 SQLite 摘要与备份一致，未执行抽奖、补发或余额调整。
 
 ## 2026-12-20 降智检测升级 Fingerpoint SDK 至 0.4.0
 
@@ -4034,6 +4076,30 @@ GitHub Actions 运行 `45390778277` 的镜像流程在 `Provider monitor billing
 | `operations-center/README.md`、`docs/conversation-logs.md`、`docs/conversation-jsonl-push.md` | 记录 v6 五字段格式、`status_code` 来源与校验、接收方兼容和旧任务续传边界。 |
 
 验证：归档保存回归 `node --test tests/conversation-logs.test.js` **15 项通过**；`node --test tests/conversation-envelope.test.js tests/conversation-push.test.js tests/conversation-jsonl.test.js` **110 项通过**；导出、规划、断点恢复、调度和多平台专项 `node --test tests/conversation-export.test.js tests/conversation-jsonl-planning.test.js tests/conversation-jsonl-resume.test.js tests/conversation-push-schedule.test.js tests/conversation-multi-push.test.js` **131 项通过**；完整 `npm run check` 和 `git diff --check` 通过。未提交、推送或部署。
+# 2026-12-30 号池保障正式接入与分时提醒
+
+新增运营中心号池保障服务、页面、SQLite 状态 / 发件箱、质量检测签名入口、隔离 PGlite 测试、预览和浏览器检查。补充冷备版本同意、人工变更漂移识别、巡检并发闸门、预算 / 冷却预检、证据失效处理和通知启用后的告警重新布线；新增 docs/pool-guard.md、README 链接与 package 校验脚本。所有默认仍为只读、冻结、关闭真实通知 / 巡检 / 条件写。
+
+主站 dev 增加受限单字段条件写接口和可选终态采集接入。operations-center/integrations/sub2api/install.cjs 对当前源码做重复安装与不兼容检测；主站保留 Request ID、client/usage 关联和取消语义，采集不读正文、不改响应或计费。仅使用隔离测试和 dry-run，未部署、推送、发送真实消息、探测真实账号或修改生产数据。
+
+新增 operations-center/docs/pool-guard-operations.md 与 operations-center/docs/pool-guard-deployment.md，记录页面操作、告警含义、迁移兼容配置、只读模式边界和受限自动调度启用步骤。未写入真实 IP、密码、Token 或生产配置。
+
+为当前 Docker 编排增加 POOL_GUARD_ALLOW_INTERNAL_HTTP 显式开关，仅允许单段私有服务名（例如 sub2api、provider-monitor、degradation-detector）使用 HTTP；公网地址仍强制 HTTPS，避免迁移时把内部地址写死为服务器 IP。
+
+## 2026-12-30：逐次 OAuth 401 实时提醒
+
+用户要求监控范围内的 OAuth 账号每一次上游 401 都触发提醒。本轮仅在 `sub2api-extra/operations-center` 实现，不改变主站业务、计费或调度请求路径：
+
+| 文件 | 变更 |
+| --- | --- |
+| `operations-center/src/latency-telemetry-store.js` | 在已提交的阶段采集事务后识别新的 `response_headers` 401，按 `attemptId` 关联账号，回调逐次 OAuth 401 观察项；新增独立去重标记表，即使 128 条轨迹上限丢弃了普通阶段事件，401 仍可提醒；同一请求序号重复上报不重复回调，保留原终态回调。 |
+| `operations-center/src/services/pool-guard/service.js`、`src/pool-guard-store.js`、`src/services/pool-guard/settings.js` | 增加默认开启的逐次提醒和可选 OAuth 账号范围；过滤非 OAuth、影子账号、未纳入启用分组的账号，逐条写入 P1 审计事件并使用全站“401 撤销”渠道投递；首次快照尚未完成时暂存事件，旧配置自动补默认值。 |
+| `operations-center/public/pool-guard-ui.js` | 全站设置展示“每一次 OAuth 401 都单独提醒”和“全部正常 OAuth 账号 / 仅指定 OAuth 账号”范围选择。 |
+| `operations-center/tests/latency-telemetry.test.js`、`tests/pool-guard.test.js` | 覆盖逐次 attempt、重复序号去重、范围过滤、非 OAuth 过滤、关闭真实投递仍保留审计及渠道送达。 |
+| `operations-center/docs/pool-guard.md`、`docs/pool-guard-operations.md` | 更新逐次提醒、范围、渠道和旧快照复报说明。 |
+
+验证：`node --test tests/latency-telemetry.test.js tests/pool-guard.test.js` **30 项全部通过**；新增 OAuth 401 定向测试 4 项通过；目标文件 `node --check`、`npm run check:pool-guard` 与 `git diff --check` 通过。未连接服务器、未发送真实消息、未探测真实账号、未推送或部署。
+
 # 2026-12-23 Provider Monitor 当日分组消费实时核验与 Key 生命周期兼容
 
 按用户要求，本轮只修改 `provider-monitor` 工程，不改 `operations-center` 业务代码、前端或计费逻辑。今日分组消费在默认 `PROVIDER_MONITOR_GROUP_LIVE_CACHE_MS=0` 下每次请求都会尝试上游读取；分组读取使用独立的供应商 / 报告超时预算，Sub2API 增量记录上限提高到 1,000,000，New API Key 日志上限提高到 100,000。实时读取失败不再把同日旧金额伪装为实时值，而是返回待核对状态；限流、超时和网络不可达按供应商指数退避。

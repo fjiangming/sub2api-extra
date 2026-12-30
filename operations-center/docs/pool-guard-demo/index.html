@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' file:; style-src 'self' file: 'unsafe-inline'; img-src 'self' file: data:; connect-src 'none'; object-src 'none'; form-action 'none'; base-uri 'none'">
+  <title>号池保障 · Sub2API 运营中心 · 离线演示</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="style.css">
+  <script defer src="../../node_modules/lucide/dist/umd/lucide.min.js"></script>
+  <script defer src="../../node_modules/echarts/dist/echarts.min.js"></script>
+  <script defer src="alerts.js"></script>
+  <script defer src="simulator.js"></script>
+  <script defer src="demo.js"></script>
+</head>
+<body>
+  <header class="mast">
+    <div class="brand"><span class="logo"><i data-lucide="chart-no-axes-combined"></i></span>
+      <div><b>Sub2API</b><small>运营中心</small></div>
+    </div>
+    <nav id="nav" aria-label="号池保障"></nav>
+    <div id="tools"></div>
+  </header>
+  <main>
+    <div id="top"></div>
+    <div id="workspace"></div>
+  </main>
+  <dialog id="drawer" aria-labelledby="dialog-title"></dialog>
+  <div id="toast" hidden role="status"></div>
+  <noscript>需要启用 JavaScript 才能打开离线演示。</noscript>
+</body>
+</html>

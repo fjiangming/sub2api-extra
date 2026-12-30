@@ -1,0 +1,598 @@
+'use strict';
+
+window.PoolGuardUi = (() => {
+  const tabs = {
+    overview: ['服务总览','activity'], accounts: ['账号额度','gauge'], quota: ['额度提醒','bell-ring'],
+    policy: ['调度策略','sliders-horizontal'], quality: ['质量巡检','scan-line'],
+    simulate: ['模拟与回放','history'], audit: ['消息与审计','list-checks']
+  };
+  const categories = { quota:'额度与重置', revoked:'401 撤销', wallet:'供应商与到期', service:'分组故障与恢复',
+    quality:'质量异常', action:'调度与接管', source:'采集中断' };
+  const modes = { advice:'仅建议', review:'人工审核', auto:'自动执行' };
+  const actionNames = { enable:'启用冷备', tune:'调优', restore:'回收冷备', revert:'撤回调优' };
+  const receipts = { sent:'已送达', skipped:'未发送', pending:'待投递', failed:'投递失败', uncertain:'送达未知', sending:'投递中' };
+  const clock = new Intl.DateTimeFormat('zh-CN', { timeZone:'Asia/Shanghai', month:'2-digit', day:'2-digit',
+    hour:'2-digit', minute:'2-digit', second:'2-digit', hourCycle:'h23' });
+  const date = at => at ? clock.format(at) : '未知';
+  const checked = on => on ? ' checked' : '';
+  const disabled = off => off ? ' disabled' : '';
+  const pct = n => n == null ? '未知' : n + '%';
+  const read = (value, key) => key.split('.').reduce((node, field) => node?.[field], value);
+  const write = (value, key, next) => {
+    const parts = key.split('.'), field = parts.pop();
+    parts.reduce((node, name) => node[name], value)[field] = next;
+  };
+
+  function create({ api, icon, escapeHtml: esc, refreshIcons, toast, setPageMeta, setConnection, isActive, openChannels }) {
+    const root = document.getElementById('pg-root');
+    const initial = () => ({ tab:'overview', group:'', scope:'', filter:'all', type:'all', search:'', topic:'', scenario:'current',
+      requests:100, failure:30, results:null, draft:null, dirty:false, busy:false, tick:0, page:0 });
+    let s = initial(), data = null, timer = 0, sequence = 0, accounts = new Map(), groups = new Map();
+    const active = () => groups.get(s.group);
+    const policy = id => data.groups[id] || data.defaults;
+    const config = () => s.tab === 'global' ? data.global : policy(s.group);
+    const draft = () => s.draft || config();
+    const guard = () => ({ scope:data.scope, revision:data.revision });
+    const badge = (value, tone = '') => `<span class="pg-tag ${tone}">${esc(value)}</span>`;
+    const note = (value, tone = '') => `<div class="pg-note ${tone}">${esc(value)}</div>`;
+    const empty = message => `<div class="pg-empty">${esc(message)}</div>`;
+    const heading = (title, extra = '') => `<div class="pg-head"><h3>${esc(title)}</h3>${extra}</div>`;
+    const btn = (action, name, glyph, style = 'secondary', attrs = '') =>
+      `<button type="button" class="button compact ${style}" data-pg="${action}" ${attrs}>${glyph ? icon(glyph) : ''}<span>${esc(name)}</span></button>`;
+    const tool = (action, name, glyph, attrs = '') =>
+      `<button type="button" class="icon-button" title="${esc(name)}" aria-label="${esc(name)}" data-pg="${action}" ${attrs}>${icon(glyph)}</button>`;
+    const jump = (tab, id, name) => `<button type="button" class="pg-link" data-pg="jump" data-tab="${tab}" data-id="${id}">${esc(name)}</button>`;
+    const options = (items, value) => items.map(([id,name]) =>
+      `<option value="${esc(id)}"${value === id ? ' selected' : ''}>${esc(name)}</option>`).join('');
+    const select = (key, name, items, value, filter = false) =>
+      `<label>${esc(name)}<select ${filter ? 'data-filter' : 'data-field'}="${key}">${options(items,value)}</select></label>`;
+    const field = (key, name, min, max, step = 1) =>
+      `<label>${esc(name)}<input type="number" data-field="${key}" min="${min}" max="${max}" step="${step}" value="${esc(read(draft(),key) ?? '')}" required></label>`;
+    const check = (key, name, reflow = false, off = false) =>
+      `<label class="pg-check"><input type="checkbox" data-field="${key}"${checked(read(draft(),key))}${disabled(off)}${reflow ? ' data-reflow' : ''}>${esc(name)}</label>`;
+    const multi = (key, id, label, off = false) =>
+      `<label class="pg-check"><input type="checkbox" data-list="${key}" value="${esc(id)}"${checked(read(draft(),key)?.includes(id))}${disabled(off)} aria-label="${esc(label)}">${esc(label)}</label>`;
+    const table = (heads, rows, none = '暂无匹配记录') => `<div class="pg-scroll"><table><thead><tr>${heads.map(title => '<th>' + title + '</th>').join('')}</tr></thead>
+      <tbody>${rows || `<tr><td colspan="${heads.length}" class="empty-row">${esc(none)}</td></tr>`}</tbody></table></div>`;
+    const groupOptions = () => data.reports.map(r => [r.id, r.name + ' #' + r.id]);
+    const picker = () => select('group','保障分组',groupOptions(),s.group,true);
+    const allGroups = () => select('scope','分组',[['','全部分组'],...groupOptions()],s.scope,true);
+    const model = () => `<label>目标模型<input data-field="model" maxlength="100" placeholder="未指定 · 全组观察" value="${esc(draft().model)}"></label>`;
+    const nameCell = a => `<strong>${esc(a.name)}</strong><small>#${a.id} · ${esc(a.type === 'apikey' ? 'Key' : a.type.toUpperCase())}${a.plan ? ' / ' + esc(a.plan) : ''}</small>`;
+    const mode = id => badge(modes[policy(id).mode], policy(id).mode === 'auto' ? 'blue' : '');
+    const actionText = plan => plan ? actionNames[plan.kind] + ' #' + plan.id +
+      (['tune','revert'].includes(plan.kind) ? ` · ${plan.from} → ${plan.to}` : '') : '无变更';
+    const status = r => !r.enabled ? badge(r.status === 'active' ? '监控暂停' : '已停用') :
+      !data.current ? badge('待采样','amber') : r.cause ? badge(r.cause,'red') :
+        !r.ready ? badge('容量观察','amber') : r.cold ? badge('兜底中','blue') :
+          !r.health.fresh ? badge('缺少终态','amber') : badge('运行正常','green');
+    const assigned = (m, a) => a.revoked ? badge('已撤销','red') : m?.problem ? badge(m.problem,'amber') :
+      m?.managed ? badge('托管中','blue') : !a.schedulable ? badge('关调度') :
+        a.status !== 'active' ? badge('状态异常','amber') : badge('开调度','green');
+    const oauth401Accounts = () => [...accounts.values()].filter(a => a.type === 'oauth' && !a.shadow)
+      .sort((a,b) => Number(a.id) - Number(b.id));
+    const quality = q => !q ? badge('未验证') : q.valid ? badge(q.score + ' 分','green') :
+      badge(q.reason || '未通过',q.failed ? 'red' : 'amber');
+    const issues = () => data.events.filter(e => e.category === 'revoked' && !e.acknowledged &&
+      accounts.get(e.accountId)?.revoked);
+    const low = r => r.members.filter(m => m.monitored && m.readings?.stage);
+    const totalFailed = () => ['failed','skipped','uncertain'].reduce((n,k) => n + (data.status.stats[k] || 0),0);
+
+    function toolbar() {
+      const global = data.global;
+      return `<div class="pg-tools"><nav aria-label="号池保障页面">${Object.entries(tabs).map(([key,[name,glyph]]) =>
+        `<button type="button" class="pg-tab" data-pg="tab" data-tab="${key}" aria-current="${s.tab===key ? 'page' : 'false'}">${icon(glyph)}${name}</button>`).join('')}</nav>
+        <div class="pg-line">${tool('scan','重新采集账号快照','refresh-cw',disabled(!global.enabled))}
+        ${global.frozen ? badge('变更冻结') : btn('freeze','全站冻结','pause','danger')}
+        ${btn('global','全站设置','settings-2',s.tab === 'global' ? 'primary' : 'secondary')}</div></div>
+        <div class="pg-strip">${badge(global.enabled ? '监控 · ' + global.pollSeconds + ' 秒' : '监控暂停',data.current ? 'green':'amber')}
+        ${badge(global.send ? '全站渠道 ' + global.channelIds.length : '通知关闭',global.send && !global.channelIds.length ? 'amber':'')}
+        ${badge(global.execute && !global.frozen ? '允许真实变更' : '只读调度',global.execute && !global.frozen ? 'amber':'')}
+        ${badge(global.probe && !global.frozen ? '巡检预算 ' + data.status.spent + '/' + global.probeBudget : '主动巡检暂停')}
+        <span>${data.at ? '采样 ' + date(data.at) : '尚无采样'} · 北京时间 · v${data.revision}</span></div>
+        ${data.error ? note(data.error,'red') : !data.current && global.enabled ? note('当前快照不可用，已阻止依赖该快照的变更。','amber') : ''}
+        ${!global.enabled ? note('全站采集已暂停，账号数据为上次快照。','amber') : ''}`;
+    }
+
+    function overview() {
+      const reports = data.reports, enabled = reports.filter(r => r.enabled);
+      const risk = enabled.filter(r => r.cause);
+      const lowGroups = enabled.filter(r => low(r).length);
+      const revoked = [...accounts.values()].filter(a => a.revoked && !a.shadow);
+      const open = new Set(issues().map(e => e.accountId));
+      const tiles = [
+        ['all','监控分组',enabled.length,'共 ' + reports.length + ' 组','layers','green'],
+        ['risk','服务告警',risk.length,'冷备在用 ' + enabled.reduce((n,r) => n+r.cold,0),'activity','red'],
+        ['low','订阅低额',new Set(lowGroups.flatMap(r => low(r).map(m=>m.id))).size,lowGroups.length + ' 个分组','battery-low','amber'],
+        ['revoked','凭据撤销',revoked.length,open.size + ' 个待确认','key-round','red'],
+        ['gaps','保障缺口',enabled.filter(r => r.gaps.length).length,'无常开 Key ' + enabled.filter(r=>!r.warmKeys).length,'shield-alert','blue']
+      ];
+      const list = reports.filter(r => s.filter === 'all' || s.filter === 'risk' && r.cause ||
+        s.filter === 'low' && low(r).length || s.filter === 'revoked' && r.members.some(m => accounts.get(m.id).revoked) ||
+        s.filter === 'gaps' && r.enabled && r.gaps.length);
+      return `<div class="pg-kpis">${tiles.map(([id,title,num,hint,glyph,tone]) =>
+        `<button type="button" data-pg="filter" data-key="${id}" aria-pressed="${s.filter === id}"><span>${icon(glyph)}${title}</span>
+          <strong class="${num ? 'pg-' + tone : ''}">${num}</strong><small>${hint}</small></button>`).join('')}</div>
+        ${(!data.status.telemetry || totalFailed()) ? `<div class="pg-notice">${icon('info')}
+          ${!data.status.telemetry ? '请求终态未接入，容量与订阅监控独立运行。' : ''}
+          ${totalFailed() ? jump('audit','','未送达或待核实 ' + totalFailed() + ' 条') : ''}</div>` : ''}
+        ${heading('分组可用性',`<div class="pg-line">${jump('quota',s.group,'额度提醒')}${jump('policy',s.group,'调度策略')}</div>`)}
+        ${table(['分组 / 模型','服务状态','可用 / 保底','常开 Key','低额订阅','终态失败 / 请求','冷备合格 / 在用','建议与缺口',''],list.map(r=>{
+          const h=r.health, p=policy(r.id);
+          return `<tr><td>${jump('policy',r.id,r.name)}<small>#${r.id} · ${esc(p.model || r.platform)}</small></td><td>${status(r)}</td>
+          <td><strong>${r.ready}</strong> / ${p.minReady}</td><td>${r.warmKeys}</td><td>${jump('quota',r.id,low(r).length + ' / ' + r.coverage.total)}</td>
+          <td>${h.total ? h.failed + ' / ' + h.total + ' · ' + pct(h.percent) : '无样本'}<small>${p.windowSeconds} 秒 · 连败 ${h.consecutive}</small></td>
+          <td>${r.qualified} / ${r.cold}</td><td>${r.plan ? jump('policy',r.id,actionText(r.plan)) : mode(r.id)}
+          <small>${esc(r.gaps.join('、') || '未发现缺口')}</small></td>
+          <td>${tool('jump','分组调度策略','chevron-right',`data-tab="policy" data-id="${r.id}"`)}</td></tr>`;
+        }).join(''))}
+        ${heading('近期事件',jump('audit','','全部消息与审计'))}
+        ${eventList((s.filter==='revoked' ? issues() : data.events).slice(0,5))}`;
+    }
+
+    function meter(window) {
+      if (!window || window.left == null) return '未知';
+      return `<div class="pg-meter ${window.stage>1 ? 'critical' : window.stage ? 'low':''}"><strong>${pct(window.left)}</strong>
+        <meter max="100" value="${window.left}"></meter></div><small>重置 ${date(window.resetAt)}</small>`;
+    }
+
+    function inventory() {
+      return `<div class="pg-filters">${allGroups()}${select('type','资产类型',[['all','全部账号'],['paid','付费 OAuth'],['key','供应商 Key'],
+          ['low','订阅低额'],['revoked','撤销 401'],['unbound','未关联']],s.type,true)}
+        <label>账号名称 / ID<input type="search" data-search value="${esc(s.search)}" autocomplete="off" placeholder="搜索"></label></div>
+        <div data-account-table>${accountTable()}</div>`;
+    }
+
+    function accountTable() {
+      const lookup = new Map();
+      for (const r of data.reports) {
+        if (s.scope && r.id !== s.scope) continue;
+        for (const m of r.members) if (!lookup.has(m.id) || m.readings?.stage > lookup.get(m.id).readings?.stage) lookup.set(m.id,m);
+      }
+      const matches = [...accounts.values()].filter(a => (!s.scope || a.groupIds.includes(s.scope)) &&
+        (a.name + ' #' + a.id).toLowerCase().includes(s.search.trim().toLowerCase()) &&
+        (s.type === 'all' || s.type === 'paid' && a.paid || s.type === 'key' && a.type==='apikey' ||
+          s.type === 'low' && lookup.get(a.id)?.readings?.stage || s.type === 'revoked' && a.revoked ||
+          s.type === 'unbound' && !a.groupIds.some(id => groups.has(id))));
+      return table(['账号','分组','调度 / 状态','5h 剩余','7d 剩余','积分 / 重置卡','供应商余额','倍率 / 优先级','到期时间'],
+        matches.slice(s.page*50,s.page*50+50).map(a => {
+          const m = lookup.get(a.id), q = m?.readings, w = a.wallet;
+          return `<tr><td>${nameCell(a)}<small>${a.shared && a.groupIds.length ? '共享或影子' : ''}</small></td>
+          <td>${a.groupIds.filter(id => groups.has(id)).map(id=>jump('policy',id,groups.get(id).name)).join('<br>') || '未绑定'}</td>
+          <td>${assigned(m,a)}<small>${a.blockedUntil>data.now ? '至 ' + date(a.blockedUntil) : a.quota ? '采样 ' + date(a.quota.at) : ''}</small></td>
+          <td>${a.paid ? meter(q?.windows[0]) : '·'}</td><td>${a.paid ? meter(q?.windows[1]) : '·'}</td>
+          <td>${a.quota ? `${q?.creditsKnown ? a.quota.unlimited ? '不限' : a.quota.credits ?? '未知' : '未知'} / ${a.quota.cards ?? '未知'} 张<small>${a.quota.cardExpiry ? '卡到期 ' + date(a.quota.cardExpiry) : ''}</small>` : '·'}</td>
+          <td>${w ? `${w.available} ${esc(w.currency)}<small>${esc(w.name)}<br>${date(w.at)}</small>` : a.type==='apikey' ? '未验证' : '·'}</td>
+          <td>${a.rate ?? '未知'} / ${a.priority}</td><td>${a.expiresAt ? date(a.expiresAt) : '未设置'}</td></tr>`;
+        }).join('')) + pager(matches.length);
+    }
+
+    function pager(n) {
+      return `<div class="pg-pager">共 ${n} 条${tool('prev','上一页','chevron-left',disabled(!s.page))} ${s.page+1} / ${Math.max(1,Math.ceil(n/50))} ${tool('next','下一页','chevron-right',disabled((s.page+1)*50>=n))}</div>`;
+    }
+
+    function nullable(key, label, first, second) {
+      return `<label>${label}<select data-nullable="${key}">${options([['inherit',first],['own',second]],draft()[key]===null ? 'inherit':'own')}</select></label>`;
+    }
+
+    function channels(selected, inherited = false) {
+      const items = data.channels?.items || [], selectedIds = selected ?? data.global.channelIds;
+      const missing = selectedIds.filter(id => !items.some(c => c.id === id));
+      return `<div class="pg-choices">${items.map(c =>
+        multi('channelIds',c.id, c.name + ' · ' + c.type + (!c.enabled ? ' · 停用' : ''), inherited || !c.enabled && !selectedIds.includes(c.id))
+          .replace('type="checkbox"', 'type="checkbox"' + (inherited && selectedIds.includes(c.id) ? ' checked' : ''))).join('')}
+        ${missing.map(id => multi('channelIds',id,'不可用 · ' + id,inherited)).join('')}</div>
+        ${!data.channels?.available ? note('渠道目录不可用，现有 ID 保留。','amber') :
+          !selectedIds.some(id => items.some(c => c.id === id && c.enabled)) ? note('没有可投递的渠道，不自动转投其他收件人。','amber') : ''}`;
+    }
+
+    const quotaFields = () => `<div class="pg-fields">
+      ${field('quota.low5h','5h 低额 ≤ %',1,99)}${field('quota.low7d','7d 低额 ≤ %',1,99)}
+      ${field('quota.urgent','紧急 ≤ %',0,99)}${field('quota.floor','常开订阅余量保底',0,100)}
+      ${field('quota.leadMinutes','重置提前量 · 分钟',0,1440)}${check('quota.reset','重置预告与确认')}</div>`;
+    const channelLink = () => btn('channels','管理渠道与分时提醒','settings-2');
+    function quotaForm() {
+      const p = draft(), r = active(), q = p.quota || data.global.quota;
+      const list = r.members.filter(m=>accounts.get(m.id).paid);
+      const selected = list.filter(m=>p.quotaIds===null || p.quotaIds.includes(m.id));
+      return `<div class="pg-filters">${picker()}${check('quotaEnabled','本组额度提醒')}
+        ${nullable('quota','提醒阈值','继承全站阈值','本组自定义')}
+        ${nullable('quotaIds','订阅范围','本组全部付费订阅','指定订阅账号')}</div>
+        ${p.quota ? quotaFields() : note(`5h ≤ ${q.low5h}% 或 7d ≤ ${q.low7d}% 报低额，紧急线 ${q.urgent}%，余量保底 ${q.floor} 个，${q.reset ? '提前 ' + q.leadMinutes + ' 分钟预告重置' : '不报重置'}。`)}
+        ${heading('投递渠道',channelLink())}
+        <div class="pg-filters">${nullable('channelIds','本组路由','继承全站渠道','仅指定渠道')}
+          ${badge(data.global.send && data.global.categories.includes('quota') && p.quotaEnabled && p.enabled ? '已允许投递' : '当前仅记录','blue')}</div>
+        ${channels(p.channelIds,p.channelIds===null)}
+        ${heading('订阅账号',badge(`范围 ${selected.length} / ${list.length}`))}
+        ${table(['监控范围','账号','当前状态','5h 剩余','7d 剩余','最近采样'],list.map(m=>{
+          const a = accounts.get(m.id);
+          return `<tr><td>${p.quotaIds===null ? badge('全部') : multi('quotaIds',a.id,'#' + a.id)}</td>
+            <td>${nameCell(a)}</td><td>${assigned(m,a)}</td><td>${meter(m.readings?.windows[0])}</td><td>${meter(m.readings?.windows[1])}</td>
+            <td>${date(a.quota?.at)}</td></tr>`;
+        }).join(''),'本组没有可识别的付费 OAuth 订阅')}
+        ${heading('消息预览',badge('不投递','blue'))}
+        <div class="pg-preview">${quotaPreview(selected,q)}</div>`;
+    }
+
+    function quotaPreview(list,q) {
+      const valid = list.filter(m=>m.readings && !m.shadow);
+      const first = valid.find(m => m.readings.windows.some(w => w.left !== null && w.left <= q['low'+w.key])) || valid[0];
+      if (!first) return '无有效订阅样本。401 撤销独立走全站渠道。';
+      const low = first.readings.windows.filter(w => w.left != null && w.left<=q['low'+w.key]);
+      const warm = valid.filter(m=>m.schedulable && !m.managed);
+      const safe = warm.filter(m=>m.readings.windows.every(w=>w.left>q['low'+w.key]));
+      const unknown = warm.filter(m=>m.readings.windows.some(w=>w.left==null) && !m.readings.windows.some(w=>w.left!=null && w.left<=q['low'+w.key]));
+      const urgent = low.some(w=>w.left<=q.urgent) || warm.length>unknown.length && safe.length+unknown.length<q.floor;
+      const title = low.length ? (urgent ? 'P1' : 'P2') + ' · ' + low.map(w=>w.key+' 剩余 '+pct(w.left)).join(' / ') : '当前未触发低额';
+      return esc([`【号池保障 · ${title}】`,`${active().name} #${s.group} / ${accounts.get(first.id).name} #${first.id}`,
+        ...first.readings.windows.map(w=>w.key + ' 剩余 ' + pct(w.left) + ' · 重置 ' + date(w.resetAt)),
+        `常开订阅余量充足 ${safe.length}/${warm.length} · 保底 ${q.floor} · 额度提醒不直接启用冷备。`].join('\n'));
+    }
+
+    function recommendation(r) {
+      const p = r.plan;
+      const warning = r.cause ? 'red' : '';
+      return `<div class="pg-advice ${warning}"><div>${status(r)} <strong>${esc(actionText(p))}</strong>
+        <small>${esc([p?.reason,...r.gates].filter(Boolean).join(' · ') || (r.stable ? '主力稳定' : '持续观察中'))}</small></div>
+        ${r.proposal ? btn('approve', ['restore','revert'].includes(p?.kind) ? '复核并恢复' : '审核执行','check','primary',disabled(s.dirty || !data.current)) : ''}
+        </div>`;
+    }
+
+    const triggers = () => `<div class="pg-fields">${field('windowSeconds','请求窗口 · 秒',30,300)}
+      ${field('minRequests','最低请求数',1,100000)}${field('errorPercent','失败率 ≥ %',0.01,100,0.01)}
+      ${field('consecutive','连续失败次数',1,100)}${field('minReady','可用账号保底',1,1000)}
+      ${field('graceSeconds','容量观察 · 秒',0,600)}${field('cooldownSeconds','变更冷却 · 秒',30,3600)}
+      ${field('maxStandby','在用冷备上限',1,20)}${field('recoverPercent','恢复失败率 ≤ %',0,99,0.01)}
+      ${field('stableSeconds','主力稳定 · 秒',60,86400)}${field('minQuality','质量门槛',1,100)}${field('maxRate','最高倍率',0,1000,0.01)}</div>`;
+
+    function policyForm() {
+      const r = active(), p = draft();
+      return `<div class="pg-filters">${picker()}${model()}${select('mode','执行方式',Object.entries(modes),p.mode)}
+        ${check('enabled','分组监控')}${btn('trial','试算当前策略','play')}</div>
+        ${recommendation(r)}
+        ${heading('账号授权',jump('quality',s.group,'质量巡检'))}
+        ${table(['账号','调度状态','优先级','质量','冷备启用','常开调优','人工锁定','当前准入 / 托管'],r.members.map(m=>{
+          const a=accounts.get(m.id), off=!a.direct || a.shared;
+          return `<tr><td>${nameCell(a)}</td><td>${assigned(m,a)}</td><td>${a.priority}</td><td>${quality(m.quality)}</td>
+            <td>${multi('reserveIds',m.id,'可启用',!p.reserveIds.includes(m.id) && (off || a.schedulable || p.tuneIds.includes(m.id)))}</td>
+            <td>${multi('tuneIds',m.id,'可调优',!p.tuneIds.includes(m.id) && (off || !a.schedulable || p.reserveIds.includes(m.id)))}</td>
+            <td>${multi('lockedIds',m.id,'锁定')}</td>
+            <td>${m.lease ? badge(m.lease.conflict ? '待核实' : '已托管',m.lease.conflict?'red':'blue') + ' ' +
+              btn('release','人工接管','lock-keyhole','secondary',`data-id="${m.id}" ${disabled(s.dirty)}`) :
+              esc(m.reserved ? m.skip || '合格冷备' : m.tune ? m.tuneSkip || '可调优' : off ? a.shared ? '共享或影子' : '仅观测' : '未授权')}</td></tr>`;
+        }).join(''))}
+        ${heading('故障触发与恢复')}${triggers()}
+        ${heading('供应商与优先级')}
+        <div class="pg-fields">${select('currency','供应商币种',['USD','CNY','HKD','EUR','JPY'].map(k=>[k,k]),p.currency)}
+          ${field('minBalance','准入保留额 >',0,10000000,0.01)}${field('lowBalance','余额预警 ≤',0,10000000,0.01)}
+          ${check('tune','质量领先时调优')}${field('minGap','最小质量分差',1,100)}${field('step','优先级下调步长',1,100)}</div>`;
+    }
+
+    function qualityForm() {
+      const r = active(), p = draft(), q = p.probe;
+      const available = data.status.detector && data.global.probe && !data.global.frozen && data.current;
+      const count = Number(q.pelican) + (q.fingerprint ? 3*q.rounds : 0);
+      return `<div class="pg-filters">${picker()}${model()}${check('probe.enabled','定时轮询')}
+        ${data.status.pendingProbe ? btn('cancelProbe','停止当前巡检','square','danger') :
+          btn('probe','检测下一个','play','primary',disabled(!available || !q.ids.length || s.dirty))}
+        ${btn('global','全局题目','settings-2')}</div>
+        ${!data.status.detector ? note('未配置降智检测定向授权。OAuth、代理、共享线路不发起主动检测。','amber') : ''}
+        <div class="pg-line">${check('probe.pelican','鹈鹕检测',true)}${check('probe.fingerprint','指纹检测',true)}
+        ${badge('单号预留 ' + count + ' 次目标请求','blue')}${badge('全站今日 ' + data.status.spent + ' / ' + data.global.probeBudget)}</div>
+        <div class="pg-fields">${field('probe.intervalMinutes','轮询间隔 · 分钟',5,1440)}
+        ${field('probe.dailyBudget','本组日请求预算',1,5000)}${field('probe.timeoutSeconds','任务超时 · 秒',15,300)}
+        ${field('probe.maxAgeHours','证据时效 · 小时',1,168)}
+        ${q.pelican ? field('probe.minPelican','最低鹈鹕样本',1,5) : ''}
+        ${q.fingerprint ? field('probe.rounds','指纹轮数 · 每轮 3 次',1,10) : ''}
+        <label>暂停开始 · 北京时间<input type="time" data-field="probe.quietStart" value="${esc(q.quietStart || '')}"></label>
+        <label>暂停结束 · 北京时间<input type="time" data-field="probe.quietEnd" value="${esc(q.quietEnd || '')}"></label></div>
+        ${heading('定向巡检范围',badge('已选 ' + q.ids.length + ' 个'))}
+        ${table(['巡检授权','账号','业务请求 / 失败','鹈鹕 / 首字','指纹候选 / 轮数','质量准入','最近巡检'],r.members.map(m=>{
+          const a=accounts.get(m.id), v=m.quality, t=r.health.accounts[m.id], fp=v?.fingerprint;
+          return `<tr><td>${multi('probe.ids',a.id,'巡检',!q.ids.includes(a.id) && (!a.direct || a.shared || m.locked))}</td>
+            <td>${nameCell(a)}</td><td>${t ? t.total+' / '+t.failed : '无样本'}</td>
+            <td>${v?.pelican ? (v.pelican.verdict==='normal'?'通过':'异常')+' / '+ (v.pelican.firstMs ?? '未知')+' ms' : '未检测'}</td>
+            <td>${fp ? badge(fp.pass?'候选相符':'未通过',fp.pass?'green':'red') + '<small>' +
+              esc((fp.rounds.at(-1)?.candidate || '未知')+' · '+fp.rounds.length+' 轮') + '</small>' : '未检测'}</td>
+            <td>${a.shared || !a.direct ? badge('仅观测') : quality(v)}</td><td>${date(v?.at)}<small>${esc(v?.source || '')}</small></td></tr>`;
+        }).join(''))}
+        ${heading('最近巡检')}
+        ${table(['时间','账号','预留请求','指纹库 · SDK / 参考版本','结论'],data.jobs.filter(j=>j.gid===r.id).slice(0,10).map(j =>
+          `<tr><td>${date(j.at)}</td><td>#${j.aid}</td><td>${j.cost}</td><td title="${esc(j.library || '')}">${esc(j.library?.slice(0,25) || '未使用')}</td>
+            <td>${esc(j.reason || (j.state==='pending'?'进行中':'已完成'))}</td></tr>`).join(''))}`;
+    }
+
+    function globalForm() {
+      const g=draft(), t=data.status;
+      return `${heading('全站监控与通知',btn('back','返回号池','arrow-left'))}
+        <div class="pg-line">${check('enabled','后台采集')}${check('send','真实投递')}
+          ${badge(t.integration?'供应商监控已授权':'未配置后台集成',t.integration?'green':'amber')}
+          ${badge(t.verified?'渠道回执已验证':'尚无 24 小时内的变更回执',t.verified?'green':'')}
+          ${btn('confirmChannels','验证变更渠道','send','secondary',disabled(s.dirty || !data.global.send || !t.integration))}</div>
+        ${heading('全站渠道',channelLink())}${channels(g.channelIds)}
+        ${heading('提醒类别')}<div class="pg-choices">${Object.entries(categories).map(([key,name])=>multi('categories',key,name)).join('')}</div>
+        ${heading('OAuth 401 实时提醒')}
+        <div class="pg-filters">${check('oauth401EveryRequest','每一次 OAuth 401 都单独提醒')}
+          ${nullable('oauth401AccountIds','提醒范围','全部正常 OAuth 账号','仅指定 OAuth 账号')}</div>
+        ${g.oauth401AccountIds === null ? note('默认监控所有已加入启用分组的 OAuth 账号。') :
+          `<div class="pg-choices">${oauth401Accounts().map(a=>multi('oauth401AccountIds',a.id,'#'+a.id+' · '+a.name)).join('')}</div>`}
+        <div class="pg-fields">${field('pollSeconds','采集间隔 · 秒',10,300)}${field('repeatMinutes','撤销复报 · 分钟，0 关闭',0,1440)}
+          ${field('maxAgeMinutes','额度时效 · 分钟',5,1440)}${field('creditsLow','可消费积分预警 ≤',0,10000000,0.01)}
+          ${field('expiryHours','账号及卡到期前 · 小时',0,720)}</div>
+        ${heading('订阅默认提醒线')}${quotaFields()}
+        ${heading('变更与巡检授权')}
+        <div class="pg-line">${check('frozen','全站冻结')}${check('execute','允许真实调度',false,!t.writer && !g.execute)}
+          ${badge(t.writer?'条件写已配置':'条件写未授权',t.writer?'green':'')}
+          ${check('probe','允许付费巡检',false,!t.detector && !g.probe)}${badge(t.detector?'定向服务已配置':'定向服务未授权',t.detector?'green':'')}</div>
+        <div class="pg-fields">${field('maxChanges','每分钟变更上限',1,30)}${field('maxDailyChanges','24 小时变更上限',1,500)}
+          ${field('maxAffectedGroups','同时异常暂停扩容 ≥ 组',1,1000)}${field('probeBudget','巡检日请求预算',1,5000)}</div>
+        <label>全局鹈鹕提示词<textarea data-field="prompt" rows="4" required minlength="5" maxlength="4000">${esc(g.prompt)}</textarea></label>`;
+    }
+
+    function simulation() {
+      const trial = s.results;
+      return `<div class="pg-filters">${picker()}
+        ${select('scenario','试算输入',[['current','当前快照'],['failure','请求故障'],['capacity','常开容量归零'],['revoked','订阅凭据撤销'],['replay','历史策略回放']],s.scenario,true)}
+        ${s.scenario==='failure' ? `<label>请求数<input type="number" min="1" max="100000" required data-sim="requests" value="${s.requests}"></label>
+          <label>失败率 %<input type="number" min="0" max="100" required data-sim="failure" value="${s.failure}"></label>` : ''}
+        ${btn('run','重新试算','play','primary')}${btn('strategy','返回策略','arrow-left')}</div>
+        ${heading('对照参数',badge('只读试算 · 不执行','blue'))}
+        <div class="pg-fields">${field('errorPercent','失败率 ≥ %',0.01,100,0.01)}${field('consecutive','连续失败次数',1,100)}
+        ${field('minReady','可用账号保底',1,1000)}${field('minQuality','质量门槛',1,100)}${field('maxRate','最高倍率',0,1000,0.01)}</div>
+        <div class="pg-choices">${active().members.filter(m => !m.schedulable && accounts.get(m.id).direct && !accounts.get(m.id).shared)
+          .map(m=>multi('reserveIds',m.id,'冷备 #' + m.id)).join('')}</div>
+        ${trial ? heading(s.scenario==='replay'?'历史窗口对照':'试算结果',badge(trial.length + ' 个窗口')) +
+          table(['采样时间','失败 / 请求','原策略','试算策略','试算可选与排除'],trial.map(row =>
+            `<tr><td>${date(row.at)}</td><td>${row.health.failed} / ${row.health.total}</td>
+            ${[row.before,row.after].map(r => `<td><strong>${esc(actionText(r.plan))}</strong>
+              <small>${esc(r.cause || '未触发故障')} · 可用 ${r.ready} · 合格 ${r.qualified}</small><small>${esc(r.gates.join('，'))}</small></td>`).join('')}
+              <td>${row.after.candidates.map(a=>esc('#'+a.id+' '+(a.skip || a.score+' 分'))).join('<br>') || '未授权'}</td></tr>`).join(''),
+            '本组还没有可回放的业务或故障窗口') : empty('尚未试算')}`;
+    }
+
+    function eventList(list) {
+      return list.length ? `<div class="pg-events">${list.map(e=>{
+        const level=e.level==='P1'?'red':e.level==='P2'?'amber':e.level==='恢复'?'green':'blue';
+        const retry=e.deliveries.some(d=>['failed','skipped','uncertain'].includes(d.status));
+        const ack=e.category==='revoked' && !e.acknowledged && accounts.get(e.accountId)?.revoked;
+        return `<article><div class="pg-line">${badge(e.level,level)}<strong>${esc(e.title)}</strong>
+          <small>${date(e.at)} · #${e.id}${e.actor?' · 操作人 '+esc(e.actor):''}</small>
+          ${e.acknowledged?badge('已确认','green'):''}${ack?btn('ack','确认撤销告警','check','secondary',`data-id="${e.id}"`):''}
+          ${retry?btn('retry','重试失败渠道','rotate-cw','secondary',`data-id="${e.id}"`):''}</div>
+          <div class="pg-message">${esc(e.message)}</div>
+          <div class="pg-line">${e.deliveries.map(d=>badge((d.name || d.channel)+' · '+receipts[d.status]+' ×'+d.attempts+(d.reason?' · '+d.reason:''),
+            d.status==='sent'?'green':d.reason?'red':'')).join('') || (e.level!=='记录'?badge('仅记录'):'')}</div></article>`;
+      }).join('')}</div>` : empty('暂无匹配事件');
+    }
+
+    function audit() {
+      const stats = data.status.stats;
+      const list = data.events.filter(e => (!s.scope || s.scope===e.groupId || e.affected?.includes(s.scope)) &&
+        (!s.topic || e.category===s.topic || s.topic==='failed' && e.deliveries.some(d=>['failed','uncertain','skipped'].includes(d.status))));
+      return `<div class="pg-filters">${allGroups()}${select('topic','事件类别',[['','全部类别'],...Object.entries(categories),
+        ['config','策略与操作记录'],['failed','未送达或待核实']],s.topic,true)}
+        ${badge('待投递 ' + (stats.pending || 0))}${badge('未送达或待核实 ' + totalFailed(),totalFailed()?'red':'')}
+        ${channelLink()}</div>${eventList(list.slice(s.page*50,s.page*50+50))}${pager(list.length)}`;
+    }
+
+    function render() {
+      if (!data || !isActive()) return;
+      const renderers = { overview, accounts:inventory, quota:quotaForm, policy:policyForm, quality:qualityForm,
+        simulate:simulation, audit, global:globalForm };
+      const grouped = ['policy','quality','quota','simulate'].includes(s.tab);
+      const editable = ['global','policy','quality','quota'].includes(s.tab);
+      const previous = root.querySelector('.pg-tools nav')?.scrollLeft || 0;
+      const content = grouped && !active() ? empty('当前没有可配置的分组') : renderers[s.tab]();
+      const bar = editable && (!grouped || active()) ? `<div class="pg-save"><span data-dirty>${s.dirty?'有未保存修改':'已保存 · v'+data.revision}</span>
+        ${btn('discard','放弃修改','undo-2','secondary',disabled(!s.dirty))}
+        ${btn('save',s.tab==='global'?'保存全站设置':'保存本组设置','save','primary',disabled(!s.dirty))}</div>` : '';
+      root.innerHTML = toolbar() + `<form class="pg-body">${content}${bar}</form>`;
+      root.querySelector('form').addEventListener('submit',e=>e.preventDefault());
+      const nav = root.querySelector('.pg-tools nav');
+      nav.scrollLeft = previous;
+      const tab = nav.querySelector('[aria-current="page"]');
+      if (tab && (tab.offsetLeft < nav.scrollLeft || tab.offsetLeft + tab.offsetWidth > nav.scrollLeft + nav.clientWidth)) {
+        nav.scrollLeft = Math.max(0,tab.offsetLeft - 10);
+      }
+      root.toggleAttribute('inert',s.busy);
+      setPageMeta('全站 ' + groups.size + ' 组 · ' + accounts.size + ' 个账号');
+      setConnection(data.current, data.error ? '采集中断' : data.current ? '采集正常' : data.global.enabled ? '等待采样' : '采集暂停');
+      refreshIcons();
+    }
+
+    function discard() { s.draft=null; s.dirty=false; s.results=null; }
+    function allowLeave() { return !s.dirty || window.confirm('放弃尚未保存的号池保障设置？'); }
+    function changeView(tab, id='') {
+      if (!allowLeave()) return;
+      discard();
+      if (tab==='global' && s.tab!=='global') s.back=s.tab;
+      s.tab=tab;
+      if (id && groups.has(id)) s.group=id;
+      s.scope=['accounts','audit'].includes(tab) ? id : '';
+      s.topic='';
+      s.page=0;
+      render();
+      window.scrollTo({ top:0, behavior:'auto' });
+    }
+
+    function startTimer() {
+      clearTimeout(timer);
+      if (!isActive()) return;
+      timer=setTimeout(async () => {
+        if (document.hidden || s.dirty || s.busy || s.tab==='simulate' || root.contains(document.activeElement) &&
+          document.activeElement.matches('input,select,textarea')) { startTimer(); return; }
+        try { await load({ silent:true }); } catch { setConnection(false,'刷新失败'); }
+      }, 10000);
+    }
+
+    async function load({ silent=false }={}) {
+      if (!isActive()) return;
+      if (s.dirty) {
+        if (silent || !allowLeave()) return;
+        discard();
+      }
+      const request = ++sequence;
+      const directory = !silent || !data || Date.now()-s.tick>60000;
+      if (!data) root.innerHTML=empty('正在读取分组与账号…');
+      try {
+        const value=await api('/api/pool-guard' + (directory?'?directory=1':''));
+        if (!isActive() || sequence!==request || s.dirty) return;
+        if (data && data.scope!==value.scope) { s=initial(); data=null; }
+        if (directory) s.tick=Date.now();
+        data={ ...value,channels:value.channels || data?.channels };
+        accounts=new Map(data.accounts.map(row=>[row.id,row]));
+        groups=new Map(data.reports.map(row=>[row.id,row]));
+        if (!active()) s.group=data.reports[0]?.id || '';
+        if (s.scope && !groups.has(s.scope)) s.scope='';
+        render();
+      } catch(error) {
+        if (request===sequence && !data) root.innerHTML=empty(error.message);
+        throw error;
+      } finally { if (sequence===request) startTimer(); }
+    }
+
+    async function post(endpoint, payload, method='POST') {
+      return api('/api/pool-guard/'+endpoint,{ method, body:JSON.stringify({ ...guard(), ...payload }) });
+    }
+    async function run() {
+      if (!root.querySelector('form').reportValidity()) return;
+      const result=await post('simulate',{ groupId:s.group,policy:draft(),scenario:s.scenario,requests:s.requests,errorPercent:s.failure });
+      s.results=result.results;
+      render();
+    }
+    async function save() {
+      if (!root.querySelector('form').reportValidity()) return;
+      const global = s.tab==='global';
+      const v = draft();
+      if (global && (v.send || v.probe || v.execute) && !window.confirm('确认全站设置？' +
+        (v.send ? '\n告警将真实发送到已选择的渠道。' : '') +
+        (!v.frozen && v.probe ? '\n轮询会产生真实推理费用。' : '') +
+        (!v.frozen && v.execute ? '\n自动组可按名单修改主站账号。' : ''))) return;
+      if (!global && (v.mode==='auto' || v.probe.enabled) &&
+        !window.confirm('确认保存分组 #' + s.group + '？\n自动调度和付费轮询受全站开关、授权及预算限制。')) return;
+      await post('settings',{ kind:global ? 'global':'group', ...(global ? {} : { groupId:s.group }), value:v },'PUT');
+      discard();
+      toast('保障配置已保存');
+      await load();
+    }
+
+    async function command(kind, id) {
+      if (s.dirty && !allowLeave()) return;
+      const extra = {};
+      const prompts = {
+        ack:'确认此告警并停止本次撤销复报？不会清错或恢复调度。',
+        retry:'仅重试该事件未送达的渠道？结果未知的消息有重复送达的可能。',
+        probe:'将向下一授权账号发起真实的付费推理。启用鹈鹕时，合成作品将提交给降智检测所配置的分类服务。确认继续？',
+        cancelProbe:'中止巡检？已发出的请求仍可能计费。',
+        release:'确认接管该账号并加人工锁？保留主站现状，不回滚调度或优先级。',
+        confirmChannels:'向已选全站渠道真实发送一条变更通道验证消息？',
+        freeze:'冻结新变更及付费巡检？已发出的请求可能仍在进行。'
+      };
+      if (kind==='ack' || kind==='retry') extra.event=id;
+      if (kind==='probe' || kind==='approve' || kind==='release') extra.groupId=s.group;
+      if (kind==='approve') {
+        const r=active();
+        extra.proposal=r.proposal;
+        prompts.approve='向主站提交「'+actionText(r.plan)+'」？\n'+r.name+' #'+r.id+'，'+r.plan.reason+'。' +
+          (r.plan.kind==='restore'?'\n请确认已无在途请求或粘性会话，回收后主力仍可承接。':'');
+      }
+      if (kind==='release') {
+        extra.accountId=id;
+        extra.actionId=active().members.find(m=>m.id===id).lease.actionId;
+      }
+      if (prompts[kind] && !window.confirm(prompts[kind])) return;
+      discard();
+      await post('commands',{ kind,...extra });
+      toast(({ ack:'告警已确认', retry:'已加入重试队列', probe:'巡检已提交', scan:'采集已完成',
+        approve:'主站已返回变更回执', freeze:'已冻结', release:'已转人工管理', confirmChannels:'验证消息已入队' })[kind] || '操作已提交');
+      await load();
+    }
+
+    root.addEventListener('click',async e=>{
+      const b=e.target.closest('[data-pg]');
+      if (!b || s.busy || !data) return;
+      const { pg:key, tab, id }=b.dataset;
+      if (key==='tab' || key==='jump') return changeView(tab,id);
+      if (key==='global') return changeView('global');
+      if (key==='back') return changeView(s.back || 'overview');
+      if (key==='channels') return openChannels();
+      if (key==='filter') { s.filter=s.filter===b.dataset.key?'all':b.dataset.key; render(); return; }
+      if (key==='prev' || key==='next') { s.page+=key==='prev'?-1:1; render(); return; }
+      if (key==='discard') { discard(); render(); return; }
+      if (key==='strategy') { s.tab='policy'; render(); return; }
+      if (key==='trial') {
+        if (!root.querySelector('form').reportValidity()) return;
+        s.tab='simulate'; s.scenario='current'; s.results=null; render();
+      }
+      s.busy=true;
+      root.setAttribute('aria-busy','true'); root.inert=true;
+      try {
+        if (key==='trial' || key==='run') await run();
+        else if (key==='save') await save();
+        else await command(key,id);
+      } catch(error) {
+        toast(error.message,'error');
+        if (!s.dirty && isActive()) await load().catch(()=>{});
+      } finally {
+        s.busy=false; root.removeAttribute('aria-busy'); root.inert=false;
+      }
+    });
+
+    function update(target) {
+      if (target.hasAttribute('data-search')) {
+        s.search=target.value; s.page=0;
+        root.querySelector('[data-account-table]').innerHTML=accountTable(); refreshIcons(); return;
+      }
+      const { field, list, nullable:modeKey, filter, sim }=target.dataset;
+      if (filter) {
+        if (filter==='group') {
+          if (!allowLeave()) { target.value=s.group; return; }
+          discard();
+        }
+        s[filter]=target.value; s.page=0; s.results=null; render(); return;
+      }
+      if (sim) { s[sim]=Number(target.value); s.results=null; return; }
+      if (!field && !list && !modeKey) return;
+      if (!s.draft) s.draft=structuredClone(config());
+      if (modeKey) s.draft[modeKey]=target.value==='inherit' ? null :
+        modeKey==='quota' ? structuredClone(data.global.quota) : [];
+      if (field) write(s.draft,field,target.type==='checkbox'?target.checked:target.type==='number'?
+        target.value===''?null:Number(target.value):target.type==='time'?target.value || null:target.value);
+      if (list) {
+        const items=new Set(read(s.draft,list) || []);
+        if (target.checked) items.add(target.value); else items.delete(target.value);
+        write(s.draft,list,[...items]);
+      }
+      s.dirty=true;
+      s.results=null;
+      if (target.type==='checkbox' || modeKey || target.tagName==='SELECT') render();
+      else {
+        const dirty=root.querySelector('[data-dirty]');
+        if (dirty) dirty.textContent='有未保存修改';
+        for (const node of root.querySelectorAll('[data-pg="save"],[data-pg="discard"]')) node.disabled=false;
+        for (const node of root.querySelectorAll('[data-pg="approve"],[data-pg="probe"],[data-pg="confirmChannels"],[data-pg="release"]')) node.disabled=true;
+      }
+    }
+    root.addEventListener('input',e=>{
+      if (e.target.type!=='checkbox' && e.target.tagName!=='SELECT') update(e.target);
+    });
+    root.addEventListener('change',e=>{
+      if (e.target.type==='checkbox' || e.target.tagName==='SELECT') update(e.target);
+      else if (s.tab==='quota' && s.dirty && root.querySelector('form')?.checkValidity()) {
+        root.querySelector('.pg-preview').innerHTML=quotaPreview(active().members.filter(m=>accounts.get(m.id).paid &&
+          (draft().quotaIds===null || draft().quotaIds.includes(m.id))),draft().quota || data.global.quota);
+      }
+    });
+    window.addEventListener('beforeunload',e=>{ if (isActive() && s.dirty) { e.preventDefault(); e.returnValue=''; } });
+    function leave() {
+      if (!allowLeave()) return false;
+      sequence++; clearTimeout(timer); discard();
+      return true;
+    }
+    function reset() {
+      sequence++; clearTimeout(timer); data=null; accounts.clear(); groups.clear(); s=initial(); root.replaceChildren();
+    }
+    return { load, leave, reset };
+  }
+  return { create };
+})();

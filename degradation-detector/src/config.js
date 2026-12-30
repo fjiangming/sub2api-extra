@@ -8,6 +8,28 @@ const { z } = require('zod');
 const { normalizeVisualReview } = require('./visual-config');
 const { fingerprintDataSchema, modelGroupSchema, modelPlatformSchema, modelScheduleSchema } = require('./model-config');
 
+function accountQualityConfig(env) {
+  const token = String(env.POOL_GUARD_DETECTOR_TOKEN || '').trim();
+  const grants = String(env.POOL_GUARD_DETECTOR_GRANTS || '').trim();
+  const site = String(env.POOL_GUARD_SITE || '').trim();
+  if (!grants && !token) return null;
+  try {
+    const id = z.string().regex(/^[1-9]\d{0,18}$/);
+    const rules = z.array(z.object({
+      accountId: id, groupId: id, model: z.string().regex(/^[\w./:-]{1,100}$/),
+      url: z.string().url().refine(value => {
+        const url = new URL(value);
+        return url.protocol === 'https:' && !url.port && !url.username && !url.password && !url.search && !url.hash;
+      }),
+      expires: z.iso.datetime({ offset: true }), dailyBudget: z.number().int().min(1).max(5000),
+      methods: z.array(z.enum(['pelican', 'fingerprint'])).min(1).max(2)
+    }).strict()).min(1).max(1000).parse(JSON.parse(grants));
+    if (!/^[a-zA-Z0-9_-]{1,64}$/.test(site) || token.length < 32 || token.length > 512 ||
+      new Set(rules.map(r => r.accountId)).size !== rules.length) throw new Error();
+    return { token, site, rules };
+  } catch { throw new Error('账号定向巡检需要独立的站点、服务密钥和有效的有限授权列表'); }
+}
+
 const apiTypes = [
   'responses',
   'chat_completions',
@@ -633,6 +655,7 @@ function loadConfig(env = process.env) {
     sessionTtlMinutes: 480,
     sub2apiBaseUrl,
     sub2apiDatabaseUrl,
+    accountQuality: demoMode ? null : accountQualityConfig(env),
     requestTimeoutMs: 30 * 60 * 1000,
     recoveryRetries: parseInteger(env.DEGRADATION_DETECTOR_RECOVERY_RETRIES, 2, 0, 3),
     recoveryTimeoutMs: parseInteger(env.DEGRADATION_DETECTOR_RECOVERY_TIMEOUT_SECONDS, 3600, 60, 7200) * 1000,
@@ -646,6 +669,7 @@ function loadConfig(env = process.env) {
 }
 
 module.exports = {
+  accountQualityConfig,
   adminConfigurationSchema,
   apiTypes,
   defaultPlatformTest,

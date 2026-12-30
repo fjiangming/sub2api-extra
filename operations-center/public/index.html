@@ -5,7 +5,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="light">
   <title>Sub2API 运营中心</title>
-  <link rel="stylesheet" href="/styles.css?v=20261127-notification-channels-1">
+  <link rel="stylesheet" href="/styles.css?v=20261230-pool-guard-1">
+  <link rel="stylesheet" href="/pool-guard.css?v=20261230-1">
   <link rel="stylesheet" href="/user-profiles.css?v=20261013-1">
   <link rel="stylesheet" href="/user-messages.css?v=20261019-1">
   <link rel="stylesheet" href="/latency.css?v=20261020-1">
@@ -38,7 +39,9 @@
   <script src="/conversation-logs-ui.js?v=20261202-compaction-1" defer></script>
   <script src="/billing-recovery-ui.js?v=20261023-1" defer></script>
   <script src="/billing-import-ui.js?v=20261030-1" defer></script>
-  <script src="/app.js?v=20261127-notification-channels-1" defer></script>
+  <script src="/notification-channel-ui.js?v=20261230-1" defer></script>
+  <script src="/pool-guard-ui.js?v=20261230-1" defer></script>
+  <script src="/app.js?v=20261230-pool-guard-1" defer></script>
 </head>
 <body>
   <div id="login-view" class="login-view" hidden>
@@ -69,6 +72,7 @@
         <button class="module-tab" data-view="latency" role="tab" aria-selected="false" aria-controls="content" tabindex="-1"><i data-lucide="timer"></i><span>慢请求</span></button>
         <button class="module-tab" data-view="errors" role="tab" aria-selected="false" aria-controls="content" tabindex="-1"><i data-lucide="scan-line"></i><span>错误分析</span></button>
         <button class="module-tab" data-view="group-monitor" role="tab" aria-selected="false" aria-controls="content" tabindex="-1"><i data-lucide="radar"></i><span>分组监控</span></button>
+        <button class="module-tab" data-view="pool-guard" role="tab" aria-selected="false" aria-controls="content" tabindex="-1"><i data-lucide="shield-check"></i><span>号池保障</span></button>
         <button class="module-tab" data-view="conversations" role="tab" aria-selected="false" aria-controls="content" tabindex="-1"><i data-lucide="messages-square"></i><span>对话日志</span></button>
         <button class="module-tab" data-view="users" role="tab" aria-selected="false" aria-controls="content" tabindex="-1"><i data-lucide="users"></i><span>用户分析</span></button>
         <button class="module-tab" data-view="profiles" role="tab" aria-selected="false" aria-controls="content" tabindex="-1"><i data-lucide="contact-round"></i><span>用户画像</span></button>
@@ -84,6 +88,8 @@
       </nav>
       <div class="header-account">
         <span class="user-chip"><i data-lucide="circle-user-round"></i><span id="admin-name"></span></span>
+        <button id="module-switcher" class="icon-button" type="button" aria-label="全部模块" title="全部模块" aria-expanded="false" aria-controls="module-list"><i data-lucide="layout-grid"></i></button>
+        <nav id="module-list" aria-label="运营中心全部模块" hidden></nav>
         <button id="logout-button" class="icon-button" type="button" title="退出登录" aria-label="退出登录"><i data-lucide="log-out"></i></button>
       </div>
     </header>
@@ -105,6 +111,7 @@
 
       <main id="content" class="content">
         <section id="view-group-monitor" class="view" aria-labelledby="page-title"><div id="gm-root" class="gm-root"></div></section>
+        <section id="view-pool-guard" class="view" aria-labelledby="page-title"><div id="pg-root" class="pg-root"></div></section>
         <section id="view-domains" class="view" aria-labelledby="page-title"><div id="da-root"></div></section>
         <section id="view-conversations" class="view" aria-labelledby="page-title"><div id="cl-root" class="cl-root"></div></section>
         <section id="view-overview" class="view active" aria-labelledby="page-title">
@@ -783,8 +790,8 @@
             </form>
           </section>
 
-          <section class="panel">
-            <div class="panel-heading"><div><h2>消息提醒渠道</h2><p>供应商分组低收益率提醒使用 Provider Monitor 中保存的加密凭据</p></div><button id="notification-channel-add" class="button secondary" type="button"><i data-lucide="plus"></i><span>新增渠道</span></button></div>
+          <section class="panel" id="notification-channel-panel">
+            <div class="panel-heading"><div><h2>消息提醒渠道</h2><p>号池保障与供应商监控共用渠道及加密凭据</p></div><div class="notification-channel-actions"><button id="notification-back-pool" class="button secondary" type="button"><i data-lucide="shield-check"></i><span>号池保障</span></button><button id="notification-channel-add" class="button secondary" type="button"><i data-lucide="plus"></i><span>新增渠道</span></button></div></div>
             <div id="notification-channel-error" class="form-error" role="alert" hidden></div>
             <div id="notification-channel-list" class="notification-channel-list"></div>
           </section>
@@ -844,8 +851,27 @@
         <label>渠道类型<select name="type"><option value="webhook">Webhook</option><option value="telegram">Telegram</option><option value="gotify">Gotify</option><option value="bark">Bark</option><option value="email">Email</option><option value="wecom">企业微信</option><option value="serverchan">Server酱</option><option value="dingtalk">钉钉</option><option value="feishu">飞书</option></select></label>
       </div>
       <label class="check-row"><input name="enabled" type="checkbox" checked><span>启用该渠道</span></label>
-      <label>渠道配置 JSON<textarea name="config" rows="6" maxlength="20000" placeholder='例如 {"url":"https://example.com/webhook"}'></textarea></label>
-      <label>凭据 JSON<textarea name="credentials" rows="5" maxlength="20000" placeholder='例如 {"token":"..."}；编辑时留空表示保留原凭据'></textarea></label>
+      <fieldset class="settings-grid" data-channel-fields="bark" hidden disabled>
+        <label>Device Key<input name="barkDeviceKey" type="password" maxlength="2048" autocomplete="new-password"></label>
+        <label>Bark 服务地址<input name="barkEndpoint" type="url" maxlength="2048" placeholder="https://api.day.app/push"></label>
+        <label>默认提醒级别<select name="barkLevel"><option value="active">普通</option><option value="timeSensitive">时效性</option><option value="critical">重要警告</option><option value="passive">静默收件</option></select></label>
+        <label>提醒铃声<input name="barkSound" maxlength="80" placeholder="使用默认铃声"></label>
+        <label>通知分组<input name="barkGroup" maxlength="120"></label>
+        <label>标题前缀<input name="barkTitlePrefix" maxlength="80"></label>
+        <label class="check-row"><input name="barkCall" type="checkbox"><span>持续响铃 30 秒</span></label>
+        <label class="check-row"><input name="barkScheduleEnabled" type="checkbox"><span>按时间段切换提醒级别</span></label>
+        <fieldset data-bark-schedule hidden disabled>
+          <legend>分时段提醒</legend>
+          <label>时区<input name="barkScheduleTimezone" list="bark-timezones" maxlength="80" required></label>
+          <datalist id="bark-timezones"><option value="Asia/Shanghai"></option><option value="Asia/Hong_Kong"></option><option value="Asia/Tokyo"></option><option value="UTC"></option><option value="Europe/London"></option><option value="America/New_York"></option><option value="America/Los_Angeles"></option></datalist>
+          <div data-bark-periods></div>
+          <button class="button secondary" type="button" data-bark-add-period><i data-lucide="plus"></i><span>添加时段</span></button>
+          <p class="muted">结束时刻不含在内。结束早于开始为跨午夜，其他时间沿用默认提醒级别。</p>
+        </fieldset>
+        <output class="bark-current" aria-live="polite"></output>
+      </fieldset>
+      <label data-channel-json-field>渠道配置 JSON<textarea name="config" rows="6" maxlength="20000" placeholder='例如 {"url":"https://example.com/webhook"}'></textarea></label>
+      <label data-channel-json-field>凭据 JSON<textarea name="credentials" rows="5" maxlength="20000" placeholder='例如 {"token":"..."}；编辑时留空表示保留原凭据'></textarea></label>
       <p class="muted">配置字段沿用 Provider Monitor 的消息渠道格式；凭据由上游加密保存，页面只显示脱敏字段。</p>
       <p id="notification-channel-form-error" class="form-error" role="alert" hidden></p>
       <div class="form-actions"><button class="button primary" type="submit"><i data-lucide="save"></i><span>保存渠道</span></button><button id="notification-channel-cancel" class="button secondary" type="button">取消</button></div>
