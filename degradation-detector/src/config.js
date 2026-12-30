@@ -638,6 +638,11 @@ function loadConfig(env = process.env) {
       throw new Error('SUB2API_DATABASE_URL 必须是包含数据库名的 PostgreSQL 连接地址');
     }
   }
+  const providerMonitorBaseUrl = normalizeUrl(env.PROVIDER_MONITOR_BASE_URL, '');
+  const providerMonitorIntegrationToken = String(env.PROVIDER_MONITOR_INTEGRATION_TOKEN || '').trim();
+  if (providerMonitorIntegrationToken && providerMonitorIntegrationToken.length < 32) {
+    throw new Error('PROVIDER_MONITOR_INTEGRATION_TOKEN 配置后至少需要 32 个字符');
+  }
 
   return {
     env: environment,
@@ -655,6 +660,9 @@ function loadConfig(env = process.env) {
     sessionTtlMinutes: 480,
     sub2apiBaseUrl,
     sub2apiDatabaseUrl,
+    providerMonitorBaseUrl,
+    providerMonitorIntegrationToken,
+    providerMonitorRequestTimeoutMs: parseInteger(env.PROVIDER_MONITOR_REQUEST_TIMEOUT_MS, 8000, 1000, 60000),
     accountQuality: demoMode ? null : accountQualityConfig(env),
     requestTimeoutMs: 30 * 60 * 1000,
     recoveryRetries: parseInteger(env.DEGRADATION_DETECTOR_RECOVERY_RETRIES, 2, 0, 3),

@@ -8,6 +8,12 @@
 
 降智检测是 Sub2API Extra 的独立服务，包含降智检测和模型身份检测两个独立功能。当前登录用户的短期 Token 只用于校验身份，以及读取该用户通过 `GET /api/v1/groups/available` 有权查看的分组；两类检测均使用管理员单独配置的分组专用 Key，不会读取、创建或消费登录用户的 Key。
 
+## 失败提醒
+
+管理页的「失败提醒」可分别订阅智商检测和 Fingerpoint 指纹检测的未通过结果。提醒默认关闭；开启后按分组规则、检测类型和 Provider Monitor 通道 ID 投递。智商检测仅在 `quality=degraded`，指纹检测仅在 `conclusion=candidate_differs` 时触发；`normal`、`candidate_match`、`partial`、`unscorable`、取消和配置变更不触发。投递异常只记录审计，不影响检测结果。
+
+提醒级别沿用 Provider Monitor 的 `passive`、`active`、`timeSensitive`、`critical` 四级，可在时区下配置多个分时段（支持跨午夜，禁止重叠）和全局 / 分组冷却时间。降智检测只保存通道 ID，Bark、企业微信、Webhook 等凭据、投递重试和实际渠道级 `levelSchedule` 继续由 Provider Monitor 管理。服务间集成配置为 `PROVIDER_MONITOR_BASE_URL` 与 `PROVIDER_MONITOR_INTEGRATION_TOKEN`，未配置时不会发送消息。
+
 ## 多第三方降智检测
 
 `/results` 为正式第三方结果页，一级页签为满血 AI / TestLLM，满血 AI 下按自由创作、鹈鹕、糖果顺序展示已启用的题型。自由创作和鹈鹕使用按分组排列的横向作品墙；糖果继续使用原有结果卡和检测柱。`/admin/config` 仍为独立管理页，按“检测平台 → Sub2API AI 模型平台 → 平台分组”三层配置。原有自定义题目、HTML 复核、计划与历史保留在管理页的“原有检测与模型身份配置”中；原结果通过 `/legacy-results` 查看，原 `/api/results` 等接口保持兼容，模型身份结果继续使用 `/model-results`。新旧计划独立，不会将旧本地检测记录标记为第三方结果或自动重新检测。

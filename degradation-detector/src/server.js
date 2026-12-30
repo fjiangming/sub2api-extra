@@ -27,6 +27,9 @@ const { AccountQuality } = require('./account-quality');
 const { Store, publicRun, publicValidationResult } = require('./store');
 const { Sub2ApiClient } = require('./sub2api-client');
 const { publicVisualSettings, storeVisualTest } = require('./visual-config');
+const { ProviderMonitorClient } = require('./provider-monitor-client');
+const { AlertStore } = require('./alert-store');
+const { AlertService } = require('./alert-service');
 
 const PREVIEW_CSP = [
   'sandbox allow-scripts',
@@ -164,7 +167,7 @@ function versionFrontendAssets(html, version) {
     .replaceAll('src="/session.js"', `src="/session.js?v=${version}"`)
     .replaceAll('href="/admin/config.css"', `href="/admin/config.css?v=${version}"`)
     .replaceAll('src="/admin/config.js"', `src="/admin/config.js?v=${version}"`)
-    .replace(/(href|src)="(\/(?:model-results\.(?:js|css)|model-result-renderer\.js|provider-results\.(?:js|css)|admin\/(?:model-config|provider-config)\.(?:js|css)))"/g, `$1="$2?v=${version}"`);
+    .replace(/(href|src)="(\/(?:model-results\.(?:js|css)|model-result-renderer\.js|provider-results\.(?:js|css)|admin\/(?:model-config|provider-config|alert-config)\.(?:js|css)))"/g, `$1="$2?v=${version}"`);
 }
 
 function normalizePreviewAncestors(values) {
@@ -554,7 +557,10 @@ function createRuntime(config, overrides = {}) {
   const vault = overrides.vault || new CredentialVault(config);
   const modelStore = overrides.modelStore || new ModelStore(store);
   const fingerprintData = overrides.fingerprintData || new FingerpointData({ config, store, modelStore, ...overrides.fingerprintDependencies });
-  const modelDetection = overrides.modelDetection || new ModelDetection({ config, store, modelStore, vault, fingerprintData, ...overrides.modelDependencies });
+  const providerMonitor = overrides.providerMonitor || new ProviderMonitorClient(config, overrides.fetchImpl);
+  const alertStore = overrides.alertStore || new AlertStore(store);
+  const alertService = overrides.alertService || new AlertService({ config, store, alertStore, providerMonitor });
+  const modelDetection = overrides.modelDetection || new ModelDetection({ config, store, modelStore, vault, fingerprintData, alertService, ...overrides.modelDependencies });
   const providerStore = overrides.providerStore || new ProviderStore(store);
   const providerDetection = overrides.providerDetection || new ProviderDetection({ config, providerStore, vault, ...overrides.providerDependencies });
   const sub2api = overrides.sub2api || new Sub2ApiClient(config, overrides.fetchImpl);
@@ -564,13 +570,14 @@ function createRuntime(config, overrides = {}) {
     config,
     store,
     sub2api,
-    vault
+    vault,
+    alertService
   });
   const maintenance = overrides.maintenance || new MaintenanceService({
     config, store, modelStore, providerStore, isIdle: () => scheduler.active?.size === 0 && scheduler.queue?.length === 0 && modelDetection.active.size === 0 && providerDetection.active.size === 0
   });
   const scheduler = overrides.scheduler || new Scheduler({ config, store, runner, maintenance, modelDetection, providerDetection });
-  return { config, store, vault, sub2api, auth, groupMetrics, runner, scheduler, maintenance, modelStore, modelDetection, fingerprintData, providerStore, providerDetection };
+  return { config, store, vault, sub2api, auth, groupMetrics, runner, scheduler, maintenance, modelStore, modelDetection, fingerprintData, providerStore, providerDetection, providerMonitor, alertStore, alertService };
 }
 
 function createApp(config, overrides = {}) {
@@ -636,6 +643,7 @@ function createApp(config, overrides = {}) {
     path.join(adminRoot, 'styles.css'),
     ...['model-results.js', 'model-results.css', 'model-result-renderer.js'].map(file => path.join(publicRoot, file)),
     ...['model-config.js', 'model-config.css', 'provider-config.js', 'provider-config.css'].map(file => path.join(adminRoot, file)),
+    ...['alert-config.js', 'alert-config.css'].map(file => path.join(adminRoot, file)),
     ...['provider-results.js', 'provider-results.css'].map(file => path.join(publicRoot, file))
   ]);
   const publicIndexHtml = versionFrontendAssets(
@@ -707,6 +715,8 @@ function createApp(config, overrides = {}) {
   app.get('/admin/model-config.css', requireAuth, requireAdmin, sendAdminFile('model-config.css'));
   app.get('/admin/provider-config.js', requireAuth, requireAdmin, sendAdminFile('provider-config.js'));
   app.get('/admin/provider-config.css', requireAuth, requireAdmin, sendAdminFile('provider-config.css'));
+  app.get('/admin/alert-config.js', requireAuth, requireAdmin, sendAdminFile('alert-config.js'));
+  app.get('/admin/alert-config.css', requireAuth, requireAdmin, sendAdminFile('alert-config.css'));
 
   app.get('/api/previews/:token', requireAuth, async (req, res, next) => {
     try {
@@ -835,6 +845,55 @@ function createApp(config, overrides = {}) {
       }
     }
   );
+
+  const alertGroupDirectory = () => {
+    const groups = new Map();
+    for (const monitor of runtime.store.listMonitors?.(config.serviceOwnerId) || []) {
+      groups.set(String(monitor.group_id), { id: String(monitor.group_id), name: monitor.group_name, platform: monitor.platform });
+    }
+    for (const group of runtime.modelStore.groups()) {
+      const current = groups.get(String(group.group_id));
+      groups.set(String(group.group_id), { id: String(group.group_id), name: current?.name || group.group_name, platform: current?.platform || group.platform });
+    }
+    return [...groups.values()].sort((a, b) => a.name.localeCompare(b.name, 'zh-CN'));
+  };
+
+  app.get('/api/admin/alerts', requireAuth, requireAdmin, async (_req, res, next) => {
+    try {
+      setNoStore(res);
+      res.json({ settings: runtime.alertStore.settings(), rules: runtime.alertStore.rules(), groups: alertGroupDirectory() });
+    } catch (error) { next(error); }
+  });
+
+  app.get('/api/admin/alerts/channels', requireAuth, requireAdmin, async (_req, res, next) => {
+    try {
+      setNoStore(res);
+      res.json(await runtime.providerMonitor.listNotificationChannels());
+    } catch (error) { next(error); }
+  });
+
+  app.get('/api/admin/alerts/events', requireAuth, requireAdmin, (req, res, next) => {
+    try {
+      setNoStore(res);
+      res.json({ items: runtime.alertStore.events(req.query.limit) });
+    } catch (error) { next(error); }
+  });
+
+  app.put('/api/admin/alerts', requireAuth, requireAdmin, requireCsrf, configLimiter, (req, res, next) => {
+    try {
+      setNoStore(res);
+      const body = req.body || {};
+      const submittedRules = Array.isArray(body.rules) ? body.rules : null;
+      const saved = submittedRules
+        ? runtime.alertStore.saveAll(body.settings || body, submittedRules, req.auth.user.id)
+        : { settings: runtime.alertStore.saveSettings(body.settings || body, req.auth.user.id), rules: runtime.alertStore.rules() };
+      const settings = saved.settings;
+      const rules = saved.rules;
+      res.json({ settings, rules: rules.length ? rules : runtime.alertStore.rules(), groups: alertGroupDirectory() });
+    } catch (error) {
+      next(error instanceof AppError ? error : new AppError('ALERT_CONFIG_INVALID', error.message || '提醒配置无效', { status: 400 }));
+    }
+  });
 
   app.get('/api/results', requireAuth, async (req, res, next) => {
     try {

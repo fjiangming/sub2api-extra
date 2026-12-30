@@ -1,5 +1,14 @@
 # 个性化功能维护台账
 
+## 2026-12-30 降智检测失败提醒正式接入
+
+按用户确认的 Demo 方案开始实现降智检测提醒。未部署、未连接生产 Provider Monitor、未发送真实消息；默认提醒关闭。降智检测仅保存 Provider Monitor 通道 ID，不复制通道凭据，不修改计费、余额或运营中心对账逻辑。
+
+- `degradation-detector/src/provider-monitor-client.js`：通过 `PROVIDER_MONITOR_BASE_URL` 与 `PROVIDER_MONITOR_INTEGRATION_TOKEN` 调用通知通道目录和派发接口，超时、鉴权和上游错误脱敏；未配置时安全返回不可用状态。
+- `degradation-detector/src/alert-store.js`、`src/alert-service.js`：新增提醒设置、分组订阅规则、失败事件、通道投递审计 SQLite 表；支持智商 / Fingerpoint 失败类型、分组启停、全局与分组冷却、主动/时效/严重/被动级别、时区、跨午夜分时段及重叠校验。通知失败不回滚检测结果。
+- `degradation-detector/src/server.js`、`src/detection-runner.js`、`src/model-detection.js`、`admin/index.html`、`admin/alert-config.js`、`admin/alert-config.css`：接入管理员提醒设置 API、管理页设置区域和检测完成后的失败提醒钩子；Fingerpoint 只有 `candidate_differs` 触发，`partial`、`unscorable` 和通过结果不触发。
+- `degradation-detector/.env.example`、`README.md`、`tests/config.test.js`、`tests/alert-service.test.js`、`tests/provider-monitor-alert-client.test.js`：补充可选 Provider Monitor 集成配置及白名单、分时段、分组订阅、去重、投递审计和安全降级测试，并记录配置与边界。
+
 ## 2026-12-30 运营中心号池保障与分时提醒
 
 按确认的方案开始正式改造，未部署、推送、启用真实调度或付费检测。首次运行默认只读采集、冻结变更，真实通知、巡检、条件写分别授权。未修改计费、对账或发布渠道。

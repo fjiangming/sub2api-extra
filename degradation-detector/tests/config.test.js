@@ -246,7 +246,8 @@ test('.env.example contains connections and optional bounded recovery settings',
     .map((line) => line.trim())
     .filter((line) => line && !line.startsWith('#'))
     .map((line) => line.slice(0, line.indexOf('=')));
-  assert.deepEqual(variables, ['SUB2API_BASE_URL', 'SUB2API_DATABASE_URL',
+  assert.deepEqual(variables, ['SUB2API_BASE_URL', 'SUB2API_DATABASE_URL', 'PROVIDER_MONITOR_BASE_URL',
+    'PROVIDER_MONITOR_INTEGRATION_TOKEN', 'PROVIDER_MONITOR_REQUEST_TIMEOUT_MS',
     'DEGRADATION_DETECTOR_RECOVERY_RETRIES', 'DEGRADATION_DETECTOR_RECOVERY_TIMEOUT_SECONDS',
     'POOL_GUARD_SITE', 'POOL_GUARD_DETECTOR_TOKEN', 'POOL_GUARD_DETECTOR_GRANTS']);
   assert.doesNotMatch(content, /GROUP_KEYS|SUPPORTED_PLATFORMS|TESTS_JSON|INTERVAL_SECONDS/);

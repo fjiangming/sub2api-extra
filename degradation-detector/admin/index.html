@@ -11,11 +11,13 @@
   <link rel="stylesheet" href="/admin/model-config.css">
   <link rel="stylesheet" href="/provider-results.css">
   <link rel="stylesheet" href="/admin/provider-config.css">
+  <link rel="stylesheet" href="/admin/alert-config.css">
   <script src="/vendor/lucide/lucide.min.js" defer></script>
   <script src="/model-result-renderer.js" defer></script>
   <script src="/admin/model-config.js" defer></script>
   <script src="/provider-results.js" defer></script>
   <script src="/admin/provider-config.js" defer></script>
+  <script src="/admin/alert-config.js" defer></script>
   <script src="/admin/config.js" defer></script>
 </head>
 <body>
@@ -50,6 +52,23 @@
     </header>
 
     <section id="provider-config" aria-label="第三方降智检测配置"></section>
+    <section id="alert-config" class="alert-config-band" aria-labelledby="alert-config-title">
+      <div class="section-heading"><span class="section-icon"><i data-lucide="bell-ring"></i></span><div><h2 id="alert-config-title">失败提醒</h2><p>智商检测与 Fingerpoint 未通过时通知</p></div></div>
+      <div class="alert-config-grid">
+        <label class="storage-toggle"><input id="alert-enabled" type="checkbox"><span>启用提醒</span></label>
+        <label class="field"><span>默认提醒级别</span><select id="alert-default-level"><option value="passive">被动</option><option value="active">主动</option><option value="timeSensitive">时效</option><option value="critical">严重</option></select></label>
+        <label class="field"><span>时区</span><input id="alert-timezone" value="Asia/Shanghai" maxlength="80"></label>
+        <label class="field"><span>冷却（分钟）</span><input id="alert-cooldown" type="number" min="0" max="10080" value="60"></label>
+      </div>
+      <div class="alert-schedule-head"><strong>分时提醒级别</strong><button id="alert-period-add" class="icon-button" type="button" title="添加提醒时段" aria-label="添加提醒时段"><i data-lucide="plus"></i></button></div>
+      <div id="alert-periods" class="alert-periods"></div>
+      <div class="alert-channel-head"><strong>Provider Monitor 通道</strong><span id="alert-channel-status"></span></div>
+      <div id="alert-channels" class="alert-channels"></div>
+      <div class="alert-group-head"><strong>分组订阅</strong><span>选择分组及检测类型</span></div>
+      <div id="alert-groups" class="alert-groups"></div>
+      <div class="alert-actions"><button id="alert-save" class="button primary" type="button"><i data-lucide="save"></i><span>保存提醒设置</span></button><button id="alert-refresh" class="button" type="button"><i data-lucide="refresh-cw"></i><span>刷新</span></button></div>
+      <div id="alert-events" class="alert-events"></div>
+    </section>
     <details id="legacy-config"><summary>原有检测与模型身份配置</summary>
     <form id="config-form" autocomplete="off">
       <section class="schedule-band" aria-labelledby="schedule-title">

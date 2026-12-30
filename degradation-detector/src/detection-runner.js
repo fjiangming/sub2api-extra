@@ -257,7 +257,7 @@ function deterministicVerdict(test, output) {
 }
 
 class DetectionRunner {
-  constructor({ config, store, sub2api, vault, visualReviewer = new VisualReviewer(), sleepFn = wait, nowFn = Date.now, randomFn = Math.random }) {
+  constructor({ config, store, sub2api, vault, visualReviewer = new VisualReviewer(), sleepFn = wait, nowFn = Date.now, randomFn = Math.random, alertService = null }) {
     this.config = config;
     this.store = store;
     this.sub2api = sub2api;
@@ -266,6 +266,7 @@ class DetectionRunner {
     this.sleep = sleepFn;
     this.now = nowFn;
     this.random = randomFn;
+    this.alertService = alertService;
     this.executions = new Map();
     this.closed = false;
   }
@@ -637,6 +638,7 @@ class DetectionRunner {
         validationResult: verdict.validationResult,
         ...savedOutput
       });
+      void this.alertService?.notifyFailure({ detector: 'iq', run: completed, groupId: completed.group_id, groupName: currentMonitor.group_name, conclusion: completed.quality, reason: completed.reason }).catch?.(() => {});
       try {
         const keep = this.store.getServiceSettings?.().storage_policy?.artifact_per_group || this.config.historyLimit;
         const stalePaths = this.store.pruneRuns(currentMonitor.id, keep);

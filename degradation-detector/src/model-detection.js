@@ -58,8 +58,8 @@ function demoModelResponse(channel, model, platform) {
 }
 
 class ModelDetection {
-  constructor({ config, store, modelStore, vault, fingerprintData, runFingerprint = runFingerprintWorker, request = requestReviewJson, resolve = resolveReviewAddress, pollMs = 3000 }) {
-    Object.assign(this, { config, store, modelStore, vault, fingerprintData, runFingerprint, request, resolve, pollMs });
+  constructor({ config, store, modelStore, vault, fingerprintData, runFingerprint = runFingerprintWorker, request = requestReviewJson, resolve = resolveReviewAddress, pollMs = 3000, alertService = null }) {
+    Object.assign(this, { config, store, modelStore, vault, fingerprintData, runFingerprint, request, resolve, pollMs, alertService });
     this.active = new Map();
     this.timer = null;
     this.closed = false;
@@ -188,6 +188,7 @@ class ModelDetection {
       if (this.config.demoMode) {
         this.modelStore.updateResponse(run.id, demoFingerprintResponse(run.model, snapshot.platform, snapshot), 'completed');
         this.modelStore.finish(run.id, 'completed', '演示数据：未请求真实模型或检测网站');
+        void this.alertService?.notifyFailure({ detector: 'fingerprint', run: this.modelStore.run(run.id), groupId: run.group_id, groupName: this.modelStore.group(run.group_id)?.group_name, conclusion: this.modelStore.run(run.id)?.conclusion, reason: this.modelStore.run(run.id)?.reason }).catch?.(() => {});
         return;
       }
       lease = await this.fingerprintData.acquire(signal);
@@ -231,6 +232,7 @@ class ModelDetection {
       record();
       const reason = decision === 'scored' ? '评分完成' : decision === 'partial' ? '部分样本有效，不提供置信度' : '未形成可评分的候选排名';
       this.modelStore.finish(run.id, 'completed', fallback?.reason || `${response.rounds.length} 轮指纹检测 · ${reason}`);
+      void this.alertService?.notifyFailure({ detector: 'fingerprint', run: this.modelStore.run(run.id), groupId: run.group_id, groupName: this.modelStore.group(run.group_id)?.group_name, conclusion: this.modelStore.run(run.id)?.conclusion, reason: this.modelStore.run(run.id)?.reason }).catch?.(() => {});
     } finally { await lease?.release().catch(() => {}); }
   }
 
