@@ -1,15 +1,5 @@
 # 个性化功能维护台账
 
-## 2026-12-30 降智检测提醒隔离 Demo（待确认）
-
-按用户要求先生成交互 Demo，未接入生产检测、Provider Monitor 或真实通知，不发送真实消息，不修改数据库、计费和部署配置。Demo 仅使用虚构的智商 / Fingerpoint 结果、分组、通道和审计记录。
-
-- `degradation-detector/scripts/alert-demo/{index.html,demo.css,demo.js,preview.cjs,browser-check.cjs,README.md}`：新增提醒总览、分组策略、渠道与分时、模拟检测四个视图。沿用供应商监控的 Bark 四级提醒语义、时区、跨午夜、重叠校验和通道 ID 投影；支持按分组选择检测类型、通道、固定 / 跟随分时级别、去重冷却及恢复提醒开关。模拟不通过会生成投递预览和审计回执，重复失败演示冷却去重，无法判定不触发失败提醒。
-- `degradation-detector/docs/alert-notifications-design.md`：记录事件契约、路由顺序、建议数据表、失败 / 恢复语义、安全边界、分阶段上线和待确认项。
-- `degradation-detector/package.json`：增加 `preview:alerts` 与 `test:alerts-ui` 本地演示脚本。
-
-未运行真实检测或通知，未连接服务器，未部署或推送；等待用户确认页面与规则后再决定正式接入范围。
-
 ## 2026-12-30 运营中心号池保障与分时提醒
 
 按确认的方案开始正式改造，未部署、推送、启用真实调度或付费检测。首次运行默认只读采集、冻结变更，真实通知、巡检、条件写分别授权。未修改计费、对账或发布渠道。
