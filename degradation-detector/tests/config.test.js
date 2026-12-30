@@ -247,6 +247,7 @@ test('.env.example contains connections and optional bounded recovery settings',
     .filter((line) => line && !line.startsWith('#'))
     .map((line) => line.slice(0, line.indexOf('=')));
   assert.deepEqual(variables, ['SUB2API_BASE_URL', 'SUB2API_DATABASE_URL',
-    'DEGRADATION_DETECTOR_RECOVERY_RETRIES', 'DEGRADATION_DETECTOR_RECOVERY_TIMEOUT_SECONDS']);
+    'DEGRADATION_DETECTOR_RECOVERY_RETRIES', 'DEGRADATION_DETECTOR_RECOVERY_TIMEOUT_SECONDS',
+    'POOL_GUARD_SITE', 'POOL_GUARD_DETECTOR_TOKEN', 'POOL_GUARD_DETECTOR_GRANTS']);
   assert.doesNotMatch(content, /GROUP_KEYS|SUPPORTED_PLATFORMS|TESTS_JSON|INTERVAL_SECONDS/);
 });

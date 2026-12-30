@@ -4100,6 +4100,8 @@ GitHub Actions 运行 `45390778277` 的镜像流程在 `Provider monitor billing
 
 验证：`node --test tests/latency-telemetry.test.js tests/pool-guard.test.js` **30 项全部通过**；新增 OAuth 401 定向测试 4 项通过；目标文件 `node --check`、`npm run check:pool-guard` 与 `git diff --check` 通过。未连接服务器、未发送真实消息、未探测真实账号、未推送或部署。
 
+首次推送后运营中心镜像流水线已启动；降智检测配置测试发现 `.env.example` 已包含号池保障签名配置但测试白名单未同步。本次只补充 `degradation-detector/tests/config.test.js` 的期望变量列表，不改变运行逻辑；本地配置测试 298 项通过。上一轮镜像流水线在该陈旧断言处失败，修复后将以新的提交重新推送并等待完整镜像流水线。
+
 # 2026-12-23 Provider Monitor 当日分组消费实时核验与 Key 生命周期兼容
 
 按用户要求，本轮只修改 `provider-monitor` 工程，不改 `operations-center` 业务代码、前端或计费逻辑。今日分组消费在默认 `PROVIDER_MONITOR_GROUP_LIVE_CACHE_MS=0` 下每次请求都会尝试上游读取；分组读取使用独立的供应商 / 报告超时预算，Sub2API 增量记录上限提高到 1,000,000，New API Key 日志上限提高到 100,000。实时读取失败不再把同日旧金额伪装为实时值，而是返回待核对状态；限流、超时和网络不可达按供应商指数退避。
