@@ -508,6 +508,21 @@ test('verified failed quality evidence can automatically close an enabled accoun
   assert.equal(f.state.edits[0].to, false);
 });
 
+test('an unverified low quality score cannot trigger automatic close', () => {
+  const global = globalSchema.parse({ autoDisableQuality: true, enabled: true });
+  const policy = groupSchema.parse({ enabled: true, mode: 'auto', model: 'gpt-test', minQuality: 80,
+    probe: { enabled: true, ids: ['1101'] } });
+  const account = { id: '1101', type: 'oauth', oauth: true, status: 'active', ownerUnavailable: false,
+    expiresAt: null, concurrency: 1, blockedUntil: null, models: [], unknownModels: false, rate: 1,
+    priority: 1, schedulable: true, shadow: false, direct: true, shared: false, groupIds: ['11'],
+    quota: null, revoked: false };
+  const result = evaluate({ group: { id: '11', status: 'active' }, accounts: [account], global, policy,
+    now: Date.now(), health: { accounts: {}, complete: true, fresh: true, total: 0, failed: 0,
+      consecutive: 0, percent: 0, upstream: true },
+    quality: { '1101': { valid: true, verified: false, score: 1 } }, leases: {}, before: {} });
+  assert.equal(result.plan, null);
+});
+
 test('automatic quality close for a shared OAuth account is one account action for every group', async t => {
   const f = await setup(t, { withWrites: true, sharedOAuth: true });
   await f.db.query('UPDATE accounts SET schedulable=true WHERE id=1601');

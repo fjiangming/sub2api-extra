@@ -138,7 +138,7 @@ function evaluate(input) {
   const qualityDisable = global.autoDisableQuality && enabled && members
     .filter(m => m.schedulable && !m.locked && !m.lease?.conflict && m.quality &&
       (m.quality.failed && m.quality.verified ||
-        m.quality.valid && Number.isFinite(m.quality.score) && m.quality.score < p.minQuality))
+        m.quality.valid && m.quality.verified && Number.isFinite(m.quality.score) && m.quality.score < p.minQuality))
     .sort(rank)[0];
   const gaps = [];
   if (group.status !== 'active') gaps.push('分组停用');
