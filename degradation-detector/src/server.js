@@ -30,6 +30,7 @@ const { publicVisualSettings, storeVisualTest } = require('./visual-config');
 const { ProviderMonitorClient } = require('./provider-monitor-client');
 const { AlertStore } = require('./alert-store');
 const { AlertService } = require('./alert-service');
+const { ModelAccountResolver } = require('./model-account-resolver');
 
 const PREVIEW_CSP = [
   'sandbox allow-scripts',
@@ -566,6 +567,7 @@ function createRuntime(config, overrides = {}) {
   const sub2api = overrides.sub2api || new Sub2ApiClient(config, overrides.fetchImpl);
   const auth = overrides.auth || new AuthService(config, sub2api);
   const groupMetrics = overrides.groupMetrics || new GroupMetrics(config);
+  const modelAccountResolver = overrides.modelAccountResolver || new ModelAccountResolver(config, { modelStore, pool: groupMetrics.pool });
   const runner = overrides.runner || new DetectionRunner({
     config,
     store,
@@ -577,7 +579,7 @@ function createRuntime(config, overrides = {}) {
     config, store, modelStore, providerStore, isIdle: () => scheduler.active?.size === 0 && scheduler.queue?.length === 0 && modelDetection.active.size === 0 && providerDetection.active.size === 0
   });
   const scheduler = overrides.scheduler || new Scheduler({ config, store, runner, maintenance, modelDetection, providerDetection });
-  return { config, store, vault, sub2api, auth, groupMetrics, runner, scheduler, maintenance, modelStore, modelDetection, fingerprintData, providerStore, providerDetection, providerMonitor, alertStore, alertService };
+  return { config, store, vault, sub2api, auth, groupMetrics, modelAccountResolver, runner, scheduler, maintenance, modelStore, modelDetection, fingerprintData, providerStore, providerDetection, providerMonitor, alertStore, alertService };
 }
 
 function createApp(config, overrides = {}) {
@@ -1173,6 +1175,7 @@ async function main() {
     await runtime.accountQuality?.close();
     await runtime.sub2api.close?.();
     await runtime.groupMetrics.close();
+    await runtime.modelAccountResolver?.close();
     runtime.auth.close();
     runtime.store.close();
   };

@@ -77,6 +77,7 @@ test('Fingerpoint uses the group dedicated key and override, retains every round
   const row = models.run(run.id); const response = JSON.parse(row.response_json);
   assert.equal(row.status, 'completed'); assert.equal(row.item_count, response.analysis.results.length);
   assert.equal(state.input.key, 'sk-fingerpoint-dedicated-123456'); assert.equal(state.input.model, 'gpt-group');
+  assert.match(state.input.detectorTracePrefix, /^dd_[a-f0-9]{32}$/);
   assert.equal(response.rounds.length, 2); assert.equal(response.rounds[0].samples.length, 3);
   assert.equal(response.sdk_version, '0.2.0'); assert.equal(response.data.hash, 'a'.repeat(64));
   assert.match(response.rounds[0].samples[0].prompt, /整数|integer|number/i);

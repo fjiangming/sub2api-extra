@@ -216,7 +216,8 @@ class ModelDetection {
         this.modelStore.updateResponse(run.id, safe);
       };
       this.modelStore.markSubmitted(run.id);
-      await this.runFingerprint({ ...response.parameters, model: run.model, key, target_url: snapshot.target_url, timeout_seconds: snapshot.timeout_seconds, directory: lease.directory }, signal, message => {
+      await this.runFingerprint({ ...response.parameters, model: run.model, key, target_url: snapshot.target_url, timeout_seconds: snapshot.timeout_seconds, directory: lease.directory,
+        detectorTracePrefix: snapshot.account_trace_prefix || null }, signal, message => {
         if (message.type === 'sample') {
           let round = response.rounds.find(item => item.round === message.round);
           if (!round) { round = { round: message.round, samples: Array.from({ length: snapshot.count }, () => ({ state: 'queued', count: 0 })), analysis: null }; response.rounds.push(round); }

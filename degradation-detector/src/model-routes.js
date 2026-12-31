@@ -61,7 +61,8 @@ function installModelRoutes(app, runtime, { requireAuth, requireAdmin, requireCs
     const group = await requireGroup(req, admin);
     const before = req.query.before == null ? Number.MAX_SAFE_INTEGER : Number(req.query.before);
     if (!Number.isSafeInteger(before) || before < 1) throw new AppError('VALIDATION_ERROR', '历史记录游标无效', { status: 400 });
-    const rows = runtime.modelStore.history(group.id, req.params.channel, before, 51, { includeProvenance: admin });
+    let rows = runtime.modelStore.history(group.id, req.params.channel, before, 51, { includeProvenance: admin });
+    if (admin) rows = await runtime.modelAccountResolver?.enrich?.(rows) || rows;
     res.json({ runs: rows.slice(0, 50), next_cursor: rows.length > 50 ? rows[49].id : null, ...runtime.modelStore.counts(group.id, req.params.channel) });
   };
   app.get('/api/model/groups/:groupId/channels/:channel/runs', requireAuth, handler(history));
@@ -73,9 +74,12 @@ function installModelRoutes(app, runtime, { requireAuth, requireAdmin, requireCs
     req.params.groupId = run.group_id;
     req.params.channel = run.channel;
     await requireGroup(req, admin);
-    const { summary, response } = modelResultView(run, run.response_json ? JSON.parse(run.response_json) : null, { includeProvenance: admin });
-    const config = JSON.parse(run.snapshot_json);
-    res.json({ ...summary, response: sanitizeModelResponse(response), error_code: run.error_code || null,
+    const resolvedAccount = admin ? await runtime.modelAccountResolver?.resolveRun?.(run) : null;
+    const refreshed = admin ? runtime.modelStore.run(run.id) : run;
+    const { summary, response } = modelResultView(refreshed, refreshed.response_json ? JSON.parse(refreshed.response_json) : null, { includeProvenance: admin });
+    if (admin && resolvedAccount && typeof resolvedAccount === 'object') summary.account = resolvedAccount;
+    const config = JSON.parse(refreshed.snapshot_json);
+    res.json({ ...summary, response: sanitizeModelResponse(response), error_code: refreshed.error_code || null,
       mode: { attribution_only: config.attribution_only === true, provider: config.provider === 'auto' ? config.platform === 'anthropic' ? 'claude' : 'codex' : config.provider || null } });
   };
   app.get('/api/model-results/:id', requireAuth, handler(detail));

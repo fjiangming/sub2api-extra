@@ -149,7 +149,9 @@ SUB2API_DATABASE_URL=postgresql://stats_reader:your_password@sub2api-postgres:54
 
 数据库连接属于服务端配置，不会返回页面，也不会借用登录用户或管理员的模型 Key。容器需要能访问该数据库；同一 Docker 网络内应填写数据库容器名及其内部端口。留空不影响检测、预览、历史记录和倍率展示。
 
-建议使用只有 `usage_logs` 所需列读取权限的账号：`group_id`、`created_at`、`input_tokens`、`cache_creation_tokens`、`cache_read_tokens`。统计连接默认启用只读事务，不创建表或索引，不修改 Sub2API 数据。生产镜像只安装 PostgreSQL 客户端，无浏览器或本地数据库副本。
+建议使用只有下列列读取权限的账号：缓存率统计需要 `usage_logs.group_id`、`created_at`、`input_tokens`、`cache_creation_tokens`、`cache_read_tokens`；管理员模型历史的 Fingerpoint 账号溯源还需要 `usage_logs.request_id`、`account_id`，以及 `accounts.id`、`accounts.name`。统计连接默认启用只读事务，不创建表或索引，不修改 Sub2API 数据。生产镜像只安装 PostgreSQL 客户端，无浏览器或本地数据库副本。
+
+Fingerpoint 直连 Sub2API 时，每个模型请求会携带一次性的 `X-Sub2API-Detector-Trace` 标识，主站将其保存为 usage log 的 `request_id`，管理员历史页据此关联实际 `accounts` 账号。记录写入是异步的，因此刚完成的任务可能短暂显示“等待主站记录”，下一次刷新会回填；没有配置数据库显示“主站记录未配置”。Bazaarlink/CCTest 由第三方代发请求，或目标不是当前 Sub2API 主站时，不会伪造账号归属，会显示“无主站请求记录”。普通用户结果接口仍不会返回账号字段。
 
 服务将所有已启用分组一次聚合，共享一个最长 60 秒的内存缓存，并合并并发查询；连接池最多 1 条连接，单条统计查询超时为 5 秒。每次返回结果仍重新校验分组权限，只提供可见分组的比例、统计时间和可用状态，不返回用户、Key、请求明细、Token 数量或费用。故障也会短暂缓存，避免页面轮询不断重试数据库；不会用过期比例冒充最新数据。查询负载随最近 5 小时实际用量变化，不随检测历史不断增长。
 

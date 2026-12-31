@@ -12,10 +12,22 @@ async function main() {
   if (prepared.error) throw new Error('FINGERPOINT_CONFIG_INVALID');
   const network = securedModelFetch(prepared.url, controller.signal);
   let remaining = workerData.requestLimit;
+  let traceSequence = 0;
   globalThis.fetch = remaining == null ? network.fetch : (...args) => {
     if (!(remaining-- > 0)) throw new Error('FINGERPOINT_REQUEST_LIMIT');
     return network.fetch(...args);
   };
+  if (workerData.detectorTracePrefix) {
+    const fetchNetwork = globalThis.fetch;
+    globalThis.fetch = (input, options = {}) => {
+      const headers = new Headers(options.headers || {});
+      if (String(options.method || '').toUpperCase() === 'POST') {
+        traceSequence += 1;
+        headers.set('X-Sub2API-Detector-Trace', `${workerData.detectorTracePrefix}_${traceSequence}`);
+      }
+      return fetchNetwork(input, { ...options, headers });
+    };
+  }
   try {
     const detector = await sdk.loadDetector({ source: workerData.directory });
     for (let round = 1; round <= workerData.rounds && !controller.signal.aborted; round++) {

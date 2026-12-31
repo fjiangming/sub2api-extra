@@ -148,7 +148,9 @@ class ModelStore {
     const account = discoveredAccount.id || discoveredAccount.name || discoveredAccount.email
       ? discoveredAccount
       : modelAccountProvenance({ account: parse(group.account_json, {}) });
-    const snapshot = { ...config, target_key_cipher: group.key_cipher, target_key_context: modelGroupContext(group.group_id), account_provenance: account };
+    const tracePrefix = channel === 'fingerpoint' ? `dd_${crypto.randomUUID().replaceAll('-', '')}` : null;
+    const snapshot = { ...config, target_key_cipher: group.key_cipher, target_key_context: modelGroupContext(group.group_id), account_provenance: account,
+      ...(tracePrefix ? { account_trace_prefix: tracePrefix } : {}) };
     const result = this.db.prepare(`INSERT INTO model_runs
       (group_id,channel,model,trigger_type,status,snapshot_json,revision,created_at,conclusion,account_json)
       VALUES (?,?,?,?,'queued',?,?,?,'queued',?)`)
@@ -156,6 +158,7 @@ class ModelStore {
     return this.run(result.lastInsertRowid);
   }
   run(id) { return this.db.prepare('SELECT * FROM model_runs WHERE id=?').get(id); }
+  setAccount(id, account) { this.db.prepare('UPDATE model_runs SET account_json=? WHERE id=?').run(JSON.stringify(account || {}), id); }
   queued(limit = 100) { return this.db.prepare("SELECT * FROM model_runs WHERE status IN ('queued','running') ORDER BY id LIMIT ?").all(limit); }
   nextRunnable(allowed, blockedGroups = []) {
     const blocked = [...blockedGroups].map(String);

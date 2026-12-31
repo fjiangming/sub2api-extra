@@ -144,7 +144,8 @@
   function accountLabel(run) {
     const account = run?.account || {};
     const parts = [account.name, account.email, account.id ? `#${account.id}` : ''].filter(Boolean);
-    return parts.length ? parts.join(' · ') : '未返回账号信息';
+    if (parts.length) return parts.join(' · ');
+    return ({ waiting: '等待主站记录', unavailable: '主站记录未配置', not_applicable: '无主站请求记录', ambiguous: '无法唯一归属账号', not_found: '未找到主站记录' })[account.status] || '未返回账号信息';
   }
   function accountMarkup(run) { return `<small class="model-run-account">账号：${html(accountLabel(run))}</small>`; }
   function renderHistory() {
