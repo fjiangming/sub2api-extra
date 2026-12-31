@@ -15,22 +15,22 @@ class AlertService {
     return false;
   }
 
-  async notifyFailure({ detector, run, groupId, groupName, conclusion, reason = '', now = Date.now() }) {
+  async notifyFailure({ detector, run, platformId = '', groupId, groupName, conclusion, reason = '', now = Date.now() }) {
     try {
       if (!this.isFailure(detector, { quality: run?.quality, manual_status: run?.manual_status, conclusion })) return { triggered: false, reason: 'not_failed' };
       const settings = this.alertStore.settings();
-      const rule = this.alertStore.rule(groupId);
+      const rule = this.alertStore.rule(groupId, platformId);
       if (!settings.enabled || !rule?.enabled || !rule.detectors.includes(detector)) return { triggered: false, reason: 'not_subscribed' };
       const level = resolveLevel(settings.levelSchedule, new Date(now), settings.defaultLevel);
       const cooldown = rule.cooldownMinutes == null ? settings.cooldownMinutes : rule.cooldownMinutes;
-      const dedupeKey = `${detector}:${String(run?.id ?? '')}`;
+      const dedupeKey = `${String(platformId || '')}:${String(groupId)}:${detector}:${String(run?.id ?? '')}`;
       if (this.alertStore.findEvent(dedupeKey)) return { triggered: false, reason: 'duplicate' };
-      if (cooldown > 0 && this.alertStore.recent(groupId, detector, now - cooldown * 60000)) {
-        const suppressed = this.alertStore.insertEvent({ dedupeKey, detector, groupId, groupName, runId: run?.id, outcome: 'failed', level, status: 'suppressed', suppressedReason: 'cooldown', payload: { conclusion, reason }, createdAt: now });
+      if (cooldown > 0 && this.alertStore.recent(groupId, detector, now - cooldown * 60000, platformId)) {
+        const suppressed = this.alertStore.insertEvent({ dedupeKey, detector, platformId, groupId, groupName, runId: run?.id, outcome: 'failed', level, status: 'suppressed', suppressedReason: 'cooldown', payload: { platformId, conclusion, reason }, createdAt: now });
         return { triggered: false, reason: 'cooldown', eventId: suppressed.id };
       }
       const channelIds = rule.channelIds.length ? rule.channelIds : settings.channelIds;
-      const event = this.alertStore.insertEvent({ dedupeKey, detector, groupId, groupName, runId: run?.id, outcome: 'failed', level, status: 'pending', payload: { detector, groupId, groupName, conclusion, reason }, createdAt: now });
+      const event = this.alertStore.insertEvent({ dedupeKey, detector, platformId, groupId, groupName, runId: run?.id, outcome: 'failed', level, status: 'pending', payload: { detector, platformId, groupId, groupName, conclusion, reason }, createdAt: now });
       if (!channelIds.length) {
         this.alertStore.db.prepare('UPDATE alert_events SET status=?, suppressed_reason=? WHERE id=?').run('suppressed', 'no_channel', event.id);
         return { triggered: false, reason: 'no_channel', eventId: event.id };
@@ -39,7 +39,7 @@ class AlertService {
         title: `${detector === 'fingerprint' ? '指纹检测' : '智商检测'}未通过 · ${groupName}`,
         severity: severityFor(level),
         message: `${groupName} 的${detector === 'fingerprint' ? '指纹检测' : '智商检测'}未通过${reason ? `：${reason}` : ''}`,
-        details: { source: 'degradation-detector', detector, groupId: String(groupId), runId: String(run?.id ?? ''), conclusion, reminderLevel: level }
+        details: { source: 'degradation-detector', detector, platformId: String(platformId || ''), groupId: String(groupId), runId: String(run?.id ?? ''), conclusion, reminderLevel: level }
       };
       let response;
       try { response = await this.providerMonitor.dispatchNotification(payload, channelIds); }

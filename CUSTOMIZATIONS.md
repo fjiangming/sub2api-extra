@@ -19,6 +19,14 @@
 - `degradation-detector/src/server.js`、`src/detection-runner.js`、`src/model-detection.js`、`admin/index.html`、`admin/alert-config.js`、`admin/alert-config.css`：接入管理员提醒设置 API、管理页设置区域和检测完成后的失败提醒钩子；Fingerpoint 只有 `candidate_differs` 触发，`partial`、`unscorable` 和通过结果不触发。
 - `degradation-detector/.env.example`、`README.md`、`tests/config.test.js`、`tests/alert-service.test.js`、`tests/provider-monitor-alert-client.test.js`：补充可选 Provider Monitor 集成配置及白名单、分时段、分组订阅、去重、投递审计和安全降级测试，并记录配置与边界。
 
+## 2026-12-30 降智检测提醒按主站模型平台分组
+
+将提醒分组配置从全局平铺调整为主站模型平台下的独立配置。每个平台（如 OpenAI、Anthropic、Gemini）只展示该平台的分组，平台相同编号不会互相继承提醒开关或检测类型。保留旧版无平台规则的兼容读取并在启动时迁移表结构；未部署、未连接生产 Provider Monitor、未发送真实消息。
+
+- `degradation-detector/src/alert-store.js`、`src/alert-service.js`、`src/server.js`：提醒规则、事件和去重键增加 `platform_id` 作用域，旧 SQLite 分组规则自动迁移；接口返回 `platforms[].groups[]`，检测完成提醒按实际主站模型平台匹配。
+- `degradation-detector/admin/index.html`、`admin/alert-config.js`、`admin/alert-config.css`：管理页按平台 Tab 展示分组提醒，分组和通道配置改为滑动开关，优化移动端布局、平台摘要和分组状态扫描。
+- `degradation-detector/tests/alert-service.test.js`：增加平台隔离与旧规则迁移回归测试。
+
 ## 2026-12-30 运营中心号池保障与分时提醒
 
 按确认的方案开始正式改造，未部署、推送、启用真实调度或付费检测。首次运行默认只读采集、冻结变更，真实通知、巡检、条件写分别授权。未修改计费、对账或发布渠道。

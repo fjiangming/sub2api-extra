@@ -638,7 +638,7 @@ class DetectionRunner {
         validationResult: verdict.validationResult,
         ...savedOutput
       });
-      void this.alertService?.notifyFailure({ detector: 'iq', run: completed, groupId: completed.group_id, groupName: currentMonitor.group_name, conclusion: completed.quality, reason: completed.reason }).catch?.(() => {});
+      void this.alertService?.notifyFailure({ detector: 'iq', run: completed, platformId: completed.platform, groupId: completed.group_id, groupName: currentMonitor.group_name, conclusion: completed.quality, reason: completed.reason }).catch?.(() => {});
       try {
         const keep = this.store.getServiceSettings?.().storage_policy?.artifact_per_group || this.config.historyLimit;
         const stalePaths = this.store.pruneRuns(currentMonitor.id, keep);

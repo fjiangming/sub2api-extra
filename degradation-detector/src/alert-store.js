@@ -50,13 +50,14 @@ class AlertStore {
         channel_ids_json TEXT NOT NULL DEFAULT '[]', updated_by TEXT, updated_at INTEGER NOT NULL
       );
       CREATE TABLE IF NOT EXISTS alert_group_rules (
-        group_id TEXT PRIMARY KEY, group_name TEXT NOT NULL, enabled INTEGER NOT NULL DEFAULT 0,
+        platform_id TEXT NOT NULL DEFAULT '', group_id TEXT NOT NULL, group_name TEXT NOT NULL, enabled INTEGER NOT NULL DEFAULT 0,
         detectors_json TEXT NOT NULL DEFAULT '["iq","fingerprint"]', cooldown_minutes INTEGER,
-        channel_ids_json TEXT NOT NULL DEFAULT '[]', updated_at INTEGER NOT NULL
+        channel_ids_json TEXT NOT NULL DEFAULT '[]', updated_at INTEGER NOT NULL,
+        PRIMARY KEY(platform_id, group_id)
       );
       CREATE TABLE IF NOT EXISTS alert_events (
         id INTEGER PRIMARY KEY AUTOINCREMENT, dedupe_key TEXT NOT NULL UNIQUE,
-        detector TEXT NOT NULL, group_id TEXT NOT NULL, group_name TEXT NOT NULL, run_id TEXT,
+        detector TEXT NOT NULL, platform_id TEXT NOT NULL DEFAULT '', group_id TEXT NOT NULL, group_name TEXT NOT NULL, run_id TEXT,
         outcome TEXT NOT NULL, level TEXT NOT NULL, status TEXT NOT NULL, suppressed_reason TEXT,
         payload_json TEXT NOT NULL, created_at INTEGER NOT NULL
       );
@@ -66,7 +67,34 @@ class AlertStore {
         channel_id TEXT NOT NULL, status TEXT NOT NULL, response_json TEXT, error_message TEXT, created_at INTEGER NOT NULL
       );
     `);
+    this.#migrateLegacyRules();
+    this.#ensureColumn('alert_events', 'platform_id', "TEXT NOT NULL DEFAULT ''");
+    this.db.exec('CREATE INDEX IF NOT EXISTS alert_group_rules_platform_idx ON alert_group_rules(platform_id, group_name COLLATE NOCASE)');
     this.db.prepare('INSERT OR IGNORE INTO alert_settings(id,updated_at) VALUES (1,?)').run(Date.now());
+  }
+
+  #ensureColumn(table, name, declaration) {
+    const columns = this.db.prepare(`PRAGMA table_info(${table})`).all();
+    if (!columns.some(column => column.name === name)) this.db.exec(`ALTER TABLE ${table} ADD COLUMN ${name} ${declaration}`);
+  }
+
+  #migrateLegacyRules() {
+    const columns = this.db.prepare('PRAGMA table_info(alert_group_rules)').all();
+    if (!columns.length || columns.some(column => column.name === 'platform_id')) return;
+    this.db.transaction(() => {
+      this.db.exec(`
+        CREATE TABLE alert_group_rules_v2 (
+          platform_id TEXT NOT NULL DEFAULT '', group_id TEXT NOT NULL, group_name TEXT NOT NULL,
+          enabled INTEGER NOT NULL DEFAULT 0, detectors_json TEXT NOT NULL DEFAULT '["iq","fingerprint"]',
+          cooldown_minutes INTEGER, channel_ids_json TEXT NOT NULL DEFAULT '[]', updated_at INTEGER NOT NULL,
+          PRIMARY KEY(platform_id, group_id)
+        );
+        INSERT INTO alert_group_rules_v2(group_id,group_name,enabled,detectors_json,cooldown_minutes,channel_ids_json,updated_at)
+          SELECT group_id,group_name,enabled,detectors_json,cooldown_minutes,channel_ids_json,updated_at FROM alert_group_rules;
+        DROP TABLE alert_group_rules;
+        ALTER TABLE alert_group_rules_v2 RENAME TO alert_group_rules;
+      `);
+    })();
   }
 
   settings() {
@@ -95,10 +123,17 @@ class AlertStore {
     return this.settings();
   }
 
-  rules() { return this.db.prepare('SELECT * FROM alert_group_rules ORDER BY group_name COLLATE NOCASE').all().map(this.#publicRule); }
-  rule(groupId) { const row = this.db.prepare('SELECT * FROM alert_group_rules WHERE group_id=?').get(String(groupId)); return row ? this.#publicRule(row) : null; }
+  rules() { return this.db.prepare('SELECT * FROM alert_group_rules ORDER BY platform_id, group_name COLLATE NOCASE').all().map(this.#publicRule); }
+  rule(groupId, platformId = '') {
+    const id = String(groupId), platform = String(platformId || '');
+    const row = this.db.prepare('SELECT * FROM alert_group_rules WHERE platform_id=? AND group_id=?').get(platform, id)
+      || (platform ? this.db.prepare('SELECT * FROM alert_group_rules WHERE platform_id=? AND group_id=?').get('', id) : null);
+    return row ? this.#publicRule(row) : null;
+  }
   saveRule(input) {
     input = input || {};
+    const platformId = String(input.platformId ?? input.platform_id ?? '').trim().toLowerCase();
+    if (platformId && !/^[a-z0-9][a-z0-9_-]{0,63}$/.test(platformId)) throw new Error('主站模型平台编号无效');
     const groupId = String(input.groupId ?? input.group_id ?? '').trim(); if (!/^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,99}$/.test(groupId)) throw new Error('分组编号无效');
     const submittedDetectors = Array.isArray(input.detectors) ? input.detectors : [];
     if (submittedDetectors.some(value => !['iq', 'fingerprint'].includes(value))) throw new Error('检测类型无效');
@@ -106,10 +141,10 @@ class AlertStore {
     const channels = [...new Set((Array.isArray(input.channelIds) ? input.channelIds : Array.isArray(input.channel_ids) ? input.channel_ids : []).map(String).filter(Boolean))].slice(0, 100);
     const rawCooldown = input.cooldownMinutes ?? input.cooldown_minutes;
     const cooldown = rawCooldown == null ? null : Math.min(10080, Math.max(0, Number(rawCooldown) || 0));
-    this.db.prepare(`INSERT INTO alert_group_rules(group_id,group_name,enabled,detectors_json,cooldown_minutes,channel_ids_json,updated_at) VALUES(?,?,?,?,?,?,?)
-      ON CONFLICT(group_id) DO UPDATE SET group_name=excluded.group_name,enabled=excluded.enabled,detectors_json=excluded.detectors_json,cooldown_minutes=excluded.cooldown_minutes,channel_ids_json=excluded.channel_ids_json,updated_at=excluded.updated_at`)
-      .run(groupId, String(input.groupName ?? input.group_name ?? groupId).slice(0, 200), input.enabled === true ? 1 : 0, JSON.stringify(detectors), cooldown, JSON.stringify(channels), Date.now());
-    return this.rule(groupId);
+    this.db.prepare(`INSERT INTO alert_group_rules(platform_id,group_id,group_name,enabled,detectors_json,cooldown_minutes,channel_ids_json,updated_at) VALUES(?,?,?,?,?,?,?,?)
+      ON CONFLICT(platform_id,group_id) DO UPDATE SET group_name=excluded.group_name,enabled=excluded.enabled,detectors_json=excluded.detectors_json,cooldown_minutes=excluded.cooldown_minutes,channel_ids_json=excluded.channel_ids_json,updated_at=excluded.updated_at`)
+      .run(platformId, groupId, String(input.groupName ?? input.group_name ?? groupId).slice(0, 200), input.enabled === true ? 1 : 0, JSON.stringify(detectors), cooldown, JSON.stringify(channels), Date.now());
+    return this.rule(groupId, platformId);
   }
   replaceRules(inputs) {
     const transaction = this.db.transaction(() => {
@@ -127,13 +162,16 @@ class AlertStore {
     });
     return transaction();
   }
-  deleteRule(groupId) { this.db.prepare('DELETE FROM alert_group_rules WHERE group_id=?').run(String(groupId)); }
+  deleteRule(groupId, platformId = null) {
+    if (platformId == null) return this.db.prepare('DELETE FROM alert_group_rules WHERE group_id=?').run(String(groupId));
+    return this.db.prepare('DELETE FROM alert_group_rules WHERE platform_id=? AND group_id=?').run(String(platformId), String(groupId));
+  }
 
-  recent(groupId, detector, since) { return this.db.prepare('SELECT * FROM alert_events WHERE group_id=? AND detector=? AND created_at>=? ORDER BY id DESC LIMIT 1').get(String(groupId), detector, since); }
+  recent(groupId, detector, since, platformId = '') { return this.db.prepare('SELECT * FROM alert_events WHERE platform_id=? AND group_id=? AND detector=? AND created_at>=? ORDER BY id DESC LIMIT 1').get(String(platformId || ''), String(groupId), detector, since); }
   findEvent(dedupeKey) { return this.db.prepare('SELECT * FROM alert_events WHERE dedupe_key=?').get(String(dedupeKey)); }
   insertEvent(event) {
-    const result = this.db.prepare(`INSERT INTO alert_events(dedupe_key,detector,group_id,group_name,run_id,outcome,level,status,suppressed_reason,payload_json,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)`)
-      .run(event.dedupeKey, event.detector, event.groupId, event.groupName, event.runId == null ? null : String(event.runId), event.outcome, event.level, event.status, event.suppressedReason || null, JSON.stringify(event.payload || {}), event.createdAt || Date.now());
+    const result = this.db.prepare(`INSERT INTO alert_events(dedupe_key,detector,platform_id,group_id,group_name,run_id,outcome,level,status,suppressed_reason,payload_json,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`)
+      .run(event.dedupeKey, event.detector, String(event.platformId || ''), event.groupId, event.groupName, event.runId == null ? null : String(event.runId), event.outcome, event.level, event.status, event.suppressedReason || null, JSON.stringify(event.payload || {}), event.createdAt || Date.now());
     this.db.prepare('DELETE FROM alert_events WHERE id <= (SELECT COALESCE(MAX(id), 0) - 10000 FROM alert_events)').run();
     return this.db.prepare('SELECT * FROM alert_events WHERE id=?').get(result.lastInsertRowid);
   }
@@ -146,7 +184,7 @@ class AlertStore {
   }
   deliveries(eventId) { return this.db.prepare('SELECT * FROM alert_deliveries WHERE event_id=? ORDER BY id').all(eventId); }
 
-  #publicRule(row) { return { groupId: row.group_id, groupName: row.group_name, enabled: Boolean(row.enabled), detectors: parse(row.detectors_json, []), cooldownMinutes: row.cooldown_minutes == null ? null : Number(row.cooldown_minutes), channelIds: parse(row.channel_ids_json, []) }; }
+  #publicRule(row) { return { platformId: row.platform_id || '', groupId: row.group_id, groupName: row.group_name, enabled: Boolean(row.enabled), detectors: parse(row.detectors_json, []), cooldownMinutes: row.cooldown_minutes == null ? null : Number(row.cooldown_minutes), channelIds: parse(row.channel_ids_json, []) }; }
 }
 
 module.exports = { AlertStore, LEVELS, resolveLevel, validateSchedule };

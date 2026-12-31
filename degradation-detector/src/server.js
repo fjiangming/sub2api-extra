@@ -847,21 +847,41 @@ function createApp(config, overrides = {}) {
   );
 
   const alertGroupDirectory = () => {
-    const groups = new Map();
+    const platforms = new Map();
+    const ensurePlatform = (platformId) => {
+      const id = String(platformId || 'other').toLowerCase();
+      if (!platforms.has(id)) platforms.set(id, {
+        id,
+        label: runtime.store.getPlatformTest(id, false)?.label || id,
+        groups: new Map()
+      });
+      return platforms.get(id);
+    };
     for (const monitor of runtime.store.listMonitors?.(config.serviceOwnerId) || []) {
-      groups.set(String(monitor.group_id), { id: String(monitor.group_id), name: monitor.group_name, platform: monitor.platform });
+      ensurePlatform(monitor.platform).groups.set(String(monitor.group_id), {
+        id: String(monitor.group_id), name: monitor.group_name, platformId: String(monitor.platform), platform: String(monitor.platform)
+      });
     }
     for (const group of runtime.modelStore.groups()) {
-      const current = groups.get(String(group.group_id));
-      groups.set(String(group.group_id), { id: String(group.group_id), name: current?.name || group.group_name, platform: current?.platform || group.platform });
+      const platform = ensurePlatform(group.platform);
+      const current = platform.groups.get(String(group.group_id));
+      platform.groups.set(String(group.group_id), {
+        id: String(group.group_id), name: current?.name || group.group_name, platformId: String(group.platform), platform: String(group.platform)
+      });
     }
-    return [...groups.values()].sort((a, b) => a.name.localeCompare(b.name, 'zh-CN'));
+    const result = [...platforms.values()].map(platform => ({
+      id: platform.id,
+      label: platform.label,
+      groups: [...platform.groups.values()].sort((a, b) => a.name.localeCompare(b.name, 'zh-CN'))
+    })).sort((a, b) => a.label.localeCompare(b.label, 'zh-CN'));
+    return { platforms: result, groups: result.flatMap(platform => platform.groups) };
   };
 
   app.get('/api/admin/alerts', requireAuth, requireAdmin, async (_req, res, next) => {
     try {
       setNoStore(res);
-      res.json({ settings: runtime.alertStore.settings(), rules: runtime.alertStore.rules(), groups: alertGroupDirectory() });
+      const directory = alertGroupDirectory();
+      res.json({ settings: runtime.alertStore.settings(), rules: runtime.alertStore.rules(), ...directory });
     } catch (error) { next(error); }
   });
 
@@ -889,7 +909,8 @@ function createApp(config, overrides = {}) {
         : { settings: runtime.alertStore.saveSettings(body.settings || body, req.auth.user.id), rules: runtime.alertStore.rules() };
       const settings = saved.settings;
       const rules = saved.rules;
-      res.json({ settings, rules: rules.length ? rules : runtime.alertStore.rules(), groups: alertGroupDirectory() });
+      const directory = alertGroupDirectory();
+      res.json({ settings, rules: rules.length ? rules : runtime.alertStore.rules(), ...directory });
     } catch (error) {
       next(error instanceof AppError ? error : new AppError('ALERT_CONFIG_INVALID', error.message || '提醒配置无效', { status: 400 }));
     }

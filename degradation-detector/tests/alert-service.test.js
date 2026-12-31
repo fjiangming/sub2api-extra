@@ -64,3 +64,32 @@ test('Provider Monitor all-settled delivery responses are normalized to delivere
   assert.equal(store.deliveries(result.eventId)[0].status, 'delivered');
   db.close();
 });
+
+test('platform-scoped group rules do not leak between model platforms', async () => {
+  const { db, store, service } = setup();
+  store.saveSettings({ enabled: true, channelIds: ['c1'] });
+  store.replaceRules([
+    { platformId: 'openai', groupId: 'shared', groupName: 'OpenAI 分组', enabled: true, detectors: ['iq'] },
+    { platformId: 'anthropic', groupId: 'shared', groupName: 'Claude 分组', enabled: false, detectors: ['iq'] }
+  ]);
+  const openai = await service.notifyFailure({ detector: 'iq', platformId: 'openai', run: { id: 11, quality: 'degraded' }, groupId: 'shared', groupName: 'OpenAI 分组' });
+  const anthropic = await service.notifyFailure({ detector: 'iq', platformId: 'anthropic', run: { id: 11, quality: 'degraded' }, groupId: 'shared', groupName: 'Claude 分组' });
+  assert.equal(openai.triggered, true);
+  assert.equal(anthropic.reason, 'not_subscribed');
+  assert.equal(store.rules().find(rule => rule.platformId === 'openai').groupName, 'OpenAI 分组');
+  db.close();
+});
+
+test('legacy group rule tables migrate without losing the existing subscription', () => {
+  const db = new Database(':memory:');
+  db.exec(`CREATE TABLE alert_group_rules (
+    group_id TEXT PRIMARY KEY, group_name TEXT NOT NULL, enabled INTEGER NOT NULL DEFAULT 0,
+    detectors_json TEXT NOT NULL DEFAULT '["iq"]', cooldown_minutes INTEGER,
+    channel_ids_json TEXT NOT NULL DEFAULT '[]', updated_at INTEGER NOT NULL
+  ); INSERT INTO alert_group_rules VALUES ('legacy', '旧分组', 1, '["iq"]', 30, '[]', 1);`);
+  const store = new AlertStore({ db });
+  assert.equal(store.rule('legacy').groupName, '旧分组');
+  store.saveRule({ platformId: 'openai', groupId: 'legacy', groupName: 'OpenAI 旧分组', enabled: true, detectors: ['iq'] });
+  assert.equal(store.rules().length, 2);
+  db.close();
+});

@@ -10,7 +10,7 @@
 
 ## 失败提醒
 
-管理页的「失败提醒」可分别订阅智商检测和 Fingerpoint 指纹检测的未通过结果。提醒默认关闭；开启后按分组规则、检测类型和 Provider Monitor 通道 ID 投递。智商检测仅在 `quality=degraded`，指纹检测仅在 `conclusion=candidate_differs` 时触发；`normal`、`candidate_match`、`partial`、`unscorable`、取消和配置变更不触发。投递异常只记录审计，不影响检测结果。
+管理页的「失败提醒」位于对应的主站模型平台下，可分别为 OpenAI、Anthropic、Gemini 等平台选择该平台的分组、智商检测和 Fingerpoint 指纹检测。平台之间的分组提醒开关相互隔离，提醒默认关闭；开启后按分组规则、检测类型和 Provider Monitor 通道 ID 投递。智商检测仅在 `quality=degraded`，指纹检测仅在 `conclusion=candidate_differs` 时触发；`normal`、`candidate_match`、`partial`、`unscorable`、取消和配置变更不触发。投递异常只记录审计，不影响检测结果。
 
 提醒级别沿用 Provider Monitor 的 `passive`、`active`、`timeSensitive`、`critical` 四级，可在时区下配置多个分时段（支持跨午夜，禁止重叠）和全局 / 分组冷却时间。降智检测只保存通道 ID，Bark、企业微信、Webhook 等凭据、投递重试和实际渠道级 `levelSchedule` 继续由 Provider Monitor 管理。服务间集成配置为 `PROVIDER_MONITOR_BASE_URL` 与 `PROVIDER_MONITOR_INTEGRATION_TOKEN`，未配置时不会发送消息。
 
