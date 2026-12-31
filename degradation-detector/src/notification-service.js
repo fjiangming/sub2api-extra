@@ -94,6 +94,7 @@ class NotificationService {
     this.mailer = mailer;
     this.now = now;
     this.#ensureSchema();
+    this.#syncEnabledChannelsToDefaultRoute();
   }
 
   #ensureSchema() {
@@ -155,6 +156,7 @@ class NotificationService {
       VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name,type=excluded.type,enabled=excluded.enabled,
       credential_payload=excluded.credential_payload,config_json=excluded.config_json,updated_at=excluded.updated_at`)
       .run(channelId, name, type, input.enabled == null ? (existing?.enabled ?? 1) : (input.enabled ? 1 : 0), credentialPayload, stringifyJson(config), existing?.created_at || now, now);
+    this.#syncEnabledChannelsToDefaultRoute();
     return this.listChannels().find((channel) => channel.id === channelId);
   }
 
@@ -174,6 +176,27 @@ class NotificationService {
       }
       this.db.prepare('DELETE FROM notification_channels WHERE id = ?').run(String(id));
     })();
+    this.#syncEnabledChannelsToDefaultRoute();
+  }
+
+  #syncEnabledChannelsToDefaultRoute() {
+    // Channel enablement is the single routing switch. Keep the legacy global
+    // route column synchronized so existing alert records continue to dispatch
+    // through every enabled built-in channel without a second UI toggle.
+    let settings;
+    try {
+      settings = this.db.prepare('SELECT channel_ids_json FROM alert_settings WHERE id = 1').get();
+    } catch (error) {
+      if (/no such table/i.test(String(error?.message || ''))) return;
+      throw error;
+    }
+    if (!settings) return;
+    const channelIds = this.db.prepare('SELECT id FROM notification_channels WHERE enabled = 1 ORDER BY created_at, rowid')
+      .all().map((row) => String(row.id));
+    const current = parseJsonArray(settings.channel_ids_json).map(String);
+    if (JSON.stringify(current) === JSON.stringify(channelIds)) return;
+    this.db.prepare('UPDATE alert_settings SET channel_ids_json = ?, updated_at = ? WHERE id = 1')
+      .run(JSON.stringify(channelIds), Date.now());
   }
 
   async test(id) {
@@ -325,7 +348,12 @@ class NotificationService {
       const businessCode = result?.code == null ? null : Number(result.code);
       const retryable = response.status === 429 || response.status >= 500 ||
         (response.ok && Number.isFinite(businessCode) && businessCode >= 500);
-      throw new AppError('NOTIFICATION_FAILED', `Bark 推送失败${reason ? `：${reason}` : ''}`, { status: 502, retryable });
+      const status = retryable ? 502 : 400;
+      throw new AppError('NOTIFICATION_FAILED', `Bark 推送失败${reason ? `：${reason}` : ''}`, {
+        status,
+        retryable,
+        details: { upstreamStatus: response.status, ...(businessCode == null ? {} : { upstreamCode: businessCode }) }
+      });
     }
   }
 

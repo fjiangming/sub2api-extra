@@ -26,8 +26,15 @@
     };
     if (options.method && options.method !== 'GET') headers['x-csrf-token'] = csrf;
     const response = await fetch(url, { ...options, headers });
-    const payload = await response.json().catch(() => ({}));
-    if (!response.ok) throw new Error(payload?.error?.message || payload?.message || `请求失败 ${response.status}`);
+    const raw = await response.text();
+    let payload = {};
+    try { payload = raw ? JSON.parse(raw) : {}; } catch { /* gateways may return an HTML error page */ }
+    if (!response.ok) {
+      const error = new Error(payload?.error?.message || payload?.message || `请求失败 ${response.status}`);
+      error.status = response.status;
+      error.code = payload?.error?.code || payload?.code || '';
+      throw error;
+    }
     return payload;
   }
 
@@ -203,14 +210,14 @@
     $('alert-timezone').value = settings.timezone || 'Asia/Shanghai';
     $('alert-cooldown').value = settings.cooldownMinutes ?? 60;
     renderPeriods();
-    const selectedChannels = new Set(settings.channelIds || []);
-    $('alert-channels').innerHTML = channels.length
-      ? channels.map(channel => `<div class="alert-choice${channel.enabled ? '' : ' is-disabled'}">
-          ${switchMarkup({ className: 'compact', checked: selectedChannels.has(String(channel.id)) && channel.enabled, label: channel.name || channel.id, dataAttrs: ` data-channel-id="${esc(channel.id)}"${channel.enabled ? '' : ' disabled'}` })}
-          <small>${esc(channel.type || '')}${channel.enabled ? '' : ' · 已停用'}</small>
-        </div>`).join('')
-      : '<p class="alert-empty">尚未配置通知通道，请先添加并启用一个通道。</p>';
     $('alert-channel-status').textContent = channels.length ? `已加载 ${channels.length} 个通道` : '尚未配置通知通道';
+    const routingNote = $('alert-channel-routing-note');
+    if (routingNote) {
+      const enabledCount = channels.filter(channel => channel.enabled).length;
+      routingNote.textContent = enabledCount
+        ? `${enabledCount} 个已启用通道会自动用于失败提醒；停用通道后立即停止发送。还需打开失败提醒总开关，并在下方的平台分组中启用提醒。`
+        : '启用一个通知通道后会自动用于失败提醒；还需打开失败提醒总开关，并在下方的平台分组中启用提醒。';
+    }
     renderChannelManager();
     renderPlatformPanels();
     refreshIcons();
@@ -291,7 +298,6 @@
         defaultLevel: $('alert-default-level').value,
         timezone,
         cooldownMinutes: Number($('alert-cooldown').value),
-        channelIds: [...document.querySelectorAll('[data-channel-id]:checked')].map(input => input.dataset.channelId),
         levelSchedule: { enabled: $('alert-schedule-enabled').checked, timezone, periods: readPeriods() }
       },
       rules: collectRules()
@@ -345,8 +351,19 @@
       const remove = event.target.closest('[data-channel-delete]');
       if (edit) openChannel(channels.find((channel) => channel.id === edit.dataset.channelEdit));
       if (test) {
-        try { await api(`/api/admin/alerts/channels/${encodeURIComponent(test.dataset.channelTest)}/test`, { method: 'POST', body: '{}' }); $('alert-channel-status').textContent = '测试通知已发送'; }
-        catch (error) { $('alert-channel-status').textContent = error.message; }
+        test.disabled = true;
+        test.setAttribute('aria-busy', 'true');
+        $('alert-channel-status').textContent = '正在发送测试通知…';
+        try {
+          const result = await api(`/api/admin/alerts/channels/${encodeURIComponent(test.dataset.channelTest)}/test`, { method: 'POST', body: '{}' });
+          $('alert-channel-status').textContent = result?.status === 'delivered' ? '测试通知已发送' : '测试通知已返回';
+        } catch (error) {
+          const hint = error.status === 502 ? '；请检查 Bark 服务地址、Device Key 和通知服务网络' : '';
+          $('alert-channel-status').textContent = `测试失败：${error.message}${hint}`;
+        } finally {
+          test.disabled = false;
+          test.removeAttribute('aria-busy');
+        }
       }
       if (remove && confirm('删除该通知通道？已选择它的提醒设置会自动移除。')) {
         try { await api(`/api/admin/alerts/channels/${encodeURIComponent(remove.dataset.channelDelete)}`, { method: 'DELETE' }); await load(); $('alert-channel-status').textContent = '通知通道已删除'; }

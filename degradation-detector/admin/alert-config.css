@@ -14,11 +14,8 @@
 .alert-period { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .alert-period input { width: 110px; }
 .alert-period select { width: 130px; }
-.alert-channels { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 8px; margin-top: 10px; }
-.alert-choice { display: flex; align-items: center; gap: 10px; padding: 9px 10px; border: 1px solid var(--line, #d9e2ec); background: var(--surface-muted, #f8fafc); }
-.alert-choice small { color: var(--muted, #64748b); margin-left: auto; }
-.alert-choice.is-disabled { opacity: .58; }
 .alert-channel-manager { display: grid; gap: 6px; margin-top: 10px; }
+.alert-channel-routing-note { margin: 9px 0 0; color: var(--muted, #64748b); font-size: 13px; line-height: 1.5; }
 .alert-channel-row { display: grid; grid-template-columns: minmax(150px, 1fr) 120px 80px auto; align-items: center; gap: 12px; padding: 10px 12px; border: 1px solid var(--line, #d9e2ec); background: var(--surface-muted, #f8fafc); }
 .alert-channel-row strong, .alert-channel-row small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .alert-channel-row small { color: var(--muted, #64748b); }

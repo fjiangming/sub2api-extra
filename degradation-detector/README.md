@@ -14,7 +14,7 @@ Provider Monitor 返回 `OAUTH_TOKEN_REVOKED` 时，运营中心会保留安全�
 
 管理页的「失败提醒」位于对应的主站模型平台下，可分别为 OpenAI、Anthropic、Gemini 等平台选择该平台的分组、智商检测和 Fingerpoint 指纹检测。平台之间的分组提醒开关相互隔离，提醒默认关闭；开启后按分组规则、检测类型和本服务内置的通知通道投递。智商检测仅在 `quality=degraded`，指纹检测仅在 `conclusion=candidate_differs` 时触发；`normal`、`candidate_match`、`partial`、`unscorable`、取消和配置变更不触发。投递异常只记录审计，不影响检测结果。
 
-提醒级别为 `passive`、`active`、`timeSensitive`、`critical` 四级，可在时区下配置多个分时段（支持跨午夜，禁止重叠）和全局 / 分组冷却时间。通知通道配置直接保存在本服务数据库中，支持 Webhook、Telegram、Gotify、Bark、Email、企业微信、Server酱、钉钉和飞书；凭据使用服务凭据主密钥加密，通道支持启停、编辑、测试、重试和审计。Bark 还支持通道级分时提醒级别。未配置通道时不会发送消息。
+提醒级别为 `passive`、`active`、`timeSensitive`、`critical` 四级，可在时区下配置多个分时段（支持跨午夜，禁止重叠）和全局 / 分组冷却时间。通知通道配置直接保存在本服务数据库中，支持 Webhook、Telegram、Gotify、Bark、Email、企业微信、Server酱、钉钉和飞书；凭据使用服务凭据主密钥加密，通道支持启停、编辑、测试、重试和审计。启用通道开关后会自动进入失败提醒默认路由，不需要再重复勾选通道路由；失败提醒总开关和平台分组开关仍需按需开启。Bark 还支持通道级分时提醒级别。未配置通道时不会发送消息。
 
 ## 多第三方降智检测
 

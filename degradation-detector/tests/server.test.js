@@ -528,6 +528,40 @@ test('failure reminder groups only include active groups still present on the ma
   assert.deepEqual(payload.platforms.map((platform) => platform.id), ['openai']);
 });
 
+test('admin channel test returns a useful Bark failure instead of an empty gateway error', async (t) => {
+  const config = testConfig(t, { env: { DEGRADATION_DETECTOR_NOTIFICATION_ALLOW_PRIVATE_NETWORKS: 'true' } });
+  const sub2api = new FakeSub2Api();
+  const { app, runtime } = createApp(config, {
+    sub2api,
+    runner: { execute: async () => null },
+    fetchImpl: async () => new Response(JSON.stringify({ code: 400, message: 'invalid device key' }), {
+      status: 400, headers: { 'content-type': 'application/json' }
+    }),
+    startScheduler: false
+  });
+  const channel = runtime.notifications.save({
+    name: 'Bark', type: 'bark', config: { endpoint: 'http://127.0.0.1/push' },
+    credentials: { deviceKey: 'secret-device-key' }
+  });
+  const http = await listen(app);
+  t.after(async () => {
+    await http.close();
+    await runtime.scheduler.close();
+    runtime.auth.close();
+    runtime.store.close();
+  });
+
+  const auth = await session(http.baseUrl, 'token-a');
+  const response = await fetch(`${http.baseUrl}/api/admin/alerts/channels/${encodeURIComponent(channel.id)}/test`, {
+    method: 'POST', headers: headers(auth, auth.csrfToken), body: '{}'
+  });
+  assert.equal(response.status, 400);
+  const payload = await response.json();
+  assert.equal(payload.error.code, 'NOTIFICATION_FAILED');
+  assert.match(payload.error.message, /Bark 推送失败/);
+  assert.doesNotMatch(payload.error.message, /secret-device-key/);
+});
+
 test('frontends keep authentication and administrator controls separated', () => {
   const mainHtml = fs.readFileSync(path.join(__dirname, '..', 'public', 'index.html'), 'utf8');
   const mainSource = fs.readFileSync(path.join(__dirname, '..', 'public', 'app.js'), 'utf8');
@@ -538,6 +572,9 @@ test('frontends keep authentication and administrator controls separated', () =>
   const adminSource = fs.readFileSync(path.join(__dirname, '..', 'admin', 'app.js'), 'utf8');
   const adminHtml = fs.readFileSync(path.join(__dirname, '..', 'admin', 'index.html'), 'utf8');
   const adminStyles = fs.readFileSync(path.join(__dirname, '..', 'admin', 'styles.css'), 'utf8');
+  const alertConfigSource = fs.readFileSync(path.join(__dirname, '..', 'admin', 'alert-config.js'), 'utf8');
+  const alertConfigHtml = adminHtml;
+  const alertConfigStyles = fs.readFileSync(path.join(__dirname, '..', 'admin', 'alert-config.css'), 'utf8');
   assert.match(sessionSource, /params\.get\('token'\) \|\| params\.get\('access_token'\)/);
   assert.match(sessionSource, /\['token', 'access_token'\]/);
   assert.match(sessionSource, /sessionToken && !headers\.Authorization/);
@@ -606,6 +643,12 @@ test('frontends keep authentication and administrator controls separated', () =>
   assert.match(adminStyles, /\.review-status-options\s*\{[^}]*grid-template-columns: repeat\(3,/s);
   assert.match(adminStyles, /@media \(max-width: 430px\)[\s\S]*\.review-status-options \{ grid-template-columns: minmax\(0, 1fr\); \}/);
   assert.doesNotMatch(adminSource, /key_cipher|key_fingerprint/);
+  assert.match(alertConfigHtml, /id="alert-channel-routing-note"/);
+  assert.match(alertConfigHtml, /启用的通道会自动用于失败提醒/);
+  assert.match(alertConfigSource, /请检查 Bark 服务地址、Device Key 和通知服务网络/);
+  assert.doesNotMatch(alertConfigSource, /data-channel-id/);
+  assert.doesNotMatch(alertConfigHtml, /id="alert-channels"/);
+  assert.match(alertConfigStyles, /\.alert-channel-routing-note\s*\{/);
 });
 
 test('public result chart receives every record in its 60-result visible window', async (t) => {

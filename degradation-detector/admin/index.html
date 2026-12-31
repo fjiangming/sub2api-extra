@@ -55,7 +55,7 @@
     <section id="alert-config" class="alert-config-band" aria-labelledby="alert-config-title">
       <div class="section-heading"><span class="section-icon"><i data-lucide="bell-ring"></i></span><div><h2 id="alert-config-title">失败提醒</h2><p>智商检测与 Fingerpoint 未通过时通知</p></div></div>
       <div class="alert-config-grid">
-        <label class="alert-switch"><input id="alert-enabled" type="checkbox"><span class="alert-switch-track" aria-hidden="true"></span><span>启用提醒</span></label>
+        <label class="alert-switch"><input id="alert-enabled" type="checkbox"><span class="alert-switch-track" aria-hidden="true"></span><span>失败提醒总开关</span></label>
         <label class="field"><span>默认提醒级别</span><select id="alert-default-level"><option value="passive">被动</option><option value="active">主动</option><option value="timeSensitive">时效</option><option value="critical">严重</option></select></label>
         <label class="field"><span>时区</span><input id="alert-timezone" value="Asia/Shanghai" maxlength="80"></label>
         <label class="field"><span>冷却（分钟）</span><input id="alert-cooldown" type="number" min="0" max="10080" value="60"></label>
@@ -64,7 +64,7 @@
       <div id="alert-periods" class="alert-periods"></div>
       <div class="alert-channel-head"><strong>内置通知通道</strong><span id="alert-channel-status"></span><button id="alert-channel-add" class="icon-button" type="button" title="添加通知通道" aria-label="添加通知通道"><i data-lucide="plus"></i></button></div>
       <div id="alert-channel-manager" class="alert-channel-manager"></div>
-      <div id="alert-channels" class="alert-channels"></div>
+      <p id="alert-channel-routing-note" class="alert-channel-routing-note">启用的通道会自动用于失败提醒；停用通道后立即停止发送。还需打开失败提醒总开关，并在下方的平台分组中启用提醒。</p>
       <div class="alert-group-head"><strong>主站模型平台 · 分组订阅</strong><span>每个平台单独配置提醒范围</span></div>
       <div id="alert-platform-tabs" class="alert-platform-tabs" role="tablist" aria-label="提醒平台"></div>
       <div id="alert-platform-panels" class="alert-platform-panels"></div>

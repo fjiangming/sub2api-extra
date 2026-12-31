@@ -42,6 +42,9 @@ test('internal notification channels save encrypted credentials and dispatch loc
   assert.equal(calls.length, 1);
   assert.match(calls[0].url, /127\.0\.0\.1\/notify$/);
   assert.equal(calls[0].options.headers['Content-Type'], 'application/json');
+  const testResult = await service.test(channel.id);
+  assert.equal(testResult.status, 'delivered');
+  assert.equal(calls.length, 2);
 });
 
 test('channel edits preserve credentials, Bark validates its Device Key, and deletion clears routes', (t) => {
@@ -59,6 +62,44 @@ test('channel edits preserve credentials, Bark validates its Device Key, and del
   service.delete(channel.id);
   assert.deepEqual(alertStore.settings().channelIds, []);
   assert.deepEqual(alertStore.rule('g1', 'openai').channelIds, []);
+});
+
+test('enabling a built-in channel automatically controls the default alert route', (t) => {
+  const { db, directory, service } = setup();
+  const alertStore = new AlertStore({ db });
+  t.after(() => { db.close(); fs.rmSync(directory, { recursive: true, force: true }); });
+
+  const first = service.save({ name: '首个 Webhook', type: 'webhook', config: { url: 'http://127.0.0.1/first' } });
+  assert.deepEqual(alertStore.settings().channelIds, [first.id]);
+
+  const second = service.save({ name: '停用 Webhook', type: 'webhook', config: { url: 'http://127.0.0.1/second' }, enabled: false });
+  assert.deepEqual(alertStore.settings().channelIds, [first.id]);
+
+  service.save({ enabled: true }, second.id);
+  assert.deepEqual(alertStore.settings().channelIds, [first.id, second.id]);
+  service.save({ enabled: false }, first.id);
+  assert.deepEqual(alertStore.settings().channelIds, [second.id]);
+});
+
+test('Bark test failures expose a safe upstream reason and status', async (t) => {
+  const { db, directory, service } = setup(async () => new Response(JSON.stringify({
+    code: 400,
+    message: 'failed to get device token: secret-device-key'
+  }), { status: 400, headers: { 'content-type': 'application/json' } }));
+  t.after(() => { db.close(); fs.rmSync(directory, { recursive: true, force: true }); });
+
+  const channel = service.save({
+    name: 'Bark', type: 'bark', config: { endpoint: 'https://api.day.app/push' },
+    credentials: { deviceKey: 'secret-device-key' }
+  });
+  await assert.rejects(service.test(channel.id), (error) => {
+    assert.equal(error.code, 'NOTIFICATION_FAILED');
+    assert.equal(error.status, 400);
+    assert.match(error.message, /Bark 推送失败/);
+    assert.doesNotMatch(error.message, /secret-device-key/);
+    assert.equal(error.details.upstreamStatus, 400);
+    return true;
+  });
 });
 
 test('notification URLs reject cloud metadata targets before sending', async (t) => {
