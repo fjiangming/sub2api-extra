@@ -69,13 +69,13 @@ async function checkPoolMaintenance(page, preview, directory, name, paths) {
   await page.locator('[data-tab=automatic]').click();
   await waitFor(page, () => accountingUi.state.report?.summary.profit === 3616.25);
   await page.locator('[data-detail-tab=days]').click();
-  assert.equal(await page.locator('[data-automatic-metrics] [data-metric]').count(), 6);
-  assert.match(await page.locator('[data-metric=poolMaintenanceCost]').innerText(), /150\.25/);
+  assert.equal(await page.locator('[data-automatic-metrics] [data-metric]').count(), 5);
+  assert.match(await page.locator('[data-metric=otherDeductions]').innerText(), /150\.25/);
   assert.match(await page.locator('[data-automatic-total]').innerText(), /150\.25/);
   assert.equal(await page.evaluate(() => accountingUi.state.report.items[0].profit), -28.75);
   await checkChart(page, '#accounting-automatic-chart'); await checkLayout(page);
   assert.equal(await page.evaluate(() => echarts.getInstanceByDom(document.querySelector('#accounting-automatic-chart'))
-    .getOption().series.find(series => series.name === '号池维护成本').data.at(-1)), 150.25);
+    .getOption().series.find(series => series.name === '其余扣除项').data.at(-1)), 150.25);
   await page.evaluate(() => { document.getElementById('toast-region').replaceChildren(); scrollTo(0, 0); });
   await page.screenshot({ path: path.join(directory, `${name}-pool-profit.png`), fullPage: true });
   await page.locator(`[data-automatic-days] [data-day="${date}"]`).click();
@@ -100,7 +100,10 @@ async function checkPoolMaintenance(page, preview, directory, name, paths) {
   assert.equal(await form.locator('[name=category]').inputValue(), 'pool_maintenance');
   assert.equal(await form.locator('[name=date]').inputValue(), date);
   await closeDrawer(page);
-  await page.locator('[data-metric=poolMaintenanceCost]').click();
+  await page.locator('[data-metric=otherDeductions]').click();
+  await page.locator(`[data-dialog] [data-deductions-day="${date}"]`).click();
+  await page.locator(`[data-dialog] [data-pool-day="${date}"]`).click();
+  await page.waitForSelector('.accounting-pool-entries');
   await page.locator('.accounting-pool-entries [data-record]').click();
   await page.locator('[data-command=edit]').click();
   assert.equal(await form.locator('[name=category]').inputValue(), 'pool_maintenance');
@@ -113,8 +116,9 @@ async function checkPoolMaintenance(page, preview, directory, name, paths) {
   await waitFor(page, () => accountingUi.state.report?.summary.expense === 390.5);
   await page.locator('[data-tab=automatic]').click();
   await waitFor(page, () => accountingUi.state.report?.summary.profit === 3741);
-  assert.equal(await page.locator(`[data-automatic-days] [data-pool-day="${date}"]`).count(), 0);
-  await page.locator(`[data-automatic-days] [data-pool-day="${yesterday}"]`).click();
+  assert.equal(await page.locator(`[data-automatic-days] [data-deductions-day="${date}"]`).count(), 0);
+  await page.locator(`[data-automatic-days] [data-deductions-day="${yesterday}"]`).click();
+  await page.locator(`[data-dialog] [data-pool-day="${yesterday}"]`).click();
   await page.locator('.accounting-pool-entries [data-record]').click();
   page.once('dialog', dialog => dialog.accept()); await page.locator('[data-command=delete]').click();
   await waitFor(page, () => accountingUi.state.report?.summary.profit === 3766.5);

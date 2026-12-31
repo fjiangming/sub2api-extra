@@ -9,9 +9,10 @@ const { parseReportInput, dailyProfitReport, dailyProfitRow } = require('./cost-
 const { AppError } = require('../errors');
 
 function pendingRow(date, status = 'pending_archive') {
-  return { date, status, siteConsumption: null, supplierConsumption: null, lotteryReward: null, profit: null, margin: null,
+  return { date, status, siteConsumption: null, supplierConsumption: null, lotteryReward: null, subsidy: null,
+    otherDeductions: null, profit: null, margin: null,
     siteRequests: null, supplierRequests: null, complete: false, siteComplete: false,
-    supplierComplete: false, lotteryComplete: false, providers: [] };
+    supplierComplete: false, lotteryComplete: false, subsidyComplete: false, providers: [] };
 }
 
 class DailyProfitService {
@@ -337,8 +338,10 @@ class DailyProfitService {
         continue;
       }
       const snapshot = snapshots.get(date);
-      const lotteryFieldMissing = Boolean(snapshot?.row) && !Object.hasOwn(snapshot.row, 'lotteryReward');
-      const needsRefresh = !snapshot || !snapshot.row.complete || lotteryFieldMissing ||
+      const deductionFieldMissing = Boolean(snapshot?.row) &&
+        (!Object.hasOwn(snapshot.row, 'lotteryReward') || snapshot.row.lotteryReward == null ||
+          !Object.hasOwn(snapshot.row, 'subsidy') || snapshot.row.subsidy == null);
+      const needsRefresh = !snapshot || !snapshot.row.complete || deductionFieldMissing ||
         (force && (!refreshRange || (date >= refreshRange.start && date <= refreshRange.end))) ||
         (input.accounting === '1' && (!snapshot.row.accountingSource?.complete || snapshot.row.accountingSource.version !== 2));
       if (needsRefresh) {
@@ -348,11 +351,17 @@ class DailyProfitService {
       }
       const row = snapshot ? { ...snapshot.row, mode: 'archived', computedAt: snapshot.computedAt,
         notices: snapshot.notices || [], lastAttempt: snapshot.lastAttempt } : { ...pendingRow(date), notices: [] };
-      if (snapshot && lotteryFieldMissing) {
-        // Keep known site and supplier figures visible while an old snapshot is
-        // recalculated with the lottery deduction available in newer versions.
-        row.lotteryReward = null;
-        row.lotteryComplete = false;
+      if (snapshot && deductionFieldMissing) {
+        // Keep known deduction buckets visible while an old snapshot is
+        // recalculated with the complete deduction buckets available in newer versions.
+        // Snapshots from the lottery-only release already have lotteryReward;
+        // only the newly introduced subsidy bucket is unknown in that case.
+        const lotteryKnown = Object.hasOwn(snapshot.row, 'lotteryReward') && snapshot.row.lotteryReward != null;
+        if (!lotteryKnown) row.lotteryReward = null;
+        row.subsidy = null;
+        row.otherDeductions = null;
+        row.lotteryComplete = lotteryKnown && snapshot.row.lotteryComplete !== false;
+        row.subsidyComplete = false;
         row.profit = null;
         row.margin = null;
         row.complete = false;

@@ -17,7 +17,7 @@ function fixture(t, start = '2026-10-31T04:00:00Z') {
   store.initialize();
   const config = { financeTimezone: 'Asia/Shanghai', sub2apiTimezone: 'Asia/Shanghai',
     databaseUrl: 'postgres://readonly:synthetic@main.example:5432/sub2api', providerMonitorBaseUrl: 'https://monitor.example' };
-  let cost = 2, failed = false, lotteryReward = 0;
+  let cost = 2, failed = false, lotteryReward = 0, subsidy = 0;
   const calls = [], supplierCalls = [];
   const analysis = {
     pool: { configured: () => true }, providerMonitor: { configured: () => true, integrationToken: 'synthetic-token' },
@@ -37,11 +37,13 @@ function fixture(t, start = '2026-10-31T04:00:00Z') {
       if (failed) throw new Error('private diagnostics must not be persisted');
       const archived = options.supplierReader ? (await options.supplierReader({ from: input.start, to: input.end }))?.items?.[0] : null;
       const supplierConsumption = archived ? archived.cost : cost;
-      const row = { date: input.start, siteConsumption: 10.12500001, supplierConsumption, lotteryReward,
-        profit: supplierConsumption == null ? null : Number((10.12500001 - supplierConsumption - lotteryReward).toFixed(8)),
+      const row = { date: input.start, siteConsumption: 10.12500001, supplierConsumption, lotteryReward, subsidy,
+        otherDeductions: supplierConsumption == null ? null : Number((lotteryReward + subsidy).toFixed(8)),
+        profit: supplierConsumption == null ? null : Number((10.12500001 - supplierConsumption - lotteryReward - subsidy).toFixed(8)),
         margin: supplierConsumption == null ? null : 80.25,
         siteRequests: 5, supplierRequests: null, complete: supplierConsumption != null, siteComplete: true,
-        supplierComplete: supplierConsumption != null, status: supplierConsumption == null ? 'supplier_incomplete' : 'complete',
+        supplierComplete: supplierConsumption != null, lotteryComplete: true, subsidyComplete: true,
+        status: supplierConsumption == null ? 'supplier_incomplete' : 'complete',
         providers: archived ? archived.providers : [{ id: 'p1', name: 'Enabled supplier', cost, complete: cost != null }] };
       return { ...dailyProfitReport([row], { range: { start: input.start, end: input.end },
         currency: 'CNY', timezone: config.financeTimezone }), generatedAt: clock.toISOString() };
@@ -57,12 +59,14 @@ function fixture(t, start = '2026-10-31T04:00:00Z') {
   t.after(async () => { await service.stop(); store.close(); fs.rmSync(directory, { recursive: true, force: true }); });
   return { service, store, analysis, config, calls, supplierCalls, schedules, directory,
     time(value) { clock = new Date(value); }, cost(value) { cost = value; }, fail(value = true) { failed = value; },
-    reward(value) { lotteryReward = value; },
+    reward(value) { lotteryReward = value; }, subsidy(value) { subsidy = value; },
     seed(date, overrides = {}) {
-      const row = { date, siteConsumption: 10.12500001, supplierConsumption: cost, lotteryReward,
-        profit: Number((10.12500001 - cost - lotteryReward).toFixed(8)), margin: 80.25,
+      const row = { date, siteConsumption: 10.12500001, supplierConsumption: cost, lotteryReward, subsidy,
+        otherDeductions: Number((lotteryReward + subsidy).toFixed(8)),
+        profit: Number((10.12500001 - cost - lotteryReward - subsidy).toFixed(8)), margin: 80.25,
         siteRequests: 5, supplierRequests: null, complete: cost != null, siteComplete: true,
-        supplierComplete: cost != null, lotteryComplete: true, status: cost == null ? 'supplier_incomplete' : 'complete',
+        supplierComplete: cost != null, lotteryComplete: true, subsidyComplete: true,
+        status: cost == null ? 'supplier_incomplete' : 'complete',
         providers: [{ id: 'p1', name: 'Enabled supplier', cost, complete: cost != null }], ...overrides };
       store.enqueue(service.scope(), date);
       store.finish(store.claim(service.scope()), { row, notices: [] });

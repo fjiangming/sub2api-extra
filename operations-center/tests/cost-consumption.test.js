@@ -224,7 +224,31 @@ test('daily real profit subtracts used lottery rewards by finance date and ignor
   await database.exec('DELETE FROM redeem_codes WHERE id >= 901');
 });
 
-test('legacy daily archives gain lottery deductions without reading expired supplier summaries', async t => {
+test('daily real profit subtracts used subsidy credits separately from lottery rewards and exposes both details', async () => {
+  await database.exec('ALTER TABLE redeem_codes ADD COLUMN IF NOT EXISTS code text');
+  await database.exec(`INSERT INTO redeem_codes (id, used_by, used_at, status, type, value, notes, code) VALUES
+    (905, 2, '2026-01-01T08:00:00Z', 'used', 'admin_balance', 5.25,
+      '故障补贴到账', 'subsidy-905'),
+    (906, 2, '2026-01-01T08:00:00Z', 'used', 'admin_balance', -0.25,
+      '补贴纠错', 'subsidy-906'),
+    (907, 2, '2026-01-01T08:00:00Z', 'used', 'balance', 7.25,
+      '活动奖励补贴; activity=recharge-lottery; reward=77777777-7777-4777-8777-777777777777; batch=88888888-8888-4888-8888-888888888888', 'AC-${'e'.repeat(28)}')`);
+  const report = await withSuppliers(service()).getDailyProfit({ start: '2026-01-01', end: '2026-01-01' });
+  const row = report.items[0];
+  assert.equal(row.lotteryReward, 7.25);
+  assert.equal(row.subsidy, 5);
+  assert.equal(row.otherDeductions, 12.25);
+  assert.equal(row.profit, 1330.37500001);
+  assert.deepEqual(row.subsidyDetails.map(item => [item.id, item.value, item.notes]), [
+    ['905', 5.25, '故障补贴到账'], ['906', -0.25, '补贴纠错']
+  ]);
+  assert.deepEqual(row.lotteryDetails.map(item => item.id), ['907']);
+  assert.equal(report.summary.subsidy, 5);
+  assert.equal(report.summary.otherDeductions, 12.25);
+  await database.exec('DELETE FROM redeem_codes WHERE id >= 905');
+});
+
+test('legacy daily archives queue and gain lottery and subsidy deductions without reading expired supplier summaries', async t => {
   const fs = require('node:fs'), os = require('node:os'), path = require('node:path');
   const { DailyProfitStore } = require('../src/daily-profit-store');
   const { DailyProfitService } = require('../src/services/daily-profit-service');
@@ -237,7 +261,7 @@ test('legacy daily archives gain lottery deductions without reading expired supp
   analysis.providerMonitor.getDailyCosts = async ({ from, to }) => { reads++; return dailyCosts(from, to); };
   const archive = new DailyProfitService({ analysis, store, config: analysis.config, now: () => new Date(clock) });
   t.after(async () => { await archive.stop(); store.close(); fs.rmSync(directory, { recursive: true, force: true });
-    await database.exec('DELETE FROM redeem_codes WHERE id = 904'); });
+    await database.exec('DELETE FROM redeem_codes WHERE id IN (904, 908)'); });
   const date = '2026-01-01', query = { start: date, end: date };
   await archive.getDailyProfit(query);
   await archive.drain();
@@ -249,18 +273,28 @@ test('legacy daily archives gain lottery deductions without reading expired supp
     .run(JSON.stringify({ row: snapshot.row, notices: [] }), archive.scope(), date);
   await database.exec(`INSERT INTO redeem_codes (id, used_by, used_at, status, type, value, notes, code)
     VALUES (904, 2, '2026-01-01T08:00:00Z', 'used', 'balance', 7.25,
-      '活动奖励; activity=recharge-lottery; reward=11111111-1111-4111-8111-111111111111; batch=22222222-2222-4222-8222-222222222222', 'AC-${'d'.repeat(48)}')`);
+      '活动奖励; activity=recharge-lottery; reward=11111111-1111-4111-8111-111111111111; batch=22222222-2222-4222-8222-222222222222', 'AC-${'d'.repeat(48)}'),
+    (908, 2, '2026-01-01T08:00:00Z', 'used', 'admin_balance', 5,
+      '故障补贴到账', 'subsidy-908')`);
   clock = new Date('2026-01-15T04:00:00Z');
   analysis.providerMonitor.createDailyCostsReader = async () => { throw new Error('Do not access cleared upstream history'); };
-  assert.equal((await archive.getDailyProfit(query)).items[0].status, 'lottery_incomplete');
+  const queued = await archive.getDailyProfit(query);
+  assert.equal(queued.items[0].status, 'lottery_incomplete');
+  assert.equal(queued.items[0].supplierConsumption, 2.5);
+  assert.equal(queued.items[0].lotteryReward, null);
+  assert.equal(queued.items[0].subsidy, null);
+  assert.equal(store.jobs(archive.scope(), date, date).length, 1);
   await archive.drain();
   const row = (await archive.getDailyProfit(query)).items[0];
   assert.equal(reads, 1);
   assert.equal(row.supplierConsumption, 2.5);
   assert.equal(row.providers[0].cost, 2.5);
   assert.equal(row.lotteryReward, 7.25);
-  assert.equal(row.profit, 1335.37500001);
+  assert.equal(row.subsidy, 5);
+  assert.equal(row.otherDeductions, 12.25);
+  assert.equal(row.profit, 1330.37500001);
   assert.equal(row.complete, true);
+  assert.equal(store.jobs(archive.scope(), date, date).length, 0);
 });
 
 test('the lightweight financial report skips usage scans and real-income trends aggregate the exact daily rows', async () => {

@@ -13,6 +13,14 @@ const { activityRewardSql } = require('./activity-reward');
 
 const GRANULARITIES = new Set(['day', 'week', 'month', 'year']);
 const LOTTERY_REWARD_SQL = activityRewardSql('r');
+// Subsidy credits are real balance changes, but they are not customer revenue.
+// Lottery rewards also contain the word "补贴" in their current note contract;
+// keep them in the lottery bucket so the daily deduction is not double-counted.
+const SUBSIDY_DEDUCTION_SQL = `
+  r.type IN ('balance', 'admin_balance')
+  AND COALESCE(r.notes, '') LIKE '%补贴%'
+  AND NOT (${LOTTERY_REWARD_SQL})
+`;
 const AUTOMATIC_INCOME_FILTER_SQL = `
   r.used_at >= $1::date::timestamp AT TIME ZONE $3
   AND r.used_at < $2::date::timestamp AT TIME ZONE $3
@@ -60,6 +68,22 @@ function amountFromMinor(value) {
 function publicEntry(entry) {
   const { amountMinor, ...rest } = entry;
   return { ...rest, amount: amountFromMinor(amountMinor) };
+}
+
+function redemptionDetails(value) {
+  let rows = value;
+  if (typeof rows === 'string') {
+    try { rows = JSON.parse(rows); } catch { rows = []; }
+  }
+  if (!Array.isArray(rows)) return [];
+  return rows.map(row => ({
+    id: String(row.id),
+    type: row.type || null,
+    value: number(row.value),
+    notes: row.notes || '',
+    usedAt: row.usedAt || null,
+    userId: row.userId == null ? null : String(row.userId)
+  }));
 }
 
 function utcDate(value) {
@@ -113,6 +137,8 @@ function createPeriods(range, granularity) {
       expense: 0,
       profit: 0,
       lotteryReward: 0,
+      subsidy: 0,
+      otherDeductions: 0,
       balanceConsumption: null,
       consumptionProfit: null,
       consumptionComplete: false,
@@ -149,12 +175,17 @@ function profitMargin(profit, siteConsumption) {
 }
 
 function dailyProfitRow(row, poolMaintenanceCost) {
-  const { siteConsumption, supplierConsumption, lotteryReward } = row;
+  const { siteConsumption, supplierConsumption } = row;
+  const lotteryReward = Object.hasOwn(row, 'lotteryReward') ? row.lotteryReward : 0;
+  const subsidy = Object.hasOwn(row, 'subsidy') ? row.subsidy : 0;
   const complete = row.complete === true && siteConsumption != null && supplierConsumption != null &&
-    lotteryReward != null && poolMaintenanceCost != null;
+    lotteryReward != null && subsidy != null && poolMaintenanceCost != null;
   const profit = complete ? new Decimal(siteConsumption).minus(supplierConsumption)
-    .minus(poolMaintenanceCost).minus(lotteryReward).toDecimalPlaces(8).toNumber() : null;
-  return { ...row, poolMaintenanceCost, complete, profit, margin: profitMargin(profit, siteConsumption) };
+    .minus(poolMaintenanceCost).minus(lotteryReward).minus(subsidy).toDecimalPlaces(8).toNumber() : null;
+  const otherDeductions = poolMaintenanceCost != null && lotteryReward != null && subsidy != null
+    ? new Decimal(poolMaintenanceCost).plus(lotteryReward).plus(subsidy).toDecimalPlaces(8).toNumber() : null;
+  return { ...row, lotteryReward, subsidy, poolMaintenanceCost, otherDeductions, complete, profit,
+    margin: profitMargin(profit, siteConsumption) };
 }
 
 function supplierDay(item, selfIds) {
@@ -187,15 +218,29 @@ function supplierDay(item, selfIds) {
 }
 
 function dailyProfitReport(items, { range, currency, timezone, granularity = 'day', generatedAt = new Date().toISOString() }, notices = []) {
-  const normalizedItems = items.map(row => ({ lotteryReward: 0, poolMaintenanceCost: 0, ...row }));
+  const normalizedItems = items.map(row => {
+    const normalized = { ...row };
+    if (!Object.hasOwn(normalized, 'lotteryReward')) normalized.lotteryReward = 0;
+    if (!Object.hasOwn(normalized, 'subsidy')) normalized.subsidy = 0;
+    if (!Object.hasOwn(normalized, 'poolMaintenanceCost')) normalized.poolMaintenanceCost = 0;
+    normalized.otherDeductions = normalized.poolMaintenanceCost != null && normalized.lotteryReward != null && normalized.subsidy != null
+      ? new Decimal(normalized.poolMaintenanceCost).plus(normalized.lotteryReward).plus(normalized.subsidy).toDecimalPlaces(8).toNumber() : null;
+    if (!Array.isArray(normalized.lotteryDetails)) normalized.lotteryDetails = [];
+    if (!Array.isArray(normalized.subsidyDetails)) normalized.subsidyDetails = [];
+    return normalized;
+  });
   const sum = (rows, key) => rows.every(row => row[key] != null)
     ? rows.reduce((total, row) => total.plus(row[key]), new Decimal(0)).toDecimalPlaces(8).toNumber() : null;
   const totals = rows => {
     const siteConsumption = sum(rows, 'siteConsumption');
     const lotteryReward = sum(rows, 'lotteryReward');
+    const subsidy = sum(rows, 'subsidy');
     const profit = sum(rows, 'profit');
+    const poolMaintenanceCost = sum(rows, 'poolMaintenanceCost');
+    const otherDeductions = poolMaintenanceCost != null && lotteryReward != null && subsidy != null
+      ? new Decimal(poolMaintenanceCost).plus(lotteryReward).plus(subsidy).toDecimalPlaces(8).toNumber() : null;
     return { siteConsumption, supplierConsumption: sum(rows, 'supplierConsumption'),
-      poolMaintenanceCost: sum(rows, 'poolMaintenanceCost'), lotteryReward, profit,
+      poolMaintenanceCost, lotteryReward, subsidy, otherDeductions, profit,
       margin: profitMargin(profit, siteConsumption) };
   };
   const buckets = new Map();
@@ -551,23 +596,29 @@ class CostAnalysisService {
       const siteComplete = currency === 'CNY' && usage?.complete === true;
       const supplierComplete = upstream?.complete === true;
       const lotteryComplete = currency === 'CNY' && lotteryRow?.complete === true;
+      const subsidyComplete = currency === 'CNY' && lotteryRow?.subsidyComplete === true;
       const siteConsumption = siteComplete ? new Decimal(usage.site_consumption).toDecimalPlaces(8).toNumber() : null;
       const supplierConsumption = supplierComplete ? upstream.cost : null;
       const lotteryReward = lotteryComplete ? new Decimal(lotteryRow.lottery_reward).toDecimalPlaces(8).toNumber() : null;
+      const subsidy = subsidyComplete ? new Decimal(lotteryRow.subsidy).toDecimalPlaces(8).toNumber() : null;
       const accountingSource = this.accounting ? await this.accounting.collectDay(date) : undefined;
       items.push(dailyProfitRow({ date, siteConsumption, supplierConsumption, lotteryReward,
+        subsidy,
+        lotteryDetails: lotteryRow?.lotteryDetails || [], subsidyDetails: lotteryRow?.subsidyDetails || [],
         ...(accountingSource ? { accountingSource } : {}),
         ...(upstream?.selfOnly ? { selfOnly: true } : {}),
         ...(upstream?.monitoredTotals ? { monitoredTotals: upstream.monitoredTotals } : {}),
         siteRequests: usage ? number(usage.site_requests) : null,
         supplierRequests: upstream?.requests ?? null,
-        siteComplete, supplierComplete, lotteryComplete, complete: siteComplete && supplierComplete && lotteryComplete,
+        siteComplete, supplierComplete, lotteryComplete, subsidyComplete,
+        complete: siteComplete && supplierComplete && lotteryComplete && subsidyComplete,
         providers: upstream?.providers || [],
         notices: [...(site.notice ? ['主站消费无法核验，请检查用量表、明细覆盖和所选币种。'] : []),
           ...(supplier.failures || []).filter(failure => failure.date === date || !failure.date).map(failure => failure.notice),
           ...(lottery.notice ? [lottery.notice] : [])],
         status: currency !== 'CNY' ? 'unsupported_currency' :
-          !siteComplete ? 'site_incomplete' : !supplierComplete ? 'supplier_incomplete' : !lotteryComplete ? 'lottery_incomplete' : 'complete'
+          !siteComplete ? 'site_incomplete' : !supplierComplete ? 'supplier_incomplete' :
+            !lotteryComplete || !subsidyComplete ? 'lottery_incomplete' : 'complete'
       }, currency === 'CNY' ? 0 : null));
     }
     return dailyProfitReport(items, { range, currency, granularity, timezone: this.config.financeTimezone }, [
@@ -839,10 +890,10 @@ class CostAnalysisService {
         '支出按手工台账的发生日期归集；不同币种不会自动换算。',
         '利润为总收入减手工支出，不包含税费，也不扣除退款估算。',
         '用户总余额是当前未删除用户的 balance 合计并排除 ID 1；实际利润为利润减用户总余额，余额是当前快照且不随查询日期回溯。',
-        '消费毛利为主站全部 usage_logs.actual_cost（排除 ID 1，包含订阅）减外采供应商消费、号池维护支出和当日充值抽奖奖励；不扣其他手工支出或当前余额，毛利率以主站消费为分母。',
+        '消费毛利为主站全部 usage_logs.actual_cost（排除 ID 1，包含订阅）减外采供应商消费和其余扣除项（号池维护、当日充值抽奖奖励及补贴）；不扣其他手工支出或当前余额，毛利率以主站消费为分母。',
         '按资金时区每天 01:00 首次归档前一日，当天实时查询；历史重算复用原供应商消费、范围、倍率和汇率，更早消费缺口需从备份恢复。',
         '供应商汇总按完整历史充值倍率和配置汇率折算；缺失、异常或主站明细不完整时保持待核验，不以零成本推断利润；周期内任一天未知，趋势保留空缺。',
-        '充值抽奖奖励按兑换记录的 used_at 资金日统计，奖励金额作为营销赠送成本从消费毛利和真实收入中扣除；旧日报会在升级后自动补算。',
+        '充值抽奖奖励和备注包含“补贴”的余额入账按兑换记录的 used_at 资金日统计，均作为赠送成本从消费毛利中扣除；抽奖奖励与补贴分别归档，旧日报会在升级后自动补算。',
         '自动收入直接依赖 Sub2API 当前兑换记录；源记录被删除后，历史报表会同步减少。'
       ]
     };
@@ -912,15 +963,25 @@ class CostAnalysisService {
           SELECT generate_series($1::date, $2::date - 1, INTERVAL '1 day')::date AS date
         )
         SELECT dates.date::text,
-               COALESCE(SUM(r.value), 0) AS lottery_reward,
-               COUNT(r.id) AS lottery_transactions
+               COALESCE(SUM(r.value) FILTER (WHERE ${LOTTERY_REWARD_SQL}), 0) AS lottery_reward,
+               COUNT(r.id) FILTER (WHERE ${LOTTERY_REWARD_SQL}) AS lottery_transactions,
+               COALESCE(SUM(r.value) FILTER (WHERE ${SUBSIDY_DEDUCTION_SQL}), 0) AS subsidy,
+               COALESCE(jsonb_agg(jsonb_build_object(
+                 'id', r.id::text, 'type', r.type, 'value', r.value,
+                 'notes', COALESCE(r.notes, ''), 'usedAt', r.used_at,
+                 'userId', r.used_by::text
+               ) ORDER BY r.used_at, r.id) FILTER (WHERE ${LOTTERY_REWARD_SQL}), '[]'::jsonb) AS lottery_details,
+               COALESCE(jsonb_agg(jsonb_build_object(
+                 'id', r.id::text, 'type', r.type, 'value', r.value,
+                 'notes', COALESCE(r.notes, ''), 'usedAt', r.used_at,
+                 'userId', r.used_by::text
+               ) ORDER BY r.used_at, r.id) FILTER (WHERE ${SUBSIDY_DEDUCTION_SQL}), '[]'::jsonb) AS subsidy_details
         FROM dates
         LEFT JOIN redeem_codes r ON r.used_at >= $1::date::timestamp AT TIME ZONE $3
           AND r.used_at < $2::date::timestamp AT TIME ZONE $3
           AND (r.used_at AT TIME ZONE $3)::date = dates.date
           AND r.status = 'used'
           AND r.used_by IS DISTINCT FROM 1
-          AND ${LOTTERY_REWARD_SQL}
         GROUP BY dates.date
         ORDER BY dates.date
       `, [range.start, range.endExclusive, this.config.financeTimezone]);
@@ -929,7 +990,11 @@ class CostAnalysisService {
           date: row.date,
           lottery_reward: number(row.lottery_reward),
           lottery_transactions: number(row.lottery_transactions),
-          complete: true
+          subsidy: number(row.subsidy),
+          lotteryDetails: redemptionDetails(row.lottery_details),
+          subsidyDetails: redemptionDetails(row.subsidy_details),
+          complete: true,
+          subsidyComplete: true
         }))
       };
     } catch {

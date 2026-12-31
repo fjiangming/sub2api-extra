@@ -22,9 +22,9 @@ const CostAccountingUi = (() => {
       </div><div data-notice class="accounting-notice" role="status" hidden></div>
       <section id="accounting-automatic" role="tabpanel" aria-labelledby="accounting-tab-automatic">
         <div class="accounting-metrics" data-automatic-metrics></div><div class="accounting-aux" data-automatic-meta></div>
-        <section class="accounting-section"><div class="panel-heading"><h2>消费与毛利趋势</h2><div class="accounting-heading-actions"><button type="button" class="icon-button" data-supply-settings title="成本来源：外采与自营号池" aria-label="成本来源：外采与自营号池">${h.icon('layers')}</button><button type="button" class="icon-button" data-supplier-settings title="供应商简称与提醒设置" aria-label="供应商简称与提醒设置">${h.icon('sliders-horizontal')}</button><span class="muted" data-automatic-range></span></div></div><div id="accounting-automatic-chart" class="chart" role="img" aria-label="主站消费、供应商消费、号池维护成本、抽奖所得及消费毛利趋势"></div></section>
+        <section class="accounting-section"><div class="panel-heading"><h2>消费与毛利趋势</h2><div class="accounting-heading-actions"><button type="button" class="icon-button" data-supply-settings title="成本来源：外采与自营号池" aria-label="成本来源：外采与自营号池">${h.icon('layers')}</button><button type="button" class="icon-button" data-supplier-settings title="供应商简称与提醒设置" aria-label="供应商简称与提醒设置">${h.icon('sliders-horizontal')}</button><span class="muted" data-automatic-range></span></div></div><div id="accounting-automatic-chart" class="chart" role="img" aria-label="主站消费、供应商消费、其余扣除项及消费毛利趋势"></div></section>
         <section class="accounting-section"><div class="panel-heading accounting-detail-heading"><div class="accounting-subtabs" role="tablist" aria-label="消费明细">${[['days', '每日明细'], ['providers', '供应商汇总']].map(([key, label]) => `<button type="button" id="cost-detail-tab-${key}" role="tab" aria-controls="cost-detail-${key}" aria-selected="${key === 'days'}" tabindex="${key === 'days' ? 0 : -1}" data-detail-tab="${key}">${label}</button>`).join('')}</div><span class="muted" data-automatic-day-meta></span></div>
-          <div id="cost-detail-days" role="tabpanel" aria-labelledby="cost-detail-tab-days"><div class="table-wrap"><table class="accounting-automatic-table"><thead><tr><th>日期</th><th class="numeric">主站消费</th><th class="numeric">供应商消费</th><th class="numeric">号池维护成本</th><th class="numeric">当日抽奖所得</th><th class="numeric">消费毛利</th><th class="numeric">毛利率</th><th class="numeric">请求数</th><th>数据状态</th><th>操作</th></tr></thead><tbody data-automatic-days></tbody><tfoot data-automatic-total></tfoot></table></div>${pager('automatic-day')}</div>
+          <div id="cost-detail-days" role="tabpanel" aria-labelledby="cost-detail-tab-days"><div class="table-wrap"><table class="accounting-automatic-table"><thead><tr><th>日期</th><th class="numeric">主站消费</th><th class="numeric">供应商消费</th><th class="numeric">其余扣除项</th><th class="numeric">消费毛利</th><th class="numeric">毛利率</th><th class="numeric">请求数</th><th>数据状态</th><th>操作</th></tr></thead><tbody data-automatic-days></tbody><tfoot data-automatic-total></tfoot></table></div>${pager('automatic-day')}</div>
           <div id="cost-detail-providers" role="tabpanel" aria-labelledby="cost-detail-tab-providers" hidden><div data-provider-summary></div></div>
         </section>
       </section>
@@ -38,7 +38,7 @@ const CostAccountingUi = (() => {
           <p class="muted accounting-filter-total" data-filter-total></p><div class="table-wrap"><table class="accounting-cash-table"><thead><tr><th>日期</th><th>项目</th><th>收支</th><th>来源</th><th>供应商 / 用户</th><th class="numeric">金额（元）</th><th>统计状态</th><th>操作</th></tr></thead><tbody data-cash-rows></tbody></table></div>${pager('cash')}
         </section>
       </section>
-      <details class="accounting-rules"><summary>统计范围与数据来源</summary><p>消费毛利 = 主站实际消费 − 外采供应商实际消费 − 号池维护成本 − 当日充值抽奖所得。主站消费不含 ID 1；包含余额、赠送与订阅产生的用量，充值额度和余额独立展示。抽奖所得按兑换记录的 used_at 资金日归集，号池维护按实际支出日一次扣除，不分摊。供应商付款及自定义支出只计现金支出。标为自营的供应商不计入外采，纯自营期间外采为零。</p><p>自动收入恢复已使用余额兑换的入账口径，按使用日期统计正负额度；排除 ID 1、补贴及新旧充值抽奖奖励，以及并发、订阅、邀请等非金额兑换，已有有效排除事实沿用。关联支付订单不重复相加；未关联兑换的已付款订单按实收补充。额度可能含赠送、优惠，不等同渠道实收。手工收付按实际日期统计，所有金额统一按人民币原数值计算，历史 USD 100 计为人民币 100 元。</p><p>第一行按所选期间统计，列表搜索只筛记录。第二行的历史收入、历史支出、历史抽奖所得与累计净结余从资金时区 2026-10-01（含当天）累计至今，不受日期和粒度影响。累计净结余 = 该日起累计入账 − 该日起累计支出 − 历史抽奖所得 − 当前用户余额；余额排除 ID 1 及已删除用户。历史来源或余额缺失时保留未知，源站同步前已清理的数据无法恢复。</p><p>历史日报每日 01:00 自动归档，今天实时统计；缺失来源自动重试，未知不当零。消费毛利、净现金流和累计净结余均不表示经营净利润。</p></details>
+      <details class="accounting-rules"><summary>统计范围与数据来源</summary><p>消费毛利 = 主站实际消费 − 外采供应商实际消费 − 其余扣除项。其余扣除项 = 号池维护成本 + 当日充值抽奖所得 + 当日补贴；主站消费不含 ID 1，包含余额、赠送与订阅产生的用量，充值额度和余额独立展示。三类扣除可从每日明细单元格下钻查看。</p><p>自动收入恢复已使用余额兑换的入账口径，按使用日期统计正负额度；排除 ID 1、补贴及新旧充值抽奖奖励，以及并发、订阅、邀请等非金额兑换，已有有效排除事实沿用。关联支付订单不重复相加；未关联兑换的已付款订单按实收补充。额度可能含赠送、优惠，不等同渠道实收。手工收付按实际日期统计，所有金额统一按人民币原数值计算，历史 USD 100 计为人民币 100 元。</p><p>第一行按所选期间统计，列表搜索只筛记录。第二行的历史收入、历史支出、历史抽奖所得与累计净结余从资金时区 2026-10-01（含当天）累计至今，不受日期和粒度影响。累计净结余 = 该日起累计入账 − 该日起累计支出 − 历史抽奖所得 − 当前用户余额；余额排除 ID 1 及已删除用户。历史来源或余额缺失时保留未知，源站同步前已清理的数据无法恢复。</p><p>历史日报每日 01:00 自动归档，今天实时统计；缺失来源自动重试，未知不当零。消费毛利、净现金流和累计净结余均不表示经营净利润。</p></details>
       <dialog class="accounting-dialog" data-dialog aria-labelledby="accounting-drawer-title"><header class="accounting-drawer-header"><button type="button" class="icon-button" data-provider-group-back hidden title="返回供应商列表" aria-label="返回供应商列表">${h.icon('arrow-left')}</button><h2 id="accounting-drawer-title"></h2><button type="button" class="icon-button" data-close title="关闭" aria-label="关闭">${h.icon('x')}</button></header><div class="accounting-drawer-body" data-drawer></div></dialog>`;
 
     function fitMetrics() {
@@ -80,15 +80,14 @@ const CostAccountingUi = (() => {
       q('[data-automatic-metrics]').innerHTML =
         metric('主站消费', s.siteConsumption, '用户消费 · 不含 ID 1', 'siteConsumption') +
         metric('供应商实际消费', s.supplierConsumption, supplyHint, 'supplierConsumption') +
-        metric('号池维护成本', s.poolMaintenanceCost, '按实际支出日扣除', 'poolMaintenanceCost') +
-        metric('当日抽奖所得', s.lotteryReward, '充值抽奖 · 营销成本', 'lotteryReward') +
-        metric('消费毛利', s.profit, '扣外采、号池及抽奖', 'profit') +
+        metric('其余扣除项', s.otherDeductions, '号池 + 抽奖 + 补贴', 'otherDeductions') +
+        metric('消费毛利', s.profit, '扣外采及其余扣除项', 'profit') +
         metric('消费毛利率', s.margin, `${s.completeDays}/${s.days} 天数据完整`, 'margin', pct);
       q('[data-automatic-range]').textContent = `${r.range.start} 至 ${r.range.end} · CNY`; q('[data-automatic-day-meta]').textContent = '历史归档 / 当日实时';
       const notice = q('[data-notice]'); notice.hidden = s.completeDays === s.days && !r.archive?.pendingDays;
       notice.textContent = `${r.archive?.pendingDays ? `${r.archive.pendingDays} 天历史数据正在后台同步或重试。` : ''}${s.completeDays !== s.days ? `数据完整 ${s.completeDays}/${s.days} 天，完整日期毛利小计 ${money(r.completeSubtotal?.profit)} CNY。缺失日期留空。` : ''}`;
       renderMeta(); renderAutomaticDays(); renderProviders();
-      renderChart('accounting-automatic-chart', r.periods, [['siteConsumption', '主站消费', '#176b4d'], ['supplierConsumption', '供应商消费', '#b05a3c'], ['poolMaintenanceCost', '号池维护成本', '#008ca0'], ['lotteryReward', '抽奖所得', '#8a5a9b'], ['profit', '消费毛利', '#2d5ea8']], 'CNY'); readyIcons();
+      renderChart('accounting-automatic-chart', r.periods, [['siteConsumption', '主站消费', '#176b4d'], ['supplierConsumption', '供应商消费', '#b05a3c'], ['otherDeductions', '其余扣除项', '#008ca0'], ['profit', '消费毛利', '#2d5ea8']], 'CNY'); readyIcons();
     }
     function supplierProviderList(extra = []) {
       const providers = new Map();
@@ -156,13 +155,14 @@ const CostAccountingUi = (() => {
     }
     function renderAutomaticDays() {
       const r = state.report, size = 15, pages = Math.max(1, Math.ceil(r.items.length / size)); state.automaticPage = Math.max(1, Math.min(state.automaticPage, pages));
-      const labels = { complete: '数据完整', site_incomplete: '用量缺失', supplier_incomplete: '外采成本缺失', pool_maintenance_incomplete: '号池成本缺失', lottery_incomplete: '抽奖数据缺失', future: '未发生', pending_archive: '同步中', archive_failed: '自动重试', live_failed: '自动重试', live_pending: '实时查询中' };
-      const fields = [['siteConsumption', '主站消费'], ['supplierConsumption', '供应商消费'], ['poolMaintenanceCost', '号池维护成本'],
-        ['lotteryReward', '抽奖所得'], ['profit', '消费毛利'], ['margin', '毛利率']];
+      const labels = { complete: '数据完整', site_incomplete: '用量缺失', supplier_incomplete: '外采成本缺失', pool_maintenance_incomplete: '号池成本缺失', lottery_incomplete: '抽奖 / 补贴数据缺失', future: '未发生', pending_archive: '同步中', archive_failed: '自动重试', live_failed: '自动重试', live_pending: '实时查询中' };
+      const fields = [['siteConsumption', '主站消费'], ['supplierConsumption', '供应商消费'], ['otherDeductions', '其余扣除项'],
+        ['profit', '消费毛利'], ['margin', '毛利率']];
       const cells = row => fields.map(([key, label]) => {
         const value = e(key === 'margin' ? pct(row[key]) : money(row[key]));
-        const link = key === 'poolMaintenanceCost' && row.date && row[key] > 0;
-        return `<td class="numeric${row[key] < 0 ? ' negative-value' : ''}" data-label="${label}">${link ? button('data-pool-day', row.date, value) : value}</td>`;
+        const hasDeductionDetails = (row.lotteryDetails?.length || 0) + (row.subsidyDetails?.length || 0) > 0;
+        const link = key === 'otherDeductions' && row.date && row[key] != null && (row[key] !== 0 || hasDeductionDetails);
+        return `<td class="numeric${row[key] < 0 ? ' negative-value' : ''}" data-label="${label}">${link ? button('data-deductions-day', row.date, value) : value}</td>`;
       }).join('');
       q('[data-automatic-days]').innerHTML = r.items.slice((state.automaticPage - 1) * size, state.automaticPage * size).map(row =>
         `<tr><td class="accounting-day-date"><strong>${e(row.date)}</strong></td>${cells(row)}
@@ -266,7 +266,29 @@ const CostAccountingUi = (() => {
         e(provider.selfManaged ? '自营 · 不计入外采' : provider.complete ? '数据完整' : (provider.reasons || ['自动重试']).join('；')),
         `<div class="cost-provider-actions">${iconButton('data-provider-refresh', provider.id, 'refresh-cw', `刷新 ${provider.name} 消费`, `cost-provider-refresh" data-provider-date="${e(date)}`)}<button type="button" class="button secondary" data-provider-groups="${e(provider.id)}" data-provider-date="${e(date)}" aria-label="${e(`查看 ${provider.name} 分组明细`)}">${h.icon('list-tree')}<span>分组明细</span></button></div>`
       ]), 'cost-provider-daily-list');
-      drawer(`${date} · 消费与毛利`, `<div data-open-day="${e(date)}">${table(['项目', 'CNY'], [['主站消费', money(row.siteConsumption)], ['供应商消费', row.selfOnly ? '0（纯自营）' : money(row.supplierConsumption)], ['号池维护成本', button('data-pool-day', row.date, e(money(row.poolMaintenanceCost)))], ['当日抽奖所得', money(row.lotteryReward)], ['消费毛利', money(row.profit)], ['毛利率', pct(row.margin)]])}<h3>供应商账号消费</h3>${row.selfOnly ? '<p class="muted">纯自营，无外采成本</p>' : providers}<p class="muted">${row.mode === 'live' ? '今日实时' : '历史归档'} · ${e(row.computedAt ? h.formatDateTime(row.computedAt) : '等待同步')}</p>${row.complete && row.lastAttempt?.errorCode ? '<p class="muted">更新失败，保留最后一次完整归档，后台自动重试。</p>' : ''}${notices.length ? `<details><summary>来源状态</summary>${notices.map(text => `<p>${e(text)}</p>`).join('')}</details>` : ''}</div>`);
+      drawer(`${date} · 消费与毛利`, `<div data-open-day="${e(date)}">${table(['项目', 'CNY'], [['主站消费', money(row.siteConsumption)], ['供应商消费', row.selfOnly ? '0（纯自营）' : money(row.supplierConsumption)], ['其余扣除项', button('data-deductions-day', row.date, e(money(row.otherDeductions)))], ['消费毛利', money(row.profit)], ['毛利率', pct(row.margin)]])}<h3>供应商账号消费</h3>${row.selfOnly ? '<p class="muted">纯自营，无外采成本</p>' : providers}<p class="muted">${row.mode === 'live' ? '今日实时' : '历史归档'} · ${e(row.computedAt ? h.formatDateTime(row.computedAt) : '等待同步')}</p>${row.complete && row.lastAttempt?.errorCode ? '<p class="muted">更新失败，保留最后一次完整归档，后台自动重试。</p>' : ''}${notices.length ? `<details><summary>来源状态</summary>${notices.map(text => `<p>${e(text)}</p>`).join('')}</details>` : ''}</div>`);
+    }
+    async function deductionDetail(date) {
+      const row = state.report.items.find(item => item.date === date); if (!row) return;
+      const request = ++state.dialogRequest;
+      let pool = null, poolError = null;
+      try {
+        pool = await h.api(`${base}/pool-maintenance?${new URLSearchParams({ start: date, end: date, page: 1, pageSize: 100 })}`);
+      } catch (error) { poolError = error.message; }
+      if (!state.active || request !== state.dialogRequest) return;
+      const poolItems = pool?.items || [];
+      const lottery = Array.isArray(row.lotteryDetails) ? row.lotteryDetails : [];
+      const subsidy = Array.isArray(row.subsidyDetails) ? row.subsidyDetails : [];
+      const detailRows = [
+        ...poolItems.map(item => [e('号池维护成本'), e(money(item.amount)), e(item.note || item.sourceRef || '-'), button('data-record', item.key)]),
+        ...lottery.map(item => [e('充值抽奖所得'), e(money(item.value)), e(item.notes || '-'), e(`兑换 #${item.id}`)]),
+        ...subsidy.map(item => [e('补贴'), e(money(item.value)), e(item.notes || '-'), e(`兑换 #${item.id}`)])
+      ];
+      const missing = poolError ? `<p class="accounting-notice" role="alert">号池维护明细读取失败：${e(poolError)}</p>` : '';
+      const empty = detailRows.length ? '' : '<p class="empty-state">当天没有可展示的扣除明细</p>';
+      const poolLink = pool?.total > 0 ? button('data-pool-day', date, e(`号池维护 ${money(row.poolMaintenanceCost)}`)) : e(`号池维护 ${money(row.poolMaintenanceCost)}`);
+      const summary = `<p class="muted">${poolLink} · 抽奖所得 ${e(money(row.lotteryReward))} · 补贴 ${e(money(row.subsidy))} · 合计 ${e(money(row.otherDeductions))}</p>`;
+      drawer(`${date} · 其余扣除项`, `<div data-open-day="${e(date)}">${summary}${missing}${detailRows.length ? table(['类型', '金额（元）', '备注 / 记录', '操作'], detailRows, 'accounting-deduction-entries') : empty}</div>`);
     }
     function providerAccount(account, groupId) {
       const id = `${groupId}:${account.id}`;
@@ -478,6 +500,7 @@ const CostAccountingUi = (() => {
         if (node.dataset.detailTab) { for (const key of ['days', 'providers']) { const active = key === node.dataset.detailTab; q(`[data-detail-tab="${key}"]`).setAttribute('aria-selected', String(active)); q(`[data-detail-tab="${key}"]`).tabIndex = active ? 0 : -1; q(`#cost-detail-${key}`).hidden = !active; } return; }
         if (node.hasAttribute('data-supplier-settings')) return openSupplierSettings();
         if (node.hasAttribute('data-supply-settings')) return openSupplySettings();
+        if (node.dataset.deductionsDay) return deductionDetail(node.dataset.deductionsDay);
         if (node.dataset.poolDay) return poolDetail({ start: node.dataset.poolDay, end: node.dataset.poolDay, fromDay: Boolean(node.closest('[data-open-day]')) });
         if (node.dataset.poolStep) return poolDetail(state.poolRange, state.poolPage + Number(node.dataset.poolStep));
         if (node.hasAttribute('data-pool-add')) return entryForm(null, '', state.poolRange.end > state.report.live.date ? state.report.live.date : state.poolRange.end);
@@ -504,8 +527,8 @@ const CostAccountingUi = (() => {
             if (key === 'userBalance') return balanceDetail();
             state.direction = key === 'net' ? 'all' : key; state.cashPage = 1; return load();
           }
-          if (key === 'poolMaintenanceCost') return poolDetail(state.report.range);
-          const label = { siteConsumption: '主站消费', supplierConsumption: '供应商消费', lotteryReward: '当日抽奖所得', profit: '消费毛利', margin: '消费毛利率' }[key];
+          if (key === 'otherDeductions') return drawer('其余扣除项', table(['日期', 'CNY', '操作'], state.report.items.map(row => [e(row.date), button('data-deductions-day', row.date, e(money(row[key]))), button('data-day', row.date)])));
+          const label = { siteConsumption: '主站消费', supplierConsumption: '供应商消费', profit: '消费毛利', margin: '消费毛利率' }[key];
           return drawer(label, table(['日期', key === 'margin' ? '毛利率' : 'CNY', '操作'], state.report.items.map(row => [e(row.date), e(key === 'margin' ? pct(row[key]) : money(row[key])), button('data-day', row.date)])));
         }
       }; run().catch(error => h.toast(error.message, 'error'));
