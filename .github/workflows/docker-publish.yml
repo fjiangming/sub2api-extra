@@ -220,7 +220,10 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha,scope=${{ matrix.service }}-${{ matrix.arch }}
           cache-to: type=gha,mode=max,scope=${{ matrix.service }}-${{ matrix.arch }}
-          provenance: mode=max
+          # GHCR can reject the extra attestation blob during per-architecture
+          # push-by-digest uploads with `unknown blob`. The final publish job
+          # still verifies and assembles both native image manifests.
+          provenance: false
 
       - name: Check native runtime and image revision
         if: github.event_name != 'pull_request'
