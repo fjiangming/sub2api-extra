@@ -445,7 +445,8 @@ window.PoolGuardUi = (() => {
             <td>${v?.pelican ? (v.pelican.verdict==='normal'?'通过':'异常')+' / '+ (v.pelican.firstMs ?? '未知')+' ms' : '未检测'}</td>
             <td>${fp ? badge(fp.pass?'候选相符':'未通过',fp.pass?'green':'red') + '<small>' +
               esc((fp.rounds.at(-1)?.candidate || '未知')+' · '+fp.rounds.length+' 轮') + '</small>' : '未检测'}</td>
-            <td>${a.shared || !a.direct ? badge('仅观测') : quality(v)}</td><td>${date(v?.at)}<small>${esc(v?.source || '')}</small></td></tr>`;
+            <td>${a.shadow || !a.direct || a.shared && !(a.type === 'oauth' && a.groupIds?.length > 1)
+              ? badge('仅观测') : quality(v)}</td><td>${date(v?.at)}<small>${esc(v?.source || '')}</small></td></tr>`;
         }).join(''))}
         ${heading('最近巡检')}
         ${table(['时间','账号','预留请求','指纹库 · SDK / 参考版本','结论'],data.jobs.filter(j=>j.gid===r.id).slice(0,10).map(j =>
@@ -492,7 +493,11 @@ window.PoolGuardUi = (() => {
         ${heading('对照参数',badge('只读试算 · 不执行','blue'))}
         <div class="pg-fields">${field('errorPercent','失败率 ≥ %',0.01,100,0.01)}${field('consecutive','连续失败次数',1,100)}
         ${field('minReady','可用账号保底',1,1000)}${field('minQuality','质量门槛',1,100)}${field('maxRate','最高倍率',0,1000,0.01)}</div>
-        <div class="pg-choices">${active().members.filter(m => accounts.get(m.id).oauth && !m.schedulable && accounts.get(m.id).direct && !accounts.get(m.id).shared)
+        <div class="pg-choices">${active().members.filter(m => {
+          const a = accounts.get(m.id);
+          return a.oauth && !m.schedulable && a.direct && !a.shadow &&
+            (!a.shared || a.type === 'oauth' && a.groupIds?.length > 1);
+        })
           .map(m=>multi('reserveIds',m.id,'冷备 #' + m.id)).join('')}</div>
         ${trial ? heading(s.scenario==='replay'?'历史窗口对照':'试算结果',badge(trial.length + ' 个窗口')) +
           table(['采样时间','失败 / 请求','原策略','试算策略','试算可选与排除'],trial.map(row =>

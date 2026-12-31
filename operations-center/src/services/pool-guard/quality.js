@@ -104,24 +104,45 @@ function score(history, setting, traffic, now) {
     source: traffic?.total >= 10 ? '业务与巡检' : '定向巡检' };
 }
 
+function failedResult(result) {
+  if (!result) return false;
+  if (result.failed || result.pelican?.verdict === 'degraded') return true;
+  const fingerprint = result.fingerprint;
+  return Boolean(fingerprint && (!fingerprint.pass ||
+    !fingerprint.rounds?.every(round => round.valid && round.verdict === 'candidate_match')));
+}
+
 function qualityView(jobs, groupId, global, policy, health, now, sharedIds = new Set()) {
   const tag = profile(global, policy);
   const byId = {};
   const shared = sharedIds instanceof Set ? sharedIds : new Set(sharedIds);
   if (!policy.probe.ids.length && !shared.size) return {};
   for (const row of jobs) if ((row.gid === groupId || shared.has(row.aid)) &&
-    (row.profile === tag || shared.has(row.aid) && row.result?.failed)) {
+    (row.profile === tag || shared.has(row.aid) && failedResult(row.result))) {
     (byId[row.aid] ??= []).push(row);
   }
   const result = {};
   if (!policy.probe.ids.length) {
     for (const aid of shared) {
       const value = byId[aid] && score(byId[aid], policy.probe, health.accounts[aid], now);
-      if (value?.failed) result[aid] = value;
+      const latest = byId[aid]?.[0];
+      const explicitFailure = latest && failedResult(latest.result) &&
+        fresh(latest.at, now, policy.probe.maxAgeHours * 3600000);
+      if (value && shared.has(aid) && explicitFailure && !value.failed) {
+        result[aid] = { ...value, valid: false, failed: true, reason: value.reason || '其它分组巡检未通过' };
+      } else if (value?.failed) result[aid] = value;
     }
     return result;
   }
-  for (const aid of policy.probe.ids) result[aid] = score(byId[aid] || [], policy.probe, health.accounts[aid], now);
+  for (const aid of policy.probe.ids) {
+    const value = score(byId[aid] || [], policy.probe, health.accounts[aid], now);
+    const latest = byId[aid]?.[0];
+    const explicitFailure = latest && failedResult(latest.result) &&
+      fresh(latest.at, now, policy.probe.maxAgeHours * 3600000);
+    result[aid] = value && shared.has(aid) && explicitFailure && !value.failed
+      ? { ...value, valid: false, failed: true, reason: value.reason || '其它分组巡检未通过' }
+      : value;
+  }
   return result;
 }
 
