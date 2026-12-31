@@ -313,6 +313,21 @@
 .pg-root .account-table th:nth-child(10) { width: 13%; }
 .pg-root .account-table .pg-meter { display: block; width: 100%; }
 .pg-root .account-table .pg-meter meter { width: 100%; margin-top: 4px; }
+.pg-root .account-table [hidden] { display: none !important; }
+.pg-root .pg-account-column-control { position: relative; }
+.pg-root .pg-account-column-menu { position: absolute; z-index: 20; top: calc(100% + 6px); right: 0; display: grid; gap: 7px; min-width: 235px; padding: 12px; border: 1px solid #cdd8de; border-radius: 6px; background: #fff; box-shadow: 0 8px 22px rgba(31,42,51,.14); }
+.pg-root .pg-account-column-menu[hidden] { display: none; }
+.pg-root .pg-account-column-menu strong { font-size: 12px; }
+.pg-root .pg-account-column-menu small { color: #687681; font-size: 10px; }
+.pg-root .pg-account-column-menu .checkline { justify-content: flex-start; padding: 3px 0; }
+.pg-root .pg-account-column-head { display: inline-flex; align-items: flex-start; justify-content: space-between; gap: 5px; width: 100%; padding: 0; border: 0; background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.pg-root .pg-account-column-head:hover { color: #147d73; }
+.pg-root .pg-account-column-head [data-lucide] { width: 12px; height: 12px; flex: 0 0 auto; margin-top: 1px; opacity: .55; }
+.pg-root .pg-finance-cell { display: grid; gap: 5px; min-width: 0; }
+.pg-root .pg-cost-editor { display: grid; gap: 2px; min-width: 0; color: var(--text); }
+.pg-root .pg-cost-editor span { font-size: 10px; color: var(--muted); }
+.pg-root .pg-cost-editor input { width: 100%; min-width: 0; padding: 4px 5px; font-size: 11px; }
+.pg-root .pg-cost-editor small { font-size: 9px; line-height: 1.2; }
 .pg-root .quota-bar { width: 100px; height: 6px; overflow: hidden; border-radius: 999px; background: #e7ecee; }
 .pg-root .quota-bar i { display: block; height: 100%; border-radius: inherit; background: #18724f; }
 .pg-root .timeline { display: grid; gap: 0; }

@@ -47,6 +47,8 @@ class PoolGuardStore {
       CREATE INDEX IF NOT EXISTS pg_action_site ON pg_action(site,at DESC);
       CREATE TABLE IF NOT EXISTS pg_reserve_consent(site TEXT NOT NULL,gid TEXT NOT NULL,aid TEXT NOT NULL,
         version TEXT NOT NULL,PRIMARY KEY(site,gid,aid));
+      CREATE TABLE IF NOT EXISTS pg_account_cost(site TEXT NOT NULL,account_id TEXT NOT NULL,
+        cost TEXT NOT NULL,updated_at INTEGER NOT NULL,actor TEXT,PRIMARY KEY(site,account_id));
       CREATE UNIQUE INDEX IF NOT EXISTS pg_claim ON pg_action(site,aid) WHERE status='claimed';`);
     try { fs.chmodSync(filename, 0o600); } catch { /* Windows uses directory ACLs. */ }
     return this;
@@ -120,6 +122,24 @@ class PoolGuardStore {
       (byGroup[row.gid] ??= {})[row.aid] = row.version;
     }
     return byGroup;
+  }
+
+  accountCosts(site) {
+    return new Map(this.db.prepare('SELECT account_id,cost FROM pg_account_cost WHERE site=?').all(site)
+      .map(row => [String(row.account_id), Number(row.cost)]).filter(([, cost]) => Number.isFinite(cost) && cost >= 0));
+  }
+
+  setAccountCost(site, accountId, cost, actor = null) {
+    if (cost == null) {
+      this.db.prepare('DELETE FROM pg_account_cost WHERE site=? AND account_id=?').run(site, accountId);
+      return null;
+    }
+    const value = Number(cost);
+    if (!Number.isFinite(value) || value < 0) fail('购买成本必须是大于等于 0 的数字');
+    this.db.prepare(`INSERT INTO pg_account_cost(site,account_id,cost,updated_at,actor) VALUES(?,?,?,?,?)
+      ON CONFLICT(site,account_id) DO UPDATE SET cost=excluded.cost,updated_at=excluded.updated_at,actor=excluded.actor`)
+      .run(site, accountId, String(value), this.now(), actor);
+    return value;
   }
 
   acquire(site, ms = 45000) {

@@ -123,26 +123,25 @@ class PoolGuardSource extends GroupMonitorSource {
         WHERE table_schema='public' AND table_name='usage_logs'`)).rows.map(row => row.column_name);
       const has = name => columns.includes(name);
       let finance = new Map(), financeReady = false;
-      if (has('account_id') && has('created_at') && has('actual_cost')) {
-        const costBase = has('account_stats_cost') ? 'account_stats_cost' : has('total_cost') ? 'total_cost' : 'actual_cost';
-        const multiplier = has('account_rate_multiplier') ? 'COALESCE(account_rate_multiplier,1)' : '1';
+      // User billing is the complete historical request charge for the account.
+      // System administrator requests (user_id = 1) are deliberately excluded;
+      // there is no rolling 24-hour window here because the operator-entered
+      // purchase cost is compared with the account's lifetime user revenue.
+      if (has('account_id') && has('actual_cost') && has('user_id')) {
         const result = await client.query(`SELECT account_id::text AS id,
-          COALESCE(SUM(actual_cost),0)::text AS charge,
-          COALESCE(SUM(COALESCE(${costBase},0) * ${multiplier}),0)::text AS cost
+          COALESCE(SUM(actual_cost),0)::text AS charge
           FROM public.usage_logs WHERE account_id IS NOT NULL
-            AND created_at >= NOW() - INTERVAL '24 hours' GROUP BY account_id`);
+            AND user_id::text IS DISTINCT FROM '1' GROUP BY account_id`);
         financeReady = true;
         finance = new Map(result.rows.map(row => {
           const charge = numeric(row.charge) ?? 0;
-          const cost = numeric(row.cost) ?? 0;
-          const profit = charge - cost;
-          return [row.id, { windowHours: 24, charge, cost, profit,
-            margin: charge ? Math.round(profit / charge * 10000) / 100 : null }];
+          return [row.id, { history: true, charge, cost: null, profit: null, margin: null,
+            costSource: 'manual' }];
         }));
       }
       for (const account of accounts) account.finance = finance.get(account.id) ||
-        { windowHours: 24, charge: financeReady ? 0 : null, cost: financeReady ? 0 : null,
-          profit: financeReady ? 0 : null, margin: financeReady ? null : null };
+        { history: financeReady, charge: financeReady ? 0 : null, cost: null,
+          profit: null, margin: null, costSource: 'manual' };
       const byId = new Map(accounts.map(account => [account.id, account]));
       for (const account of accounts) {
         if (!account.shadow) continue;

@@ -3,7 +3,7 @@
 const { AppError } = require('../../errors');
 const { fail } = require('../../pool-guard-store');
 const { readWallets, label } = require('./source');
-const { groupSchema, saveSchema, commandSchema, simulateSchema, parse } = require('./settings');
+const { groupSchema, saveSchema, commandSchema, simulateSchema, accountCostSchema, parse } = require('./settings');
 const { evaluate, simulate } = require('./policy');
 const { scanAlerts, routes, event } = require('./alerts');
 const { PoolGuardSignals } = require('./signals');
@@ -25,6 +25,20 @@ function validateMembers(value, existing, frame) {
       if (name === 'tuneIds' && !a.schedulable && !existing.tuneIds.includes(id)) fail('仅可新增常开调优账号');
     }
   }
+}
+
+function purchaseFinance(finance, cost) {
+  const value = { ...(finance || {}), cost: cost == null ? null : cost, costSource: 'manual' };
+  const charge = Number(value.charge);
+  if (!Number.isFinite(charge) || cost == null) {
+    value.profit = null;
+    value.margin = null;
+    return value;
+  }
+  value.profit = Math.round((charge - cost) * 100000000) / 100000000;
+  // Keep the existing margin convention: profit divided by user revenue.
+  value.margin = charge ? Math.round(value.profit / charge * 10000) / 100 : null;
+  return value;
 }
 
 class PoolGuardService {
@@ -139,6 +153,10 @@ class PoolGuardService {
       });
       this.flush(site);
       return;
+    }
+    const purchaseCosts = this.store.accountCosts(site);
+    for (const account of inventory.accounts) {
+      account.finance = purchaseFinance(account.finance, purchaseCosts.has(account.id) ? purchaseCosts.get(account.id) : null);
     }
     if (this.stopping || this.source.scope() !== site || this.store.config(site).revision !== cfg.revision ||
       !this.store.acquire(site)) return;
@@ -328,6 +346,27 @@ class PoolGuardService {
     await this.scan();
     this.schedule(updated.global.pollSeconds * 1000);
     return { revision: updated.revision };
+  }
+
+  async setAccountCost(body, actor) {
+    const site = this.changeSite();
+    const input = parse(accountCostSchema, body);
+    this.store.config(site, input);
+    if (!this.inventory) await this.scan();
+    const account = this.inventory?.accounts.find(row => row.id === input.accountId);
+    if (!account || account.type !== 'oauth') fail('仅支持已采集的 OAuth 账号录入购买成本');
+    let cost;
+    this.store.atomic(() => {
+      cost = this.store.setAccountCost(site, input.accountId, input.cost, label(actor));
+      this.store.append(site, {
+        ...event('config', '记录', 'OAuth 账号购买成本已更新',
+          `账号 #${input.accountId}（${account.name}）` + (cost == null ? '已清除购买成本' : '购买成本 ' + cost) + '。',
+          null, input.accountId), actor: label(actor)
+      });
+    });
+    await this.scan();
+    const updated = this.inventory?.accounts.find(row => row.id === input.accountId);
+    return { accountId: input.accountId, finance: updated?.finance || purchaseFinance(null, cost) };
   }
 
   async command(body, actor) {

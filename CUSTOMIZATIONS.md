@@ -1,5 +1,17 @@
 # 个性化功能维护台账
 
+## 2026-12-31 号池维护账号购买成本与历史利润
+
+号池维护账号列表新增 OAuth 账号购买成本人工录入。成本按账号和站点范围持久化，支持留空清除；用户扣费改为读取 `usage_logs` 的全历史记录并排除系统管理员 `user_id=1`，不再使用近 24 小时窗口或上游成本字段。利润 = 用户扣费 - 购买成本，利润率 = 利润 / 用户扣费，录入成本或新增请求后随下一轮采集动态更新。
+
+- `operations-center/src/pool-guard-store.js`：增加站点隔离的账号购买成本表和读写方法，保留更新时间与操作者审计信息。
+- `operations-center/src/services/pool-guard/source.js`：按账号汇总全历史非管理员用户扣费；缺少必要字段时返回未知，不伪造金额。
+- `operations-center/src/services/pool-guard/service.js`、`src/services/pool-guard/settings.js`、`src/app.js`：增加受 CSRF 和会话保护的购买成本接口，仅允许 OAuth 账号，动态计算利润与利润率。
+- `operations-center/public/pool-guard-ui.js`、`pool-guard.css`：账号列表成本单元格改为可直接输入，列头展示全历史口径和管理员排除规则。
+- `operations-center/tests/pool-guard.test.js`：覆盖历史扣费、管理员排除、成本保存 / 清除及利润计算。
+
+验证：`npm run check:pool-guard`、`node --test --test-concurrency=1 tests/pool-guard.test.js`（22 项）和 `tests/frontend-layout.test.js`（8 项）通过；浏览器检查未运行，当前工作区未部署、未推送。
+
 ## 2026-12-31 号池维护 OAuth 全量写授权与分组筛选刷新
 
 号池维护增加 OAuth-only 全量条件写授权开关 `POOL_GUARD_WRITER_OAUTH_ALL`，不再要求为每个新增 OAuth 账号逐条配置授权。该开关只放行非影子 OAuth 账号的 `schedulable` / `priority` 条件写，API Key、其它凭据类型和普通管理员写入仍被拒绝；主站条件写端点必须已部署，运营中心不会回退到普通更新接口。额度提醒、调度策略、质量巡检和消息审计的分组复选状态改为统一本地投影，选择后立即刷新账号 / 事件列表；支持多分组范围、全部分组与清空，并取消旧请求，避免慢响应覆盖新选择。
@@ -4185,3 +4197,21 @@ GitHub Actions 运行 `45390778277` 的镜像流程在 `Provider monitor billing
 安全边界：主站仍不新增接口或代码；Provider Monitor 是唯一接触主站 OAuth 测试能力的服务，内部端点只接受独立 HMAC 签名并校验一次性 nonce。浏览器、运营中心和降智检测端均不接触 OAuth Token。Provider Monitor 未配置 `PROVIDER_MONITOR_POOL_GUARD_*` Secret 时端点保持关闭；含 OAuth 规则但未配置 `POOL_GUARD_PROVIDER_MONITOR_*` Secret 时，降智检测配置校验拒绝加载，不会退回直连；Key 账号既有检测路径不变。
 
 验证：Provider Monitor 全量 **410 项通过**；Degradation Detector 全量 **316 项通过**；Operations Center 定向号池 / 语法检查通过，独立导出并发测试 **36 项通过**。Operations Center 全量 **1195 项通过、1 项时序波动失败**，失败用例单独重跑 **36 项全部通过**；三个 Compose `config --quiet` 及 `git diff --check` 通过。未修改主站、未连接服务器、未提交或推送 GitHub、未部署或探测真实账号。
+
+# 2026-12-31：号池维护分组仅显示 OAuth 分组
+
+额度提醒、调度策略、质量巡检及模拟回放的分组选择器只展示至少包含一个 OAuth 账号的分组；平台筛选同步隐藏无 OAuth 分组的平台，并在刷新或切换页签时自动清理失效选择。消息审计等非号池策略范围仍保留原有分组目录。
+
+验证：`npm run check:pool-guard` 与 `node --test --test-concurrency=1 tests/frontend-layout.test.js` 通过；未修改主站、未连接服务器、未提交或部署。
+
+# 2026-12-31：OAuth 账号列表支持列显示控制
+
+账号列表的可选数据列可通过列头的隐藏按钮快速隐藏，也可通过「列设置」菜单恢复；账号选择和完整账号名称固定保留，移动端隐藏列同步生效。列显示状态仅保存在当前运营中心页面会话中，不影响后端数据或其他模块。
+
+验证：`node --check public/pool-guard-ui.js`、`npm run check:pool-guard` 与前端布局测试通过；未修改主站、未连接服务器、未提交或部署。
+
+# 2026-12-31：维护分组选中后允许保存
+
+额度提醒、调度策略、质量巡检和模拟回放的维护分组选中会初始化当前分组配置并启用保存按钮；多选分组后保存会将当前编辑配置应用到全部勾选分组。选择范围状态与实际字段修改分开跟踪，避免选组后保存按钮一直置灰。
+
+验证：`node --check public/pool-guard-ui.js`、`npm run check:pool-guard` 与前端布局测试通过；未修改主站、未连接服务器、未提交或部署。

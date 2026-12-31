@@ -481,6 +481,8 @@ function createApp({ config, database, auth, inspector, metrics, profiles, laten
     res.json(await poolGuard.save(req.body, req.auth.actorId || req.auth.actor))));
   api.post('/pool-guard/commands', csrf, guardLimiter, asyncRoute(async (req, res) =>
     res.json(await poolGuard.command(req.body, req.auth.actorId || req.auth.actor))));
+  api.put('/pool-guard/accounts/:id/cost', csrf, guardLimiter, asyncRoute(async (req, res) =>
+    res.json(await poolGuard.setAccountCost({ ...req.body, accountId: req.params.id }, req.auth.actorId || req.auth.actor))));
   api.post('/pool-guard/simulate', csrf, guardLimiter, asyncRoute(async (req, res) =>
     res.json(poolGuard.simulate(req.body))));
   const groupMonitorLimiter = rateLimit({ windowMs: 60000, limit: 30, standardHeaders: 'draft-8', legacyHeaders: false });

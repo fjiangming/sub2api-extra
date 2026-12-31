@@ -77,6 +77,10 @@ const groupSchema = z.object({
 const guardVersion = {
   scope: z.string().uuid(), revision: z.number().int().nonnegative()
 };
+const accountCostSchema = z.object({
+  ...guardVersion, accountId: id,
+  cost: z.number().finite().min(0).max(1000000000000).nullable()
+}).strict();
 const saveSchema = z.discriminatedUnion('kind', [
   z.object({ ...guardVersion, kind: z.literal('global'), value: globalSchema }).strict(),
   z.object({ ...guardVersion, kind: z.literal('group'), groupId: id, value: groupSchema }).strict()
@@ -139,4 +143,5 @@ function guardOptions(env) {
   } catch { throw new Error('号池维护服务地址、站点标识、独立授权或排除的 Key ID 无效'); }
 }
 
-module.exports = { globalSchema, groupSchema, saveSchema, commandSchema, simulateSchema, parse, categories, guardOptions };
+module.exports = { globalSchema, groupSchema, saveSchema, commandSchema, simulateSchema, accountCostSchema,
+  parse, categories, guardOptions };

@@ -139,6 +139,41 @@ test('read-only snapshot includes inactive, empty, unbound and revoked accounts 
   assert.equal(f.cfg().revision,current.revision);
 });
 
+test('OAuth account purchase cost is editable and lifetime user billing excludes administrator id 1', async t => {
+  const f = await setup(t);
+  await f.db.exec(`CREATE TABLE usage_logs(
+    id bigint PRIMARY KEY, user_id bigint, account_id bigint, group_id bigint,
+    actual_cost numeric, created_at timestamptz
+  );
+  INSERT INTO usage_logs VALUES
+    (1,1,1101,11,99,'2025-01-01T00:00:00Z'),
+    (2,2,1101,11,3,'2025-01-02T00:00:00Z'),
+    (3,3,1101,11,4,'2026-12-30T00:00:00Z'),
+    (4,2,1102,11,2,'2026-12-30T00:00:00Z');`);
+  await f.service.scan();
+  let account = (await f.service.report()).accounts.find(row => row.id === '1101');
+  assert.equal(account.finance.charge, 7);
+  assert.equal(account.finance.cost, null);
+  assert.equal(account.finance.profit, null);
+
+  const changed = await f.service.setAccountCost({ ...f.guard(), accountId: '1101', cost: 5 }, 'tester');
+  assert.equal(changed.finance.cost, 5);
+  assert.equal(changed.finance.charge, 7);
+  assert.equal(changed.finance.profit, 2);
+  assert.equal(changed.finance.margin, 28.57);
+  account = (await f.service.report()).accounts.find(row => row.id === '1101');
+  assert.deepEqual(account.finance, changed.finance);
+
+  await f.db.exec("INSERT INTO usage_logs VALUES (5,1,1101,11,1000,'2026-12-31T00:00:00Z')");
+  await f.service.scan();
+  account = (await f.service.report()).accounts.find(row => row.id === '1101');
+  assert.equal(account.finance.charge, 7);
+
+  const cleared = await f.service.setAccountCost({ ...f.guard(), accountId: '1101', cost: null }, 'tester');
+  assert.equal(cleared.finance.cost, null);
+  assert.equal(cleared.finance.profit, null);
+});
+
 test('paid windows alert independently per group, escalate immediately, rearm after recovery and confirm fresh resets', async t=>{
   const f=await setup(t);
   await f.save({channelIds:['b']},'11');
@@ -283,7 +318,7 @@ test('http endpoints require real session and CSRF and never expose provider set
   const login=await fetch(url+'/auth/login',{method:'POST',headers:{'content-type':'application/json'},
     body:JSON.stringify({username:f.config.adminUser,password:f.config.adminPassword})});
   const session=await login.json(),headers={cookie:login.headers.get('set-cookie').split(';')[0],'content-type':'application/json'};
-  for (const [method,path] of [['PUT','settings'],['POST','commands'],['POST','simulate']]) {
+  for (const [method,path] of [['PUT','settings'],['POST','commands'],['POST','simulate'],['PUT','accounts/1101/cost']]) {
     assert.equal((await fetch(url+'/pool-guard/'+path,{method,headers,body:'{}'})).status,403);
   }
   const response=await fetch(url+'/pool-guard?directory=1',{headers});
@@ -293,6 +328,10 @@ test('http endpoints require real session and CSRF and never expose provider set
   const send=(kind,value)=>fetch(url+'/pool-guard/settings',{method:'PUT',headers,body:JSON.stringify({...f.guard(),kind,value})});
   assert.equal((await send('global',{unexpected:true})).status,400);
   assert.equal((await send('global',{creditsLow:2})).status,200);
+  const cost=await fetch(url+'/pool-guard/accounts/1101/cost',{method:'PUT',headers,
+    body:JSON.stringify({...f.guard(),cost:12.5})});
+  assert.equal(cost.status,200);
+  assert.equal((await cost.json()).finance.cost,12.5);
 });
 
 test('terminal index counts final delivery once, including interrupted SSE 200; excludes clients, probes and dropped events',()=>{

@@ -28,6 +28,9 @@ test('pool maintenance keeps the operations shell and uses the demo interaction 
   assert.match(poolUi, /class="page-head"/);
   assert.match(poolUi, /class="platform-strip"/);
   assert.match(poolUi, /class="group-option/);
+  assert.match(poolUi, /const hasOAuth = group =>/);
+  assert.match(poolUi, /const oauthOnlyTab = \(\) => \['quota', 'policy', 'quality', 'simulate'\]/);
+  assert.match(poolUi, /groupCards\('group', s\.group, '维护分组', false, true\)/);
   assert.match(poolUi, /pg-demo-sidebar/);
   assert.match(poolUi, /pg-demo-main/);
   assert.match(poolUi, /账号（完整名称）/);
@@ -36,7 +39,12 @@ test('pool maintenance keeps the operations shell and uses the demo interaction 
   assert.match(poolUi, /鹈鹕检测/);
   assert.match(poolUi, /指纹检测/);
   assert.match(poolUi, /成本 \/ 用户扣费 \/ 利润 \/ 利润率/);
+  assert.match(poolUi, /accountColumnMenu/);
+  assert.match(poolUi, /data-pg="account-hide-column"/);
+  assert.match(poolUi, /data-account-column-toggle/);
   assert.match(poolUi, /selectedScopes/);
+  assert.match(poolUi, /selectionDirty/);
+  assert.match(poolUi, /hasPendingChanges/);
   assert.match(poolUi, /new AbortController\(\)/);
   assert.match(poolUi, /eventInScope/);
   assert.match(poolStyles, /\.pg-demo-account-table/);
