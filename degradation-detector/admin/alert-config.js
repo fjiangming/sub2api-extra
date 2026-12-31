@@ -5,6 +5,7 @@
   const levels = ['passive', 'active', 'timeSensitive', 'critical'];
   const labels = { passive: '被动', active: '主动', timeSensitive: '时效', critical: '严重' };
   const detectorLabels = { iq: '智商检测', fingerprint: 'Fingerpoint' };
+  const channelLabels = { webhook: 'Webhook', telegram: 'Telegram', gotify: 'Gotify', bark: 'Bark', email: 'Email', wecom: '企业微信', serverchan: 'Server酱', dingtalk: '钉钉', feishu: '飞书' };
   let csrf = '';
   let data = { settings: {}, rules: [], platforms: [] };
   let channels = [];
@@ -52,6 +53,102 @@
     document.querySelectorAll('.period-delete').forEach(button => button.addEventListener('click', event => {
       event.currentTarget.closest('.alert-period')?.remove();
     }));
+    refreshIcons();
+  }
+
+  function barkPeriodMarkup(period = {}) {
+    return `<div class="alert-bark-period" data-alert-bark-period>
+      <label><span>开始</span><input type="time" data-alert-bark-start value="${esc(period.start || '')}" required></label>
+      <label><span>结束</span><input type="time" data-alert-bark-end value="${esc(period.end || '')}" required></label>
+      <label><span>提醒级别</span><select data-alert-bark-level>${levelOptions(period.level || 'critical')}</select></label>
+      <button class="icon-button" type="button" data-alert-bark-remove title="删除时段" aria-label="删除时段">${icon('trash-2')}</button>
+    </div>`;
+  }
+
+  function syncChannelFields(form) {
+    const bark = form.elements.type.value === 'bark';
+    const barkFields = form.querySelector('[data-alert-channel-fields="bark"]');
+    if (barkFields) barkFields.hidden = !bark;
+    form.querySelectorAll('[data-alert-channel-json-field]').forEach((field) => { field.hidden = bark; });
+    if (!bark) return;
+    const schedule = form.elements.barkScheduleEnabled.checked;
+    const fieldset = form.querySelector('[data-alert-bark-schedule]');
+    fieldset.hidden = !schedule;
+    fieldset.disabled = !schedule;
+    const rows = form.querySelectorAll('[data-alert-bark-period]');
+    form.querySelector('[data-alert-bark-add-period]').disabled = rows.length >= 24;
+    rows.forEach((row) => { row.querySelector('[data-alert-bark-remove]').disabled = rows.length <= 1; });
+  }
+
+  function channelPayload(form) {
+    const type = form.elements.type.value;
+    let config = {};
+    let credentials = {};
+    if (type !== 'bark') {
+      config = JSON.parse(form.elements.config.value || '{}');
+      credentials = JSON.parse(form.elements.credentials.value || '{}');
+    } else {
+      const optional = (key, value) => { const trimmed = value.trim(); if (trimmed) config[key] = trimmed; };
+      config.endpoint = form.elements.barkEndpoint.value.trim() || 'https://api.day.app/push';
+      config.level = form.elements.barkLevel.value;
+      config.call = form.elements.barkCall.checked;
+      optional('sound', form.elements.barkSound.value);
+      optional('group', form.elements.barkGroup.value);
+      optional('titlePrefix', form.elements.barkTitlePrefix.value);
+      if (form.elements.barkScheduleEnabled.checked || form.dataset.barkScheduleConfigured === 'true') {
+        config.levelSchedule = {
+          enabled: form.elements.barkScheduleEnabled.checked,
+          timezone: form.elements.barkScheduleTimezone.value.trim(),
+          periods: [...form.querySelectorAll('[data-alert-bark-period]')].map((row) => ({
+            start: row.querySelector('[data-alert-bark-start]').value,
+            end: row.querySelector('[data-alert-bark-end]').value,
+            level: row.querySelector('[data-alert-bark-level]').value
+          }))
+        };
+      }
+      const deviceKey = form.elements.barkDeviceKey.value.trim();
+      if (deviceKey) credentials.deviceKey = deviceKey;
+    }
+    return { name: form.elements.name.value.trim(), type, enabled: form.elements.enabled.checked, config, credentials };
+  }
+
+  function openChannel(channel = null) {
+    const form = $('alert-channel-form');
+    form.reset();
+    form.elements.id.value = channel?.id || '';
+    form.elements.name.value = channel?.name || '';
+    form.elements.type.value = channel?.type || 'webhook';
+    form.elements.config.value = JSON.stringify(channel?.config || {}, null, 2);
+    form.elements.credentials.value = '{}';
+    form.elements.enabled.checked = channel?.enabled ?? true;
+    const schedule = channel?.config?.levelSchedule;
+    form.dataset.barkScheduleConfigured = String(Boolean(schedule));
+    form.elements.barkDeviceKey.value = '';
+    form.elements.barkEndpoint.value = channel?.config?.endpoint || 'https://api.day.app/push';
+    form.elements.barkLevel.value = channel?.config?.level || 'timeSensitive';
+    form.elements.barkSound.value = channel?.config?.sound ?? 'alarm';
+    form.elements.barkGroup.value = channel?.config?.group || '降智检测';
+    form.elements.barkTitlePrefix.value = channel?.config?.titlePrefix || '';
+    form.elements.barkCall.checked = Boolean(channel?.config?.call);
+    form.elements.barkScheduleEnabled.checked = schedule?.enabled === true;
+    form.elements.barkScheduleTimezone.value = schedule?.timezone || 'Asia/Shanghai';
+    const periods = Array.isArray(schedule?.periods) && schedule.periods.length ? schedule.periods : [{ start: '22:00', end: '08:00', level: 'critical' }];
+    form.querySelector('[data-alert-bark-periods]').innerHTML = periods.map(barkPeriodMarkup).join('');
+    $('alert-channel-error').textContent = '';
+    syncChannelFields(form);
+    $('alert-channel-dialog').showModal();
+    refreshIcons();
+  }
+
+  function renderChannelManager() {
+    $('alert-channel-manager').innerHTML = channels.length
+      ? channels.map(channel => `<div class="alert-channel-row" data-channel-row="${esc(channel.id)}">
+          ${switchMarkup({ className: 'compact', checked: channel.enabled, label: channel.name || channel.id, dataAttrs: ` data-channel-toggle="${esc(channel.id)}"` })}
+          <small>${esc(channelLabels[channel.type] || channel.type)}${channel.credentialFields?.length ? ` · ${channel.credentialFields.length} 项凭据` : ''}</small>
+          <small>${channel.enabled ? '已启用' : '已停用'}</small>
+          <div class="alert-channel-actions"><button class="icon-button" type="button" data-channel-edit="${esc(channel.id)}" title="编辑" aria-label="编辑">${icon('pencil')}</button><button class="icon-button" type="button" data-channel-test="${esc(channel.id)}" title="测试" aria-label="测试">${icon('send')}</button><button class="icon-button" type="button" data-channel-delete="${esc(channel.id)}" title="删除" aria-label="删除">${icon('trash-2')}</button></div>
+        </div>`).join('')
+      : '<p class="alert-empty">尚未配置通知通道，请添加一个通道后再启用提醒。</p>';
     refreshIcons();
   }
 
@@ -112,8 +209,9 @@
           ${switchMarkup({ className: 'compact', checked: selectedChannels.has(String(channel.id)) && channel.enabled, label: channel.name || channel.id, dataAttrs: ` data-channel-id="${esc(channel.id)}"${channel.enabled ? '' : ' disabled'}` })}
           <small>${esc(channel.type || '')}${channel.enabled ? '' : ' · 已停用'}</small>
         </div>`).join('')
-      : '<p class="alert-empty">未读取到可用通道。请先在供应商监控中配置并启用通道。</p>';
-    $('alert-channel-status').textContent = channels.length ? `已加载 ${channels.length} 个通道` : '未配置供应商监控集成';
+      : '<p class="alert-empty">尚未配置通知通道，请先添加并启用一个通道。</p>';
+    $('alert-channel-status').textContent = channels.length ? `已加载 ${channels.length} 个通道` : '尚未配置通知通道';
+    renderChannelManager();
     renderPlatformPanels();
     refreshIcons();
   }
@@ -136,13 +234,47 @@
     }));
   }
 
+  async function saveChannelForm(event) {
+    event.preventDefault();
+    const form = $('alert-channel-form');
+    try {
+      const payload = channelPayload(form);
+      const id = form.elements.id.value;
+      await api(id ? `/api/admin/alerts/channels/${encodeURIComponent(id)}` : '/api/admin/alerts/channels', {
+        method: id ? 'PUT' : 'POST', body: JSON.stringify(payload)
+      });
+      form.closest('dialog').close();
+      await load();
+      $('alert-channel-status').textContent = '通知通道已保存';
+    } catch (error) {
+      $('alert-channel-error').textContent = error.message;
+    }
+  }
+
+  async function toggleChannel(id, enabled) {
+    const channel = channels.find((item) => item.id === id);
+    if (!channel) return;
+    try {
+      await api(`/api/admin/alerts/channels/${encodeURIComponent(id)}`, {
+        method: 'PUT', body: JSON.stringify({ name: channel.name, type: channel.type, enabled, config: channel.config, credentials: {} })
+      });
+      await load();
+    } catch (error) {
+      $('alert-channel-status').textContent = error.message;
+      render();
+    }
+  }
+
   async function load() {
     try {
       const session = await api('/api/auth/me');
       csrf = session.csrfToken || '';
       data = await api('/api/admin/alerts');
       const channelPayload = await api('/api/admin/alerts/channels').catch(() => ({ items: [] }));
-      channels = (channelPayload.items || []).map(item => ({ id: String(item.id), name: item.name, type: item.type, enabled: item.enabled }));
+      channels = (channelPayload.items || []).map(item => ({
+        id: String(item.id), name: item.name, type: item.type, enabled: item.enabled,
+        config: item.config || {}, credentialFields: item.credentialFields || []
+      }));
       render();
       const events = await api('/api/admin/alerts/events?limit=20').catch(() => ({ items: [] }));
       $('alert-events').innerHTML = (events.items || []).map(item => `<div class="alert-event"><span>${new Date(item.created_at).toLocaleString()}</span><span>${esc(item.platform_id || '')} · ${esc(item.group_name)} · ${esc(item.detector)} · ${esc(item.status)}</span><span>${esc(item.suppressed_reason || '')}</span></div>`).join('');
@@ -182,6 +314,45 @@
     });
     $('alert-save')?.addEventListener('click', save);
     $('alert-refresh')?.addEventListener('click', load);
+    $('alert-channel-add')?.addEventListener('click', () => openChannel());
+    $('alert-channel-form')?.addEventListener('submit', saveChannelForm);
+    $('alert-channel-form')?.addEventListener('change', (event) => {
+      if (event.target.closest('[data-alert-channel-fields], [data-alert-bark-schedule], [name="type"], [name="barkScheduleEnabled"]')) syncChannelFields($('alert-channel-form'));
+    });
+    document.querySelectorAll('[data-alert-channel-close]').forEach((button) => button.addEventListener('click', () => button.closest('dialog').close()));
+    $('alert-channel-form')?.querySelector('[data-alert-bark-add-period]')?.addEventListener('click', () => {
+      const form = $('alert-channel-form');
+      const periods = form.querySelectorAll('[data-alert-bark-period]');
+      if (periods.length >= 24) return;
+      form.querySelector('[data-alert-bark-periods]').insertAdjacentHTML('beforeend', barkPeriodMarkup({ start: '09:00', end: '18:00', level: 'active' }));
+      syncChannelFields(form);
+      refreshIcons();
+    });
+    $('alert-channel-form')?.addEventListener('click', (event) => {
+      const remove = event.target.closest('[data-alert-bark-remove]');
+      if (remove) {
+        remove.closest('[data-alert-bark-period]')?.remove();
+        syncChannelFields($('alert-channel-form'));
+      }
+    });
+    $('alert-channel-manager')?.addEventListener('change', (event) => {
+      const toggle = event.target.closest('[data-channel-toggle]');
+      if (toggle) toggleChannel(toggle.dataset.channelToggle, toggle.checked);
+    });
+    $('alert-channel-manager')?.addEventListener('click', async (event) => {
+      const edit = event.target.closest('[data-channel-edit]');
+      const test = event.target.closest('[data-channel-test]');
+      const remove = event.target.closest('[data-channel-delete]');
+      if (edit) openChannel(channels.find((channel) => channel.id === edit.dataset.channelEdit));
+      if (test) {
+        try { await api(`/api/admin/alerts/channels/${encodeURIComponent(test.dataset.channelTest)}/test`, { method: 'POST', body: '{}' }); $('alert-channel-status').textContent = '测试通知已发送'; }
+        catch (error) { $('alert-channel-status').textContent = error.message; }
+      }
+      if (remove && confirm('删除该通知通道？已选择它的提醒设置会自动移除。')) {
+        try { await api(`/api/admin/alerts/channels/${encodeURIComponent(remove.dataset.channelDelete)}`, { method: 'DELETE' }); await load(); $('alert-channel-status').textContent = '通知通道已删除'; }
+        catch (error) { $('alert-channel-status').textContent = error.message; }
+      }
+    });
     document.addEventListener('click', event => {
       const platformTab = event.target.closest('#provider-config [data-pc-platform]');
       if (!platformTab) return;

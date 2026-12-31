@@ -62,7 +62,8 @@
       </div>
       <div class="alert-schedule-head"><strong>分时提醒级别</strong><label class="alert-switch compact"><input id="alert-schedule-enabled" type="checkbox"><span class="alert-switch-track" aria-hidden="true"></span><span>启用分时</span></label><button id="alert-period-add" class="icon-button" type="button" title="添加提醒时段" aria-label="添加提醒时段"><i data-lucide="plus"></i></button></div>
       <div id="alert-periods" class="alert-periods"></div>
-      <div class="alert-channel-head"><strong>Provider Monitor 通道</strong><span id="alert-channel-status"></span></div>
+      <div class="alert-channel-head"><strong>内置通知通道</strong><span id="alert-channel-status"></span><button id="alert-channel-add" class="icon-button" type="button" title="添加通知通道" aria-label="添加通知通道"><i data-lucide="plus"></i></button></div>
+      <div id="alert-channel-manager" class="alert-channel-manager"></div>
       <div id="alert-channels" class="alert-channels"></div>
       <div class="alert-group-head"><strong>主站模型平台 · 分组订阅</strong><span>每个平台单独配置提醒范围</span></div>
       <div id="alert-platform-tabs" class="alert-platform-tabs" role="tablist" aria-label="提醒平台"></div>
@@ -70,6 +71,38 @@
       <div class="alert-actions"><button id="alert-save" class="button primary" type="button"><i data-lucide="save"></i><span>保存提醒设置</span></button><button id="alert-refresh" class="button" type="button"><i data-lucide="refresh-cw"></i><span>刷新</span></button></div>
       <div id="alert-events" class="alert-events"></div>
     </section>
+    <dialog id="alert-channel-dialog" class="alert-channel-dialog">
+      <form method="dialog" id="alert-channel-form">
+        <header class="dialog-header"><div><h2>通知通道</h2><p>敏感字段会加密保存在降智检测服务中</p></div><button class="icon-button" type="button" data-alert-channel-close title="关闭" aria-label="关闭"><i data-lucide="x"></i></button></header>
+        <input type="hidden" name="id">
+        <div class="form-grid">
+          <label><span>名称</span><input name="name" maxlength="120" required></label>
+          <label><span>类型</span><select name="type"><option value="webhook">Webhook</option><option value="telegram">Telegram</option><option value="gotify">Gotify</option><option value="bark">iOS 提醒（Bark）</option><option value="email">Email</option><option value="wecom">企业微信</option><option value="serverchan">Server酱（个人微信）</option><option value="dingtalk">钉钉</option><option value="feishu">飞书</option></select></label>
+          <div class="span-2 alert-channel-bark-fields" data-alert-channel-fields="bark" hidden>
+            <label><span>Device Key</span><input name="barkDeviceKey" type="password" autocomplete="new-password" placeholder="新建时必填；编辑时留空保留原值"><small>只会保存加密后的凭据</small></label>
+            <label><span>Bark 服务地址</span><input name="barkEndpoint" type="url" value="https://api.day.app/push"></label>
+            <label><span>默认提醒级别</span><select name="barkLevel"><option value="active">普通</option><option value="timeSensitive" selected>时效性</option><option value="critical">重要警告</option><option value="passive">静默收件</option></select></label>
+            <label><span>提醒铃声</span><input name="barkSound" maxlength="80" value="alarm" placeholder="留空使用默认铃声"></label>
+            <label><span>通知分组</span><input name="barkGroup" maxlength="120" value="降智检测"></label>
+            <label><span>标题前缀</span><input name="barkTitlePrefix" maxlength="80"></label>
+            <label class="alert-switch compact"><input name="barkCall" type="checkbox"><span class="alert-switch-track" aria-hidden="true"></span><span>持续响铃 30 秒</span></label>
+            <label class="alert-switch compact"><input name="barkScheduleEnabled" type="checkbox"><span class="alert-switch-track" aria-hidden="true"></span><span>按时间段切换提醒级别</span></label>
+            <fieldset class="span-2 alert-bark-schedule" data-alert-bark-schedule hidden disabled>
+              <legend>分时段提醒</legend>
+              <label><span>时区</span><input name="barkScheduleTimezone" value="Asia/Shanghai" list="alert-bark-timezones" maxlength="80"><small>北京时间：Asia/Shanghai</small></label>
+              <datalist id="alert-bark-timezones"><option value="Asia/Shanghai"></option><option value="Asia/Hong_Kong"></option><option value="Asia/Tokyo"></option><option value="UTC"></option><option value="Europe/London"></option><option value="America/New_York"></option><option value="America/Los_Angeles"></option></datalist>
+              <div class="alert-bark-period-list" data-alert-bark-periods></div>
+              <button class="button small" type="button" data-alert-bark-add-period><i data-lucide="plus"></i><span>添加时段</span></button>
+            </fieldset>
+          </div>
+          <label class="span-2" data-alert-channel-json-field><span>配置（JSON）</span><textarea name="config" rows="6">{}</textarea></label>
+          <label class="span-2" data-alert-channel-json-field><span>凭据（JSON）</span><textarea name="credentials" rows="5">{}</textarea><small>编辑时填写空对象会保留已保存凭据</small></label>
+          <label class="alert-switch"><input name="enabled" type="checkbox" checked><span class="alert-switch-track" aria-hidden="true"></span><span>启用通道</span></label>
+          <p class="form-error span-2" id="alert-channel-error" role="alert"></p>
+        </div>
+        <footer class="dialog-actions"><span class="action-spacer"></span><button class="button" type="button" data-alert-channel-close>取消</button><button class="button primary" type="submit"><i data-lucide="save"></i><span>保存通道</span></button></footer>
+      </form>
+    </dialog>
     <details id="legacy-config"><summary>原有检测与模型身份配置</summary>
     <form id="config-form" autocomplete="off">
       <section class="schedule-band" aria-labelledby="schedule-title">

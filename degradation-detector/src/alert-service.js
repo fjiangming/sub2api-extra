@@ -5,8 +5,8 @@ const { resolveLevel } = require('./alert-store');
 const severityFor = level => level === 'critical' ? 'critical' : level === 'timeSensitive' ? 'error' : level === 'passive' ? 'info' : 'warning';
 
 class AlertService {
-  constructor({ config, store, alertStore, providerMonitor }) {
-    Object.assign(this, { config, store, alertStore, providerMonitor });
+  constructor({ config, store, alertStore, notifications }) {
+    Object.assign(this, { config, store, alertStore, notifications });
   }
 
   isFailure(detector, result = {}) {
@@ -42,16 +42,11 @@ class AlertService {
         details: { source: 'degradation-detector', detector, platformId: String(platformId || ''), groupId: String(groupId), runId: String(run?.id ?? ''), conclusion, reminderLevel: level }
       };
       let response;
-      try { response = await this.providerMonitor.dispatchNotification(payload, channelIds); }
+      try { response = await this.notifications.dispatch(payload, { channelIds }); }
       catch (error) {
-        this.alertStore.db.prepare('UPDATE alert_events SET status=?, suppressed_reason=? WHERE id=?').run('failed', 'provider_monitor_unavailable', event.id);
-        for (const channelId of channelIds) this.alertStore.addDelivery(event.id, channelId, { status: 'failed', error: error.code || 'PROVIDER_MONITOR_UNAVAILABLE' });
-        return { triggered: false, reason: 'provider_monitor_unavailable', eventId: event.id };
-      }
-      if (response?.available === false) {
-        this.alertStore.db.prepare('UPDATE alert_events SET status=?, suppressed_reason=? WHERE id=?').run('failed', 'provider_monitor_unavailable', event.id);
-        for (const channelId of channelIds) this.alertStore.addDelivery(event.id, channelId, { status: 'failed', error: response.reason || 'not_configured' });
-        return { triggered: false, reason: 'provider_monitor_unavailable', eventId: event.id };
+        this.alertStore.db.prepare('UPDATE alert_events SET status=?, suppressed_reason=? WHERE id=?').run('failed', 'notification_unavailable', event.id);
+        for (const channelId of channelIds) this.alertStore.addDelivery(event.id, channelId, { status: 'failed', error: error.code || 'NOTIFICATION_UNAVAILABLE' });
+        return { triggered: false, reason: 'notification_unavailable', eventId: event.id };
       }
       const items = Array.isArray(response?.items) ? response.items : [];
       const deliveries = items.map(item => item?.status === 'fulfilled'

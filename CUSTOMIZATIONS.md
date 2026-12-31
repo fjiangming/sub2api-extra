@@ -1,5 +1,16 @@
 # 个性化功能维护台账
 
+## 2026-12-31 降智检测内置通知通道
+
+按用户要求移除降智检测对 Provider Monitor 通知通道目录和派发接口的依赖，将通道配置、凭据加密、测试投递、重试及 HTTP 安全校验内置到降智检测服务。管理页可直接新增、编辑、启停、测试和删除 Webhook、Telegram、Gotify、Bark、Email、企业微信、Server酱、钉钉及飞书通道；提醒分组仍按主站模型平台隔离，删除通道会自动清理提醒路由。未部署、未连接 Provider Monitor、未发送真实消息。
+
+- `degradation-detector/src/notification-service.js`、`src/notification-level-schedule.js`、`src/notification-http.js`、`src/credential-vault.js`：复制 Provider Monitor 的通道 CRUD、凭据加密、Bark 分时级别、投递重试和渠道发送逻辑，加入通知地址 DNS / SSRF 校验，不再保存或请求 Provider Monitor 通道 ID。
+- `degradation-detector/src/server.js`、`src/alert-service.js`、`admin/index.html`、`admin/alert-config.js`、`admin/alert-config.css`：增加本服务管理员通道 API 和管理弹窗，失败提醒直接调用内置通道；移除 Provider Monitor 集成客户端和通道读取逻辑。
+- `degradation-detector/src/config.js`、`.env.example`、`package.json`、`package-lock.json`、`README.md`：移除 Provider Monitor 集成环境变量，增加通知网络白名单、超时及 SMTP 默认配置，加入 `nodemailer` / `ipaddr.js` 依赖并更新使用说明。
+- `degradation-detector/tests/notification-service.test.js`、`tests/alert-service.test.js`、`tests/config.test.js`：覆盖内部通道加密、投递、Bark 校验、删除路由、SSRF 防护、提醒审计和环境变量白名单。
+
+验证：降智检测 `npm run check`、`npm test` 通过；未部署、未发送真实消息，Demo 和截图文件未提交。
+
 ## 2026-12-30 号池维护 OAuth-only 视图与财务列
 
 基于现有运营中心 `pool-guard` 模块改造，未删除其它运营中心模块，也未修改主站核心代码。页面名称改为“号池维护”，账号列表只展示所有平台的 OAuth 账号，按平台和分组区分；5h/7d 额度、鹈鹕检测、指纹检测、优先级评分规则、近 24 小时成本/用户扣费/利润/利润率分别展示。分组筛选改为可视复选卡，桌面账号表固定布局避免横向滚动，完整账号名称保留（仅凭据仍脱敏）。
@@ -10,11 +21,11 @@
 
 验证：`node --test tests/pool-guard.test.js tests/frontend-layout.test.js` 26 项通过；目标 JavaScript 均通过 `node --check`。未部署、未推送、未提交 Demo 或生成物。
 
-## 2026-12-30 降智检测失败提醒正式接入
+## 2026-12-30 降智检测失败提醒正式接入（已由 2026-12-31 内置通道实现替代）
 
 按用户确认的 Demo 方案开始实现降智检测提醒。未部署、未连接生产 Provider Monitor、未发送真实消息；默认提醒关闭。降智检测仅保存 Provider Monitor 通道 ID，不复制通道凭据，不修改计费、余额或运营中心对账逻辑。
 
-- `degradation-detector/src/provider-monitor-client.js`：通过 `PROVIDER_MONITOR_BASE_URL` 与 `PROVIDER_MONITOR_INTEGRATION_TOKEN` 调用通知通道目录和派发接口，超时、鉴权和上游错误脱敏；未配置时安全返回不可用状态。
+- `degradation-detector/src/provider-monitor-client.js`：历史版本曾通过 Provider Monitor 集成接口读取通道和派发通知；该客户端已删除，当前逻辑见 2026-12-31 内置通知通道条目。
 - `degradation-detector/src/alert-store.js`、`src/alert-service.js`：新增提醒设置、分组订阅规则、失败事件、通道投递审计 SQLite 表；支持智商 / Fingerpoint 失败类型、分组启停、全局与分组冷却、主动/时效/严重/被动级别、时区、跨午夜分时段及重叠校验。通知失败不回滚检测结果。
 - `degradation-detector/src/server.js`、`src/detection-runner.js`、`src/model-detection.js`、`admin/index.html`、`admin/alert-config.js`、`admin/alert-config.css`：接入管理员提醒设置 API、管理页设置区域和检测完成后的失败提醒钩子；Fingerpoint 只有 `candidate_differs` 触发，`partial`、`unscorable` 和通过结果不触发。
 - `degradation-detector/.env.example`、`README.md`、`tests/config.test.js`、`tests/alert-service.test.js`、`tests/provider-monitor-alert-client.test.js`：补充可选 Provider Monitor 集成配置及白名单、分时段、分组订阅、去重、投递审计和安全降级测试，并记录配置与边界。

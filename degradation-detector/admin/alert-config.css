@@ -8,6 +8,7 @@
 .alert-config-grid { display: grid; grid-template-columns: repeat(4, minmax(140px, 1fr)); gap: 14px; margin: 16px 0; }
 .alert-schedule-head, .alert-channel-head, .alert-group-head, .alert-actions { display: flex; align-items: center; gap: 12px; margin-top: 16px; }
 .alert-schedule-head button { margin-left: auto; }
+.alert-channel-head button { margin-left: auto; }
 .alert-channel-head span, .alert-group-head span, #alert-channel-status { color: var(--muted, #64748b); font-size: 13px; }
 .alert-periods { display: grid; gap: 8px; }
 .alert-period { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
@@ -17,6 +18,22 @@
 .alert-choice { display: flex; align-items: center; gap: 10px; padding: 9px 10px; border: 1px solid var(--line, #d9e2ec); background: var(--surface-muted, #f8fafc); }
 .alert-choice small { color: var(--muted, #64748b); margin-left: auto; }
 .alert-choice.is-disabled { opacity: .58; }
+.alert-channel-manager { display: grid; gap: 6px; margin-top: 10px; }
+.alert-channel-row { display: grid; grid-template-columns: minmax(150px, 1fr) 120px 80px auto; align-items: center; gap: 12px; padding: 10px 12px; border: 1px solid var(--line, #d9e2ec); background: var(--surface-muted, #f8fafc); }
+.alert-channel-row strong, .alert-channel-row small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.alert-channel-row small { color: var(--muted, #64748b); }
+.alert-channel-actions { display: flex; justify-content: flex-end; gap: 6px; }
+.alert-channel-dialog { width: min(760px, calc(100vw - 28px)); max-height: calc(100vh - 28px); padding: 0; border: 1px solid var(--line, #d9e2ec); background: var(--surface, #fff); color: var(--text, #172133); }
+.alert-channel-dialog::backdrop { background: rgb(15 23 42 / 38%); }
+.alert-channel-dialog form { max-height: calc(100vh - 28px); overflow: auto; padding: 20px; }
+.alert-channel-bark-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.alert-channel-bark-fields[hidden] { display: none; }
+.alert-channel-bark-fields label, .alert-channel-bark-fields fieldset { min-width: 0; }
+.alert-channel-bark-fields small, .alert-channel-dialog small { color: var(--muted, #64748b); font-size: 12px; }
+.alert-bark-schedule { display: grid; gap: 10px; border: 1px solid var(--line, #d9e2ec); padding: 12px; }
+.alert-bark-schedule[hidden] { display: none; }
+.alert-bark-period-list { display: grid; gap: 8px; }
+.alert-bark-period { display: grid; grid-template-columns: 1fr 1fr 1fr auto; align-items: end; gap: 8px; }
 
 .alert-switch { display: inline-flex; align-items: center; gap: 8px; min-height: 30px; cursor: pointer; white-space: nowrap; }
 .alert-switch input { position: absolute; opacity: 0; pointer-events: none; }
@@ -60,6 +77,11 @@
 
 @media (max-width: 560px) {
   .alert-config-band { padding: 14px; }
+  .alert-channel-row { grid-template-columns: minmax(0, 1fr) auto; }
+  .alert-channel-row small { grid-column: 1; }
+  .alert-channel-actions { grid-column: 2; grid-row: 1 / span 2; }
+  .alert-channel-bark-fields { grid-template-columns: 1fr; }
+  .alert-bark-period { grid-template-columns: 1fr 1fr; }
   .alert-group-row { grid-template-columns: 1fr 1fr; }
   .alert-group-identity { grid-column: 1 / -1; }
   .alert-event { grid-template-columns: 1fr; gap: 3px; }

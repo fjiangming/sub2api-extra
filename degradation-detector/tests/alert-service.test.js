@@ -9,8 +9,8 @@ const { AlertService } = require('../src/alert-service');
 function setup() {
   const db = new Database(':memory:');
   const store = new AlertStore({ db });
-  const providerMonitor = { dispatchNotification: async () => ({ available: true, items: [{ channelId: 'c1', status: 'delivered' }] }) };
-  const service = new AlertService({ config: {}, store: { db }, alertStore: store, providerMonitor });
+  const notifications = { dispatch: async () => ({ available: true, items: [{ channelId: 'c1', status: 'delivered' }] }) };
+  const service = new AlertService({ config: {}, store: { db }, alertStore: store, notifications });
   return { db, store, service };
 }
 
@@ -40,23 +40,23 @@ test('failed IQ and Fingerpoint results notify selected groups and deduplicate d
   db.close();
 });
 
-test('disabled groups, unsubscribed detectors and unavailable Provider Monitor remain auditable without throwing', async () => {
+test('disabled groups, unsubscribed detectors and unavailable notifications remain auditable without throwing', async () => {
   const { db, store, service } = setup();
   store.saveSettings({ enabled: true, channelIds: ['c1'] });
   store.replaceRules([{ groupId: 'g1', groupName: '一组', enabled: false, detectors: ['iq'] }]);
   assert.equal((await service.notifyFailure({ detector: 'iq', run: { id: 1, quality: 'degraded' }, groupId: 'g1', groupName: '一组' })).reason, 'not_subscribed');
   store.saveRule({ groupId: 'g1', groupName: '一组', enabled: true, detectors: ['fingerprint'] });
   assert.equal((await service.notifyFailure({ detector: 'iq', run: { id: 2, quality: 'degraded' }, groupId: 'g1', groupName: '一组' })).reason, 'not_subscribed');
-  service.providerMonitor = { dispatchNotification: async () => ({ available: false, items: [], reason: 'not_configured' }) };
+  service.notifications = { dispatch: async () => { throw Object.assign(new Error('disabled'), { code: 'NOTIFICATION_UNAVAILABLE' }); } };
   const result = await service.notifyFailure({ detector: 'fingerprint', run: { id: 3 }, groupId: 'g1', groupName: '一组', conclusion: 'candidate_differs' });
-  assert.equal(result.reason, 'provider_monitor_unavailable');
+  assert.equal(result.reason, 'notification_unavailable');
   assert.equal(store.events()[0].status, 'failed');
   db.close();
 });
 
-test('Provider Monitor all-settled delivery responses are normalized to delivered audit rows', async () => {
+test('internal notification all-settled delivery responses are normalized to delivered audit rows', async () => {
   const { db, store, service } = setup();
-  service.providerMonitor = { dispatchNotification: async () => ({ available: true, items: [{ status: 'fulfilled', value: { channelId: 'c2', status: 'delivered' } }] }) };
+  service.notifications = { dispatch: async () => ({ available: true, items: [{ status: 'fulfilled', value: { channelId: 'c2', status: 'delivered' } }] }) };
   store.saveSettings({ enabled: true, channelIds: ['c2'] });
   store.saveRule({ groupId: 'g2', groupName: '二组', enabled: true, detectors: ['iq'] });
   const result = await service.notifyFailure({ detector: 'iq', run: { id: 8, quality: 'degraded' }, groupId: 'g2', groupName: '二组' });

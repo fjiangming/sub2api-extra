@@ -27,9 +27,9 @@ const { AccountQuality } = require('./account-quality');
 const { Store, publicRun, publicValidationResult } = require('./store');
 const { Sub2ApiClient } = require('./sub2api-client');
 const { publicVisualSettings, storeVisualTest } = require('./visual-config');
-const { ProviderMonitorClient } = require('./provider-monitor-client');
 const { AlertStore } = require('./alert-store');
 const { AlertService } = require('./alert-service');
+const { NotificationService } = require('./notification-service');
 const { ModelAccountResolver } = require('./model-account-resolver');
 
 const PREVIEW_CSP = [
@@ -558,9 +558,9 @@ function createRuntime(config, overrides = {}) {
   const vault = overrides.vault || new CredentialVault(config);
   const modelStore = overrides.modelStore || new ModelStore(store);
   const fingerprintData = overrides.fingerprintData || new FingerpointData({ config, store, modelStore, ...overrides.fingerprintDependencies });
-  const providerMonitor = overrides.providerMonitor || new ProviderMonitorClient(config, overrides.fetchImpl);
   const alertStore = overrides.alertStore || new AlertStore(store);
-  const alertService = overrides.alertService || new AlertService({ config, store, alertStore, providerMonitor });
+  const notifications = overrides.notifications || new NotificationService({ db: store.db, config, vault, fetchImpl: overrides.fetchImpl });
+  const alertService = overrides.alertService || new AlertService({ config, store, alertStore, notifications });
   const modelDetection = overrides.modelDetection || new ModelDetection({ config, store, modelStore, vault, fingerprintData, alertService, ...overrides.modelDependencies });
   const providerStore = overrides.providerStore || new ProviderStore(store);
   const providerDetection = overrides.providerDetection || new ProviderDetection({ config, providerStore, vault, ...overrides.providerDependencies });
@@ -579,7 +579,7 @@ function createRuntime(config, overrides = {}) {
     config, store, modelStore, providerStore, isIdle: () => scheduler.active?.size === 0 && scheduler.queue?.length === 0 && modelDetection.active.size === 0 && providerDetection.active.size === 0
   });
   const scheduler = overrides.scheduler || new Scheduler({ config, store, runner, maintenance, modelDetection, providerDetection });
-  return { config, store, vault, sub2api, auth, groupMetrics, modelAccountResolver, runner, scheduler, maintenance, modelStore, modelDetection, fingerprintData, providerStore, providerDetection, providerMonitor, alertStore, alertService };
+  return { config, store, vault, sub2api, auth, groupMetrics, modelAccountResolver, runner, scheduler, maintenance, modelStore, modelDetection, fingerprintData, providerStore, providerDetection, notifications, alertStore, alertService };
 }
 
 function createApp(config, overrides = {}) {
@@ -890,8 +890,28 @@ function createApp(config, overrides = {}) {
   app.get('/api/admin/alerts/channels', requireAuth, requireAdmin, async (_req, res, next) => {
     try {
       setNoStore(res);
-      res.json(await runtime.providerMonitor.listNotificationChannels());
+      res.json({ items: runtime.notifications.listChannels() });
     } catch (error) { next(error); }
+  });
+
+  app.post('/api/admin/alerts/channels', requireAuth, requireAdmin, requireCsrf, configLimiter, (req, res, next) => {
+    try { setNoStore(res); res.status(201).json(runtime.notifications.save(req.body || {})); }
+    catch (error) { next(error); }
+  });
+
+  app.put('/api/admin/alerts/channels/:id', requireAuth, requireAdmin, requireCsrf, configLimiter, (req, res, next) => {
+    try { setNoStore(res); res.json(runtime.notifications.save(req.body || {}, req.params.id)); }
+    catch (error) { next(error); }
+  });
+
+  app.delete('/api/admin/alerts/channels/:id', requireAuth, requireAdmin, requireCsrf, configLimiter, (req, res, next) => {
+    try { setNoStore(res); runtime.notifications.delete(req.params.id); res.status(204).end(); }
+    catch (error) { next(error); }
+  });
+
+  app.post('/api/admin/alerts/channels/:id/test', requireAuth, requireAdmin, requireCsrf, configLimiter, async (req, res, next) => {
+    try { setNoStore(res); res.json(await runtime.notifications.test(req.params.id)); }
+    catch (error) { next(error); }
   });
 
   app.get('/api/admin/alerts/events', requireAuth, requireAdmin, (req, res, next) => {
@@ -906,9 +926,12 @@ function createApp(config, overrides = {}) {
       setNoStore(res);
       const body = req.body || {};
       const submittedRules = Array.isArray(body.rules) ? body.rules : null;
+      const settingsInput = body.settings || body;
+      runtime.notifications.validateIds(settingsInput.channelIds || settingsInput.channel_ids || []);
+      for (const rule of submittedRules || []) runtime.notifications.validateIds(rule.channelIds || rule.channel_ids || []);
       const saved = submittedRules
-        ? runtime.alertStore.saveAll(body.settings || body, submittedRules, req.auth.user.id)
-        : { settings: runtime.alertStore.saveSettings(body.settings || body, req.auth.user.id), rules: runtime.alertStore.rules() };
+        ? runtime.alertStore.saveAll(settingsInput, submittedRules, req.auth.user.id)
+        : { settings: runtime.alertStore.saveSettings(settingsInput, req.auth.user.id), rules: runtime.alertStore.rules() };
       const settings = saved.settings;
       const rules = saved.rules;
       const directory = alertGroupDirectory();
