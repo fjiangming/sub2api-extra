@@ -10,7 +10,7 @@ const { PoolGuardService } = require('../src/services/pool-guard/service');
 const { PoolGuardSource } = require('../src/services/pool-guard/source');
 const { globalSchema, groupSchema } = require('../src/services/pool-guard/settings');
 
-async function fixture({ realTime = false, withWrites = false } = {}) {
+async function fixture({ realTime = false, withWrites = false, sharedOAuth = false } = {}) {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'oc-guard-test-'));
   const db = new PGlite();
   let epoch = Date.now();
@@ -40,12 +40,17 @@ async function fixture({ realTime = false, withWrites = false } = {}) {
     UPDATE accounts SET credentials='{"plan_type":" Plus ","access_token":"not-public-secret"}' WHERE type='oauth';
     UPDATE accounts SET credentials='{"api_key":"fake-key-private","base_url":"https://fixture-supplier.invalid","model_mapping":{"gpt-test":"gpt-test"}}' WHERE type='apikey';
     UPDATE accounts SET error_message='Token revoked (401): Encountered invalidated oauth token for user, failing request HIDDEN-TAIL' WHERE id=1201;`);
+  if (sharedOAuth) await db.exec(`INSERT INTO accounts(id,name,type,status,schedulable)
+    VALUES(1601,'共享 OAuth','oauth','active',false);
+    INSERT INTO account_groups VALUES(11,1601),(12,1601);
+    UPDATE accounts SET credentials='{"plan_type":" Plus ","access_token":"not-public-secret"}' WHERE id=1601;`);
   const usage = (used = 92) => ({ codex_usage_updated_at: iso(-60000), codex_5h_used_percent: used,
     codex_5h_reset_at: iso(3600000), codex_7d_used_percent: 28, codex_7d_reset_after_seconds: 7200,
     codex_credits_snapshot: { credits: { balance: '12.75' }, fetched_at: Math.floor((now() - 60000) / 1000) },
     codex_reset_credit_snapshot: { available_count: 2, credits: [{ expires_at: iso(172800000) }] } });
   const update = (id, q) => db.query('UPDATE accounts SET extra=$1::jsonb WHERE id=$2', [JSON.stringify(q), id]);
   await update('1101', usage()); await update('1102', usage(30));
+  if (sharedOAuth) await update('1601', usage(30));
   const state = { available: true, directory: true, sent: [], attempts: [], probes: [], edits: [], queries: [], stamp: 'a'.repeat(64),
     channels: [{ id: 'a', type: 'bark', name: '站长手机', enabled: true, credentials: { key: 'not-public-secret' }, config: {} },
       { id: 'b', type: 'bark', name: '夜班手机', enabled: true, config: { group: 'private-channel-config' } },
@@ -85,7 +90,7 @@ async function fixture({ realTime = false, withWrites = false } = {}) {
     async change(action) {
       state.edits.push(action);
       if (state.reject) throw new Error('conflict');
-      const field = ['enable','restore'].includes(action.kind) ? 'schedulable' : 'priority';
+      const field = ['enable','restore','disable'].includes(action.kind) ? 'schedulable' : 'priority';
       const version = iso(1).replace('Z', '000Z');
       await db.query(`UPDATE accounts SET ${field}=$1,updated_at=$2 WHERE id=$3`, [action.to, version, action.aid]);
       return version;

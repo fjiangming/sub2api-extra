@@ -73,11 +73,11 @@ function score(history, setting, traffic, now) {
   const latest = history[0];
   if (!latest) return null;
   const result = latest.result;
-  const base = { at: latest.at, valid: false, jobId: latest.id, score: null,
+  const base = { at: latest.at, valid: false, jobId: latest.id, verified: Boolean(result?.stamp), score: null,
     pelican: result?.pelican || null, fingerprint: result?.fingerprint || null, library: result?.library || null };
   if (!result) return { ...base, reason: '巡检中或等待核对' };
-  if (result.failed) return { ...base, failed: true, reason: result.reason };
   if (!fresh(latest.at, now, setting.maxAgeHours * 3600000)) return { ...base, reason: '质量证据过期' };
+  if (result.failed) return { ...base, failed: true, reason: result.reason };
   if (setting.fingerprint && (!result.fingerprint?.pass ||
     !result.fingerprint.rounds.every(r => r.valid && r.verdict === 'candidate_match'))) {
     return { ...base, failed: true, reason: '指纹不符或有效样本不足' };
@@ -104,12 +104,23 @@ function score(history, setting, traffic, now) {
     source: traffic?.total >= 10 ? '业务与巡检' : '定向巡检' };
 }
 
-function qualityView(jobs, groupId, global, policy, health, now) {
-  if (!policy.probe.ids.length) return {};
+function qualityView(jobs, groupId, global, policy, health, now, sharedIds = new Set()) {
   const tag = profile(global, policy);
   const byId = {};
-  for (const row of jobs) if (row.gid === groupId && row.profile === tag) (byId[row.aid] ??= []).push(row);
+  const shared = sharedIds instanceof Set ? sharedIds : new Set(sharedIds);
+  if (!policy.probe.ids.length && !shared.size) return {};
+  for (const row of jobs) if ((row.gid === groupId || shared.has(row.aid)) &&
+    (row.profile === tag || shared.has(row.aid) && row.result?.failed)) {
+    (byId[row.aid] ??= []).push(row);
+  }
   const result = {};
+  if (!policy.probe.ids.length) {
+    for (const aid of shared) {
+      const value = byId[aid] && score(byId[aid], policy.probe, health.accounts[aid], now);
+      if (value?.failed) result[aid] = value;
+    }
+    return result;
+  }
   for (const aid of policy.probe.ids) result[aid] = score(byId[aid] || [], policy.probe, health.accounts[aid], now);
   return result;
 }
@@ -135,10 +146,13 @@ class GuardQuality {
       const q = p.probe;
       if (!p.enabled || !p.model || !q.ids.length || group.status !== 'active' ||
         (manual ? group.id !== manual : !q.enabled) || quiet(q, now)) continue;
-      const last = jobs.find(job => job.gid === group.id);
+      const sharedIds = new Set(accounts.filter(a => a.type === 'oauth' && a.shared && a.groupIds?.length > 1)
+        .map(a => a.id));
+      const last = jobs.find(job => job.gid === group.id || sharedIds.has(job.aid));
       if (last && now - last.at < (manual ? 30 : q.intervalMinutes * 60) * 1000) continue;
       const choices = accounts.filter(a => q.ids.includes(a.id) && !p.lockedIds.includes(a.id) &&
-        !a.shared && a.direct && !unavailable(a, p.model, now));
+        !a.shadow && (!a.shared || a.type === 'oauth' && a.groupIds?.length > 1) && a.direct &&
+        !unavailable(a, p.model, now));
       if (!choices.length) continue;
       const age = a => jobs.find(j => j.gid === group.id && j.aid === a.id)?.at || 0;
       choices.sort((a, b) => age(a) - age(b));

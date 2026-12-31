@@ -40,6 +40,29 @@ const accountSql = `SELECT a.credentials->>'api_key' AS key, a.credentials->>'ba
     AND NOT EXISTS (SELECT 1 FROM public.account_groups x WHERE x.account_id=a.id AND x.group_id<>ag.group_id)
     AND NOT EXISTS (SELECT 1 FROM public.accounts s WHERE s.parent_account_id=a.id AND s.deleted_at IS NULL)`;
 
+const oauthAccountSql = `SELECT a.id::text AS id,
+    to_char(a.updated_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS version,
+    a.platform, a.expires_at, a.credentials->'model_mapping' AS mapping
+  FROM public.accounts a JOIN public.account_groups ag ON ag.account_id=a.id
+  JOIN public.groups g ON g.id=ag.group_id
+  WHERE a.id=$1::bigint AND ag.group_id=$2::bigint
+    AND a.updated_at=$3::timestamptz AND a.platform=$4
+    AND a.type='oauth' AND a.status='active' AND a.deleted_at IS NULL
+    AND a.concurrency>0 AND a.parent_account_id IS NULL
+    AND g.deleted_at IS NULL AND g.status='active'
+    AND (a.expires_at IS NULL OR a.expires_at>now())
+    AND (a.rate_limit_reset_at IS NULL OR a.rate_limit_reset_at<=now())
+    AND (a.overload_until IS NULL OR a.overload_until<=now())
+    AND (a.temp_unschedulable_until IS NULL OR a.temp_unschedulable_until<=now())
+    AND NOT EXISTS (SELECT 1 FROM public.accounts s WHERE s.parent_account_id=a.id AND s.deleted_at IS NULL)`;
+
+function modelMatches(mapping, model) {
+  if (mapping == null) return true;
+  if (typeof mapping !== 'object' || Array.isArray(mapping)) return false;
+  const names = Object.keys(mapping);
+  return !names.length || names.some(name => name === model || name.endsWith('*') && model.startsWith(name.slice(0, -1)));
+}
+
 class AccountQuality {
   constructor(runtime, { worker = runFingerprintWorker, generate = generatePelican, json = requestReviewJson,
     resolve = resolveReviewAddress, now = Date.now, sleep = delay, oauthProbe, fingerprintSdk } = {}) {
@@ -53,8 +76,22 @@ class AccountQuality {
     this.stop = new AbortController();
   }
 
+  async oauthGrant(job) {
+    if (!this.options.oauthAll || job.accountType !== 'oauth') return null;
+    const pool = this.runtime.groupMetrics?.pool;
+    assert(pool);
+    const { rows } = await pool.query(oauthAccountSql, [job.accountId, job.groupId, job.version, job.platform]);
+    const row = rows[0];
+    assert(rows.length === 1 && row.id === job.accountId && row.platform === job.platform && modelMatches(row.mapping, job.model));
+    return {
+      accountId: job.accountId, groupId: job.groupId, model: job.model, type: 'oauth', platform: job.platform,
+      expires: row.expires_at ? new Date(row.expires_at).toISOString() : '9999-12-31T23:59:59.999Z',
+      dailyBudget: this.options.oauthDailyBudget, methods: ['pelican', 'fingerprint']
+    };
+  }
+
   async target(job) {
-    const grant = this.options.rules.find(g => g.accountId === job.accountId);
+    const grant = this.options.rules.find(g => g.accountId === job.accountId) || await this.oauthGrant(job);
     assert(grant && grant.groupId === job.groupId && grant.model === job.model &&
       grant.type === job.accountType && (!grant.platform || grant.platform === job.platform) &&
       Date.parse(grant.expires) > this.now() + job.timeoutSeconds * 1000 &&

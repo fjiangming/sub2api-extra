@@ -18,6 +18,7 @@ const categories = ['quota', 'revoked', 'wallet', 'service', 'quality', 'action'
 const globalSchema = z.object({
   enabled: z.boolean().default(true), pollSeconds: integer(10, 300, 15),
   frozen: z.boolean().default(true), execute: z.boolean().default(false),
+  autoDisableQuality: z.boolean().default(false),
   send: z.boolean().default(false), channelIds: channels.default([]),
   categories: unique(z.enum(categories), categories.length).default(categories),
   oauth401EveryRequest: z.boolean().default(true),

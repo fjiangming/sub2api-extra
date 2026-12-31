@@ -20,7 +20,10 @@ function validateMembers(value, existing, frame) {
     const ids = name === 'probe' ? value.probe.ids : value[name];
     for (const id of ids) {
       const a = map.get(id);
-      if (!a || a.shared || !a.direct) fail('账号 #' + id + ' 非独立、可定向的本组 Key');
+      const crossGroupOAuth = a?.type === 'oauth' && a.shared && a.groupIds?.length > 1;
+      if (!a || a.shadow || a.shared && (!crossGroupOAuth || name === 'tuneIds') || !a.direct) {
+        fail('账号 #' + id + ' 不是可全局控制的 OAuth，或不是独立、可定向的本组 Key');
+      }
       if (name === 'reserveIds' && a.schedulable && !existing.reserveIds.includes(id)) fail('仅可新增已关闭调度的冷备');
       if (name === 'tuneIds' && !a.schedulable && !existing.tuneIds.includes(id)) fail('仅可新增常开调优账号');
     }
@@ -175,11 +178,15 @@ class PoolGuardService {
     for (const group of inventory.groups) {
       const policy = policies[group.id] = cfg.groups[group.id] || fallback;
       const health = traffic.group(group.id, policy);
-      const quality = qualityView(jobs, group.id, global, policy, health, now);
+      const groupAccounts = group.ids.map(id => accounts.get(id)).filter(Boolean);
+      const sharedIds = new Set(groupAccounts.filter(a => a.type === 'oauth' && a.shared && a.groupIds?.length > 1)
+        .map(a => a.id));
+      const quality = qualityView(jobs, group.id, global, policy, health, now, sharedIds);
       const frame = { group, now, policy, health, quality, revision: cfg.revision, leases: leases[group.id] || {},
-        accounts: group.ids.map(id => accounts.get(id)).filter(Boolean),
+        accounts: groupAccounts,
         qualityProfile: policy.probe.ids.length ? profile(global, policy) : null,
         global: { enabled: global.enabled, frozen: global.frozen, execute: global.execute,
+          autoDisableQuality: global.autoDisableQuality,
           pollSeconds: global.pollSeconds, maxAgeMinutes: global.maxAgeMinutes, quota: global.quota },
         before: runtime.memory?.[group.id] || {} };
       const report = evaluate(frame);
@@ -195,6 +202,7 @@ class PoolGuardService {
     const ids = routes(global, null, 'action');
     const channelsOk = Boolean(this.provider?.integrationToken && ids.length && ids.every(id => this.store.channelConfirmed(site, id)));
     const current = new Map();
+    this.actions.begin(frames, reports);
     this.store.atomic(() => {
       for (const e of events) this.store.append(site, e);
       let count = 0;
@@ -224,7 +232,12 @@ class PoolGuardService {
     this.flush(site);
     if (!background || global.frozen || this.stopping) return;
     if (!this.actions.pending && global.execute) {
-      const target = reports.find(r => r.proposal && policies[r.id].mode === 'auto' && ['enable', 'tune'].includes(r.plan?.kind));
+      // Finish notifications emitted by this scan before checking the channel
+      // verification gate. A newly queued alert is otherwise still `pending`
+      // when an automatic action checks the most recent channel receipt.
+      await this.notifications.drain(site);
+      const target = reports.find(r => r.proposal && policies[r.id].mode === 'auto' &&
+        ['enable', 'tune', 'disable'].includes(r.plan?.kind));
       if (target) this.actions.apply(site, cfg, target.id, target.proposal).catch(error => this.recordBlock(site, target, error));
     }
     if (!this.actions.pending) this.quality.next(site, cfg, frames);

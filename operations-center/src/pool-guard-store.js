@@ -297,8 +297,11 @@ class PoolGuardStore {
       if (!this.acquire(site)) fail('其他实例正在管理该主站');
       const gate = this.actionGate(site, cfg, action.gid, { kind: action.kind, id: action.aid }, action.jobId);
       if (gate) fail(gate);
-      if (action.kind === 'enable' && this.db.prepare('SELECT version FROM pg_reserve_consent WHERE site=? AND gid=? AND aid=?')
-        .get(site, action.gid, action.aid)?.version !== action.versionBefore) fail('冷备授权版本过期');
+      if (action.kind === 'enable') {
+        const groups = action.scope === 'account' ? [...new Set(action.affectedGroupIds || [action.gid])] : [action.gid];
+        if (groups.some(gid => this.db.prepare('SELECT version FROM pg_reserve_consent WHERE site=? AND gid=? AND aid=?')
+          .get(site, gid, action.aid)?.version !== action.versionBefore)) fail('共享账号的全部分组都必须先确认冷备版本');
+      }
       const prior = this.activeActions(site).filter(a => a.aid === action.aid);
       if (action.parent ? prior.length !== 1 || prior[0].actionId !== action.parent || prior[0].status !== 'applied' : prior.length) {
         fail('账号托管状态已变化');

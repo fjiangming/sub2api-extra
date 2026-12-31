@@ -12,7 +12,7 @@ const { groupSchema, globalSchema, guardOptions } = require('../src/services/poo
 const { PoolGuardSignals } = require('../src/services/pool-guard/signals');
 const { readWallets } = require('../src/services/pool-guard/source');
 const { quiet, score, DetectorClient } = require('../src/services/pool-guard/quality');
-const { ConditionalWriter } = require('../src/services/pool-guard/actions');
+const { ConditionalWriter, GuardActions, readLeases, scopeFor } = require('../src/services/pool-guard/actions');
 const { evaluate, readings } = require('../src/services/pool-guard/policy');
 const { LatencyTelemetryStore } = require('../src/latency-telemetry-store');
 const { describe } = require('../public/notification-channel-ui');
@@ -62,6 +62,7 @@ test('Bark uses timezone, half-open boundaries, midnight, gaps, disabled setting
 test('defaults cannot spend, notify, or mutate; permissions and thresholds are strict', () => {
   const g = globalSchema.parse({}), p = groupSchema.parse({});
   assert.equal(g.frozen,true); assert.equal(g.execute || g.send || g.probe,false);
+  assert.equal(g.autoDisableQuality, false);
   assert.deepEqual(g.channelIds,[]); assert.equal(p.mode,'advice');
   assert.equal(p.channelIds,null); assert.deepEqual(p.reserveIds,[]);
   assert.equal(g.oauth401EveryRequest, true); assert.equal(g.oauth401AccountIds, null);
@@ -465,6 +466,115 @@ test('quality rotation reserves only explicitly selected accounts; freeze, budge
   assert.deepEqual(f.state.edits,[]);
 });
 
+test('failed quality evidence blocks admission but does not automatically close an already schedulable account', async t => {
+  const f = await setup(t, { withWrites: true });
+  await f.save({ send: true, channelIds: ['a'], probe: true, frozen: false, execute: true });
+  await f.save({ mode: 'auto', model: 'gpt-test', tuneIds: ['1101'],
+    probe: { enabled: true, ids: ['1101'], minPelican: 1 } }, '11');
+  await f.command('confirmChannels');
+  await f.settle();
+  f.state.bad = '1101';
+  await f.command('probe', { groupId: '11' });
+  await f.settle();
+  const current = await tap(f);
+  const member = report(current, '11').members.find(m => m.id === '1101');
+  assert.equal(member.quality.failed, true);
+  assert.equal(member.schedulable, true);
+  assert.equal(f.state.edits.length, 0);
+  assert.deepEqual((await f.db.query('SELECT schedulable FROM accounts WHERE id=1101')).rows, [{ schedulable: true }]);
+});
+
+test('verified failed quality evidence can automatically close an enabled account when configured', async t => {
+  const f = await setup(t, { withWrites: true });
+  await f.save({ send: true, channelIds: ['a'], probe: true, frozen: false, execute: true,
+    autoDisableQuality: true });
+  await f.save({ mode: 'auto', model: 'gpt-test', tuneIds: ['1101'],
+    probe: { enabled: true, ids: ['1101'], minPelican: 1 } }, '11');
+  await f.command('confirmChannels');
+  await f.settle();
+  f.state.bad = '1101';
+  await f.command('probe', { groupId: '11' });
+  await f.settle();
+  await f.service.scan(true);
+  await f.settle();
+  const current = await tap(f);
+  const member = report(current, '11').members.find(m => m.id === '1101');
+  assert.equal(member.schedulable, false);
+  assert.deepEqual((await f.db.query('SELECT schedulable FROM accounts WHERE id=1101')).rows,
+    [{ schedulable: false }]);
+  assert.equal(f.state.edits.length, 1);
+  assert.equal(f.state.edits[0].kind, 'disable');
+  assert.equal(f.state.edits[0].from, true);
+  assert.equal(f.state.edits[0].to, false);
+});
+
+test('automatic quality close for a shared OAuth account is one account action for every group', async t => {
+  const f = await setup(t, { withWrites: true, sharedOAuth: true });
+  await f.db.query('UPDATE accounts SET schedulable=true WHERE id=1601');
+  await f.service.scan();
+  await f.settle();
+  await f.save({ send: true, channelIds: ['a'], probe: true, frozen: false, execute: true,
+    autoDisableQuality: true, maxAffectedGroups: 10 });
+  const probe = { enabled: true, ids: ['1601'], minPelican: 1, intervalMinutes: 5 };
+  await f.save({ mode: 'auto', model: 'gpt-test', minQuality: 1, probe }, '11');
+  await f.save({ mode: 'auto', model: 'gpt-test', minQuality: 1, probe }, '12');
+  await f.command('confirmChannels');
+  await f.settle();
+  f.state.bad = '1601';
+  await f.command('probe', { groupId: '11' });
+  await f.settle();
+  await f.service.scan(true);
+  await f.settle();
+  const current = await tap(f);
+  assert.deepEqual((await f.db.query('SELECT schedulable FROM accounts WHERE id=1601')).rows,
+    [{ schedulable: false }]);
+  assert.equal(f.state.edits.length, 1);
+  assert.equal(f.state.edits[0].kind, 'disable');
+  assert.equal(f.state.edits[0].scope, 'account');
+  assert.deepEqual(f.state.edits[0].affectedGroupIds, ['11', '12']);
+  assert.equal(report(current, '11').members.find(m => m.id === '1601').lease.scope, 'account');
+  assert.equal(report(current, '12').members.find(m => m.id === '1601').lease.scope, 'account');
+});
+
+test('shared OAuth cold-backup writes are one account action projected to all groups', async t => {
+  const f = await setup(t, { withWrites: true, sharedOAuth: true });
+  await f.save({ send: true, channelIds: ['a'], probe: true, frozen: false, execute: true, maxAffectedGroups: 10 });
+  await f.command('confirmChannels');
+  await f.settle();
+  const probe = { enabled: true, ids: ['1601'], minPelican: 1, intervalMinutes: 5 };
+  await f.save({ mode: 'auto', model: 'gpt-test', minQuality: 1, windowSeconds: 30, reserveIds: ['1601'], probe }, '11');
+  await f.save({ mode: 'auto', model: 'gpt-test', minQuality: 1, windowSeconds: 30, reserveIds: ['1601'], probe }, '12');
+  await f.command('probe', { groupId: '11' });
+  await f.settle();
+  const afterProbe = await tap(f);
+  assert.equal(report(afterProbe, '11').members.find(m => m.id === '1601').quality.valid, true);
+  assert.equal(report(afterProbe, '12').members.find(m => m.id === '1601').quality.valid, true);
+
+  f.advance(35000);
+  const failures = Array.from({ length: 20 }, (_, index) => {
+    const item = trace('shared-failure-' + index, f.now() - 5000 + index, true, { groupId: '11' });
+    return { ...item, metadata: { model: 'gpt-test', accountId: '1601' } };
+  });
+  f.service.signals.record(failures);
+  const current = await tap(f);
+  const proposed = report(current, '11');
+  assert.ok(proposed.plan, JSON.stringify(proposed));
+  assert.equal(proposed.plan.id, '1601');
+  assert.equal(proposed.plan.scope, 'account');
+  assert.deepEqual(proposed.plan.affectedGroupIds, ['11', '12']);
+  assert.equal(report(current, '12').plan, null);
+  assert.ok(proposed.proposal, JSON.stringify(proposed));
+  await f.command('approve', { groupId: '11', proposal: proposed.proposal });
+  await f.settle();
+  assert.equal(f.state.edits.length, 1);
+  assert.equal(f.state.edits[0].scope, 'account');
+  assert.deepEqual(f.state.edits[0].affectedGroupIds, ['11', '12']);
+  assert.deepEqual((await f.db.query('SELECT schedulable FROM accounts WHERE id=1601')).rows, [{ schedulable: true }]);
+  const after = await tap(f);
+  assert.equal(report(after, '11').members.find(m => m.id === '1601').lease.scope, 'account');
+  assert.equal(report(after, '12').members.find(m => m.id === '1601').lease.scope, 'account');
+});
+
 async function armed(f, mode='review') {
   await f.save({send:true,channelIds:['a'],probe:true,frozen:false,execute:true,maxAffectedGroups:3});
   await f.save({mode,model:'gpt-test',reserveIds:['1104','1105'],probe:{ids:['1104','1105'],minPelican:1}},'11');
@@ -581,6 +691,62 @@ test('OAuth-only writer mode covers every independent OAuth account without gran
   assert.equal(writer.allowed('2', '553', 'gpt-test', 'enable', { ...oauth, type: 'apikey' }), false);
   assert.equal(writer.allowed('2', '553', 'gpt-test', 'enable', { ...oauth, shadow: true }), false);
   assert.equal(writer.allowed('2', '553', 'gpt-test', 'enable', { ...oauth, shared: true }), false);
+  const shared = { ...oauth, shared: true, groupIds: ['2', '3'] };
+  assert.equal(writer.allowed('2', '553', 'gpt-test', 'enable', shared, 'account'), true);
+  assert.equal(writer.allowed('3', '553', 'gpt-test', 'restore', shared, 'account'), true);
+  assert.equal(writer.allowed('2', '553', 'gpt-test', 'tune', shared, 'account'), false);
+  assert.equal(writer.allowed('4', '553', 'gpt-test', 'enable', shared, 'account'), false);
+});
+
+test('shared OAuth schedulable proposals are account-scoped and deduplicated across groups', () => {
+  const shared = { id: '553', type: 'oauth', shadow: false, shared: true, groupIds: ['2', '3'] };
+  assert.equal(scopeFor(shared, 'enable'), 'account');
+  assert.equal(scopeFor(shared, 'restore'), 'account');
+  assert.equal(scopeFor(shared, 'tune'), 'group');
+
+  const calls = [];
+  const actions = new GuardActions({
+    store: { actionGate: () => null },
+    writer: { allowed: (...args) => { calls.push(args); return true; } },
+    detector: { configured: () => true }, notifications: {}, now: () => 1000,
+    isCurrent: () => true, latest: () => null, probing: () => false
+  });
+  const base = { now: 1, revision: 1, global: { frozen: false, execute: true },
+    policy: { mode: 'auto', model: 'gpt-test' }, accounts: [shared], leases: {}, quality: {},
+    group: { id: '2' } };
+  const first = { id: '2', plan: { kind: 'enable', id: '553', from: false, to: true }, gates: [] };
+  actions.prepare('site', { global: {}, groups: {} }, base, first, false, true);
+  assert.equal(first.plan.scope, 'account');
+  assert.deepEqual(first.plan.affectedGroupIds, ['2', '3']);
+  assert.ok(first.proposal);
+  assert.equal(calls.at(-1).at(-1), 'account');
+
+  const second = { id: '3', plan: { kind: 'enable', id: '553', from: false, to: true }, gates: [] };
+  actions.prepare('site', { global: {}, groups: {} }, { ...base, group: { id: '3' } }, second, false, true);
+  assert.equal(second.plan, null);
+  assert.match(second.gates.join(' '), /全局调度建议/);
+});
+
+test('account-scoped lease is projected to every bound group and conflicts on membership drift', () => {
+  const row = { actionId: 'action-1', aid: '553', gid: '2', status: 'applied', kind: 'enable', from: false, to: true,
+    scope: 'account', affectedGroupIds: ['2', '3'], model: 'gpt-test', version: '2026-12-30T01:30:00.000000Z',
+    control: '', observed: true, at: 1000 };
+  const account = { id: '553', type: 'oauth', shadow: false, shared: true, groupIds: ['2', '3'],
+    version: row.version, schedulable: true, priority: 20, platform: 'openai', status: 'active', name: 'shared',
+    direct: true, concurrency: 5, rate: 1, expiresAt: null, unknownModels: false, models: [], lastUsed: 0 };
+  row.control = require('node:crypto').createHash('sha256').update(JSON.stringify([
+    account.platform, account.type, account.status, account.name, account.direct, account.concurrency,
+    account.priority, account.schedulable, account.rate, account.expiresAt, account.unknownModels,
+    [...account.models].sort(), account.groupIds
+  ])).digest('hex');
+  const store = { activeActions: () => [row], actionStatus() {}, append() {} };
+  const leases = readLeases(store, 'site', { accounts: [account] }, { global: globalSchema.parse({}) }, 2000);
+  assert.equal(leases['2']['553'].scope, 'account');
+  assert.equal(leases['3']['553'].scope, 'account');
+  assert.equal(leases['3']['553'].conflict, false);
+  account.groupIds = ['2'];
+  const drifted = readLeases(store, 'site', { accounts: [account] }, { global: globalSchema.parse({}) }, 2000);
+  assert.equal(drifted['3']['553'].conflict, true);
 });
 
 test('detector client preserves the safe OAuth revoked code without exposing probe details', async () => {

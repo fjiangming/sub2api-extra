@@ -14,7 +14,7 @@ const rule = { groupId:'10', accountId:'8', model:'gpt-test', methods:['pelican'
   url:'https://supplier.invalid/service', expires:'2026-12-31T00:00:00Z', dailyBudget:12 };
 const env = { POOL_GUARD_DETECTOR_TOKEN:'d'.repeat(48), POOL_GUARD_SITE:'lab', POOL_GUARD_DETECTOR_GRANTS:JSON.stringify([rule]) };
 const job = (overrides={})=>({ id:randomUUID(),at,kind:'run',site:'lab',accountId:'8',groupId:'10',model:'gpt-test',
-  version:'2026-12-28T23:00:00.000000Z',pelican:true,fingerprint:true,prompt:'生成指定题目 HTML',rounds:3,timeoutSeconds:60,...overrides });
+  accountType:'apikey',platform:'openai',version:'2026-12-28T23:00:00.000000Z',pelican:true,fingerprint:true,prompt:'生成指定题目 HTML',rounds:3,timeoutSeconds:60,...overrides });
 function setup(t) {
   const db=new Database(':memory:');
   const state={queries:0, generated:0, releases:0, workers:0, calls:[], verdict:'normal', hash:'library-1', outputs:3,
@@ -104,6 +104,60 @@ test('OAuth grants omit URLs and require a separate Provider Monitor token', () 
     ...env,
     POOL_GUARD_DETECTOR_GRANTS: JSON.stringify([oauth])
   }));
+});
+
+test('OAuth-wide mode accepts an empty grant list and uses a bounded runtime budget', () => {
+  const configured = accountQualityConfig({
+    ...env,
+    POOL_GUARD_DETECTOR_GRANTS: '[]',
+    POOL_GUARD_DETECTOR_OAUTH_ALL: 'true',
+    POOL_GUARD_DETECTOR_OAUTH_DAILY_BUDGET: '37',
+    POOL_GUARD_PROVIDER_MONITOR_TOKEN: 'p'.repeat(48)
+  });
+  assert.deepEqual(configured.rules, []);
+  assert.equal(configured.oauthAll, true);
+  assert.equal(configured.oauthDailyBudget, 37);
+  assert.equal(configured.providerMonitor.token, 'p'.repeat(48));
+  const withoutGrantVariable = { ...env,
+    POOL_GUARD_DETECTOR_OAUTH_ALL: 'true',
+    POOL_GUARD_PROVIDER_MONITOR_TOKEN: 'p'.repeat(48)
+  };
+  delete withoutGrantVariable.POOL_GUARD_DETECTOR_GRANTS;
+  assert.equal(accountQualityConfig(withoutGrantVariable).rules.length, 0);
+  assert.throws(() => accountQualityConfig({
+    ...env, POOL_GUARD_DETECTOR_GRANTS: '[]', POOL_GUARD_DETECTOR_OAUTH_ALL: 'false'
+  }));
+});
+
+test('OAuth-wide mode revalidates a newly added account against the live database', async t => {
+  const db = new Database(':memory:');
+  t.after(() => db.close());
+  const oauthEnv = {
+    ...env,
+    POOL_GUARD_DETECTOR_GRANTS: '[]',
+    POOL_GUARD_DETECTOR_OAUTH_ALL: 'true',
+    POOL_GUARD_PROVIDER_MONITOR_TOKEN: 'p'.repeat(48)
+  };
+  const queries = [];
+  const runtime = {
+    store: { db }, config: { accountQuality: accountQualityConfig(oauthEnv) },
+    groupMetrics: { pool: { query: async (sql, args) => {
+      queries.push({ sql, args });
+      assert.match(sql, /a\.type='oauth'/);
+      assert.doesNotMatch(sql, /account_groups x WHERE x\.account_id=a\.id AND x\.group_id<>ag\.group_id/);
+      return { rows: [{ id: '8', version: job().version, platform: 'openai', expires_at: null,
+        mapping: { 'gpt-test': 'gpt-test' } }] };
+    } } },
+    providerStore: { configuration: () => ({ providers: {} }), throttled: () => false },
+    fingerprintData: { status: () => ({ active: { hash: 'library-hash' }, sdk_version: '1.0.0' }) }
+  };
+  const runner = new AccountQuality(runtime, { now: () => at, oauthProbe: { configured: () => true } });
+  t.after(async () => runner.close());
+  const target = await runner.target(job({ kind: 'inspect', accountType: 'oauth', pelican: false, fingerprint: true }));
+  assert.equal(target.grant.accountId, '8');
+  assert.equal(target.grant.dailyBudget, 60);
+  assert.equal(queries.length, 1);
+  assert.deepEqual(queries[0].args, ['8', '10', job().version, 'openai']);
 });
 
 test('OAuth quality uses the Provider Monitor proxy instead of reading credentials or target URLs', async t => {

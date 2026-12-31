@@ -105,6 +105,7 @@ class PoolGuardSource extends GroupMonitorSource {
       const rows = (await client.query(accountSql)).rows;
       const links = (await client.query(`SELECT group_id::text AS gid,account_id::text AS aid
         FROM public.account_groups ag JOIN public.accounts a ON a.id=ag.account_id
+        JOIN public.groups g ON g.id=ag.group_id AND g.deleted_at IS NULL
         WHERE a.deleted_at IS NULL ORDER BY ag.account_id,ag.group_id LIMIT ${limits.memberships + 1}`)).rows;
       if (groups.length > limits.groups || rows.length > limits.accounts || links.length > limits.memberships) {
         throw new AppError('POOL_GUARD_LIMIT', '账号目录超过采集上限，本次停止评估', { status: 503 });

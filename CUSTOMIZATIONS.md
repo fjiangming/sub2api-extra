@@ -14,7 +14,7 @@
 
 ## 2026-12-31 号池维护 OAuth 全量写授权与分组筛选刷新
 
-号池维护增加 OAuth-only 全量条件写授权开关 `POOL_GUARD_WRITER_OAUTH_ALL`，不再要求为每个新增 OAuth 账号逐条配置授权。该开关只放行非影子 OAuth 账号的 `schedulable` / `priority` 条件写，API Key、其它凭据类型和普通管理员写入仍被拒绝；主站条件写端点必须已部署，运营中心不会回退到普通更新接口。额度提醒、调度策略、质量巡检和消息审计的分组复选状态改为统一本地投影，选择后立即刷新账号 / 事件列表；支持多分组范围、全部分组与清空，并取消旧请求，避免慢响应覆盖新选择。
+号池维护增加 OAuth-only 全量条件写授权开关 `POOL_GUARD_WRITER_OAUTH_ALL`，不再要求为每个新增 OAuth 账号逐条配置授权。该开关放行非影子 OAuth 账号的 `schedulable` / `priority` 条件写；跨组 OAuth 的 `schedulable` 变更改为账号级一次写入并投影到全部绑定分组，`priority` 仍不按共享关系自动调优。API Key、其它凭据类型和普通管理员写入仍被拒绝；主站条件写端点必须已部署，运营中心不会回退到普通更新接口。额度提醒、调度策略、质量巡检和消息审计的分组复选状态改为统一本地投影，选择后立即刷新账号 / 事件列表；支持多分组范围、全部分组与清空，并取消旧请求，避免慢响应覆盖新选择。
 
 - `operations-center/src/services/pool-guard/settings.js`、`actions.js`：解析 OAuth 全量开关，维持站点、密钥、版本、分组和字段门禁；显式授权列表继续兼容。
 - `operations-center/public/pool-guard-ui.js`：增加统一分组范围状态、即时本地筛选、请求 AbortController 和旧响应序列保护。
@@ -4196,7 +4196,11 @@ GitHub Actions 运行 `45390778277` 的镜像流程在 `Provider monitor billing
 
 安全边界：主站仍不新增接口或代码；Provider Monitor 是唯一接触主站 OAuth 测试能力的服务，内部端点只接受独立 HMAC 签名并校验一次性 nonce。浏览器、运营中心和降智检测端均不接触 OAuth Token。Provider Monitor 未配置 `PROVIDER_MONITOR_POOL_GUARD_*` Secret 时端点保持关闭；含 OAuth 规则但未配置 `POOL_GUARD_PROVIDER_MONITOR_*` Secret 时，降智检测配置校验拒绝加载，不会退回直连；Key 账号既有检测路径不变。
 
-验证：Provider Monitor 全量 **410 项通过**；Degradation Detector 全量 **316 项通过**；Operations Center 定向号池 / 语法检查通过，独立导出并发测试 **36 项通过**。Operations Center 全量 **1195 项通过、1 项时序波动失败**，失败用例单独重跑 **36 项全部通过**；三个 Compose `config --quiet` 及 `git diff --check` 通过。未修改主站、未连接服务器、未提交或推送 GitHub、未部署或探测真实账号。
+# 2026-12-31：OAuth 质量巡检改为全量动态授权
+
+针对新增 OAuth 账号需要重复修改 `POOL_GUARD_DETECTOR_GRANTS` 的问题，降智检测新增 `POOL_GUARD_DETECTOR_OAUTH_ALL=true`。部署时可完全省略 `POOL_GUARD_DETECTOR_GRANTS`（空数组也兼容），并用 `POOL_GUARD_DETECTOR_OAUTH_DAILY_BUDGET` 设置统一每日预算；每次签名巡检请求实时读取只读主站数据库，不再依赖静态账号白名单。仍保留 API Key 精确白名单及 OAuth 的状态、过期、并发、模型映射、父子账号和单组校验；不符合条件的账号继续 fail-closed。新增配置与 OAuth 动态校验测试，更新降智检测与号池维护部署文档。部署前本地 Degradation Detector 测试曾发现并修正测试夹具缺少默认平台字段，专项回归已通过。
+
+验证：Provider Monitor 全量 **410 项通过**；Degradation Detector 全量 **318 项通过**；Operations Center 定向号池 / 语法检查通过，独立导出并发测试 **36 项通过**。Operations Center 全量 **1195 项通过、1 项时序波动失败**，失败用例单独重跑 **36 项全部通过**；三个 Compose `config --quiet` 及 `git diff --check` 通过。未修改主站、未连接服务器、未提交或推送 GitHub、未部署或探测真实账号。
 
 # 2026-12-31：号池维护分组仅显示 OAuth 分组
 

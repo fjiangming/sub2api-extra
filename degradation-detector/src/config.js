@@ -13,6 +13,8 @@ function accountQualityConfig(env) {
   const token = String(env.POOL_GUARD_DETECTOR_TOKEN || '').trim();
   const grants = String(env.POOL_GUARD_DETECTOR_GRANTS || '').trim();
   const site = String(env.POOL_GUARD_SITE || '').trim();
+  const oauthAll = parseBoolean(env.POOL_GUARD_DETECTOR_OAUTH_ALL, false);
+  const oauthDailyBudget = parseInteger(env.POOL_GUARD_DETECTOR_OAUTH_DAILY_BUDGET, 60, 1, 5000);
   if (!grants && !token) return null;
   try {
     const id = z.string().regex(/^[1-9]\d{0,18}$/);
@@ -20,7 +22,7 @@ function accountQualityConfig(env) {
       const url = new URL(value);
       return url.protocol === 'https:' && !url.port && !url.username && !url.password && !url.search && !url.hash;
     });
-    const rules = z.array(z.object({
+    const ruleSchema = z.object({
       accountId: id, groupId: id, model: z.string().regex(/^[\w./:-]{1,100}$/),
       type: z.enum(['apikey', 'oauth']).default('apikey'),
       platform: z.string().trim().regex(/^[a-zA-Z0-9_.:-]{1,40}$/).optional(),
@@ -34,12 +36,13 @@ function accountQualityConfig(env) {
       if (value.type === 'oauth' && value.url) {
         context.addIssue({ code: 'custom', path: ['url'], message: 'OAuth 账号授权不允许填写供应商地址' });
       }
-    })).min(1).max(1000).parse(JSON.parse(grants));
+    });
+    const rules = grants ? z.array(ruleSchema).max(1000).parse(JSON.parse(grants)) : [];
     if (!/^[a-zA-Z0-9_-]{1,64}$/.test(site) || token.length < 32 || token.length > 512 ||
-      new Set(rules.map(r => r.accountId)).size !== rules.length) throw new Error();
+      (!rules.length && !oauthAll) || new Set(rules.map(r => r.accountId)).size !== rules.length) throw new Error();
     const oauthRules = rules.filter(rule => rule.type === 'oauth');
     let providerMonitor = null;
-    if (oauthRules.length) {
+    if (oauthRules.length || oauthAll) {
       const rawUrl = String(env.POOL_GUARD_PROVIDER_MONITOR_URL || 'http://provider-monitor:9871').trim().replace(/\/+$/, '');
       const url = new URL(rawUrl);
       const internalHost = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
@@ -62,8 +65,8 @@ function accountQualityConfig(env) {
         timeoutMs: Number.parseInt(env.POOL_GUARD_PROVIDER_MONITOR_TIMEOUT_MS || '120000', 10) || 120000
       };
     }
-    return { token, site, rules, providerMonitor };
-  } catch { throw new Error('账号定向巡检需要独立的站点、服务密钥和有效的有限授权列表'); }
+    return { token, site, rules, oauthAll, oauthDailyBudget, providerMonitor };
+  } catch { throw new Error('账号定向巡检需要独立的站点、服务密钥和有效的授权配置'); }
 }
 
 const apiTypes = [

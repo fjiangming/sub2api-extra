@@ -9,7 +9,7 @@ window.PoolGuardUi = (() => {
   const categories = { quota:'额度与重置', revoked:'401 撤销', wallet:'供应商与到期', service:'分组故障与恢复',
     quality:'质量异常', action:'调度与接管', source:'采集中断' };
   const modes = { advice:'仅建议', review:'人工审核', auto:'自动执行' };
-  const actionNames = { enable:'启用冷备', tune:'调优', restore:'回收冷备', revert:'撤回调优' };
+  const actionNames = { enable:'启用冷备', tune:'调优', restore:'回收冷备', revert:'撤回调优', disable:'关闭调度' };
   const receipts = { sent:'已送达', skipped:'未发送', pending:'待投递', failed:'投递失败', uncertain:'送达未知', sending:'投递中' };
   const clock = new Intl.DateTimeFormat('zh-CN', { timeZone:'Asia/Shanghai', month:'2-digit', day:'2-digit',
     hour:'2-digit', minute:'2-digit', second:'2-digit', hourCycle:'h23' });
@@ -391,13 +391,13 @@ window.PoolGuardUi = (() => {
 
     function policyForm() {
       const r = active(), p = draft();
-      return demoHead('调度策略','只维护 OAuth 账号；故障时从明确授权的冷备范围中按质量分数由高到低启用。',`${btn('trial','模拟当前策略','play')}${btn('save','保存策略','save','primary',disabled(!hasPendingChanges()))}`) +
+      return demoHead('调度策略','只维护 OAuth 账号；跨组 OAuth 的调度开关按账号级同步全部绑定分组，优先级调优仍按单组处理。',`${btn('trial','模拟当前策略','play')}${btn('save','保存策略','save','primary',disabled(!hasPendingChanges()))}`) +
         demoPanel('分组调度策略','配置范围、质量门槛、故障触发和恢复条件。',`<div class="pg-demo-form-block"><div class="pg-filters">${picker()}${model()}${select('mode','执行方式',Object.entries(modes),p.mode)}
         ${check('enabled','分组监控')}${btn('trial','试算当前策略','play')}</div>
         ${recommendation(r)}
         ${heading('账号授权',jump('quality',s.group,'质量巡检'))}
         ${table(['账号','调度状态','优先级','质量','冷备启用','常开调优','人工锁定','当前准入 / 托管'],r.members.filter(m=>accounts.get(m.id).oauth).map(m=>{
-          const a=accounts.get(m.id), off=!a.direct || a.shared;
+          const a=accounts.get(m.id), off=!a.direct || a.shadow || a.shared && !(a.type === 'oauth' && a.groupIds?.length > 1);
           return `<tr><td>${nameCell(a)}</td><td>${assigned(m,a)}</td><td>${a.priority}</td><td>${quality(m.quality)}</td>
             <td>${multi('reserveIds',m.id,'可启用',!p.reserveIds.includes(m.id) && (off || a.schedulable || p.tuneIds.includes(m.id)))}</td>
             <td>${multi('tuneIds',m.id,'可调优',!p.tuneIds.includes(m.id) && (off || !a.schedulable || p.reserveIds.includes(m.id)))}</td>
@@ -418,7 +418,9 @@ window.PoolGuardUi = (() => {
       const available = data.status.detector && data.global.probe && !data.global.frozen && data.current;
       const count = Number(q.pelican) + (q.fingerprint ? 3*q.rounds : 0);
       return demoHead('质量巡检','按平台、分组和账号授权范围轮询；鹈鹕与指纹检测结果分别记录。',`${btn('probe','检测选中账号','play','primary',disabled(!available || !q.ids.length || hasPendingChanges()))}${btn('save','保存巡检计划','save','secondary',disabled(!hasPendingChanges()))}`) +
-        demoPanel('质量巡检计划','质量证据会影响调度优先级；401 撤销账号不会进入巡检。',`<div class="pg-demo-form-block"><div class="pg-filters">${picker()}${model()}${check('probe.enabled','定时轮询')}
+        demoPanel('质量巡检计划',data.global.autoDisableQuality
+          ? '质量证据会影响调度准入；明确巡检不通过的已开启账号会按全站设置自动关闭调度。'
+          : '质量证据会影响调度准入；默认只阻止后续调度，不自动关闭已开启账号。',`<div class="pg-demo-form-block"><div class="pg-filters">${picker()}${model()}${check('probe.enabled','定时轮询')}
         ${data.status.pendingProbe ? btn('cancelProbe','停止当前巡检','square','danger') :
           btn('probe','检测下一个','play','primary',disabled(!available || !q.ids.length || hasPendingChanges()))}
         ${btn('global','全局题目','settings-2')}</div>
@@ -438,7 +440,7 @@ window.PoolGuardUi = (() => {
         ${heading('定向巡检范围',badge('已选 ' + q.ids.length + ' 个'))}
         ${table(['巡检授权','账号','业务请求 / 失败','鹈鹕 / 首字','指纹候选 / 轮数','质量准入','最近巡检'],r.members.filter(m=>accounts.get(m.id).oauth).map(m=>{
           const a=accounts.get(m.id), v=m.quality, t=r.health.accounts[m.id], fp=v?.fingerprint;
-          return `<tr><td>${multi('probe.ids',a.id,'巡检',!q.ids.includes(a.id) && (!a.direct || a.shared || m.locked))}</td>
+          return `<tr><td>${multi('probe.ids',a.id,'巡检',!q.ids.includes(a.id) && (!a.direct || a.shadow || a.shared && !(a.type === 'oauth' && a.groupIds?.length > 1) || m.locked))}</td>
             <td>${nameCell(a)}</td><td>${t ? t.total+' / '+t.failed : '无样本'}</td>
             <td>${v?.pelican ? (v.pelican.verdict==='normal'?'通过':'异常')+' / '+ (v.pelican.firstMs ?? '未知')+' ms' : '未检测'}</td>
             <td>${fp ? badge(fp.pass?'候选相符':'未通过',fp.pass?'green':'red') + '<small>' +
@@ -472,6 +474,7 @@ window.PoolGuardUi = (() => {
         ${heading('变更与巡检授权')}
         <div class="pg-line">${check('frozen','全站冻结')}${check('execute','允许真实调度',false,!t.writer && !g.execute)}
           ${badge(t.writer ? (t.writerOAuthAll ? 'OAuth 全量授权已配置' : '条件写已配置') : '条件写未授权',t.writer?'green':'')}
+          ${check('autoDisableQuality','巡检不通过自动关闭调度',false,!t.writer && !g.autoDisableQuality)}
           ${check('probe','允许质量巡检',false,!t.detector && !g.probe)}${badge(t.detector?'定向服务已配置':'定向服务未授权',t.detector?'green':'')}</div>
         <div class="pg-fields">${field('maxChanges','每分钟变更上限',1,30)}${field('maxDailyChanges','24 小时变更上限',1,500)}
           ${field('maxAffectedGroups','同时异常暂停扩容 ≥ 组',1,1000)}${field('probeBudget','巡检日请求预算',1,5000)}</div>
@@ -641,10 +644,11 @@ window.PoolGuardUi = (() => {
       if (!root.querySelector('form').reportValidity()) return;
       const global = s.tab==='global';
       const v = draft();
-      if (global && (v.send || v.probe || v.execute) && !window.confirm('确认全站设置？' +
+      if (global && (v.send || v.probe || v.execute || v.autoDisableQuality) && !window.confirm('确认全站设置？' +
         (v.send ? '\n告警将真实发送到已选择的渠道。' : '') +
         (!v.frozen && v.probe ? '\n轮询会产生真实推理费用。' : '') +
-        (!v.frozen && v.execute ? '\n自动组可按名单修改主站账号。' : ''))) return;
+        (!v.frozen && v.execute ? '\n自动组可按名单修改主站账号。' : '') +
+        (v.autoDisableQuality ? '\n明确巡检不通过的已开启账号会自动关闭调度；跨组 OAuth 会同步影响全部绑定分组。' : ''))) return;
       if (!global && (v.mode==='auto' || v.probe.enabled) &&
         !window.confirm('确认保存分组 #' + s.group + '？\n自动调度和 OAuth 质量轮询受全站开关、授权及预算限制。')) return;
       if (global) await post('settings',{ kind:'global', value:v },'PUT');

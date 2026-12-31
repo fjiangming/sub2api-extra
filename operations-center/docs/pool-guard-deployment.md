@@ -26,6 +26,8 @@ POOL_GUARD_WRITER_URL=
 POOL_GUARD_WRITER_KEY=
 POOL_GUARD_WRITER_GRANTS=[]
 POOL_GUARD_WRITER_OAUTH_ALL=false
+# 页面默认关闭；开启后仅在真实调度 / 自动分组中按巡检失败关闭调度
+# autoDisableQuality 通过「号池保障 → 全站设置」配置，不是环境变量
 POOL_GUARD_EXCLUDE_API_KEY_IDS=
 # Private compose DNS only; never use this for a public hostname.
 POOL_GUARD_ALLOW_INTERNAL_HTTP=true
@@ -38,7 +40,7 @@ POOL_GUARD_DETECTOR_URL=https://degradation-detector.example.com
 POOL_GUARD_DETECTOR_TOKEN=<至少32字节随机Token>
 ```
 
-降智检测服务同时配置相同的 POOL_GUARD_SITE 和 POOL_GUARD_DETECTOR_TOKEN，并在 POOL_GUARD_DETECTOR_GRANTS 中逐账号授权。Key 规则必须包含账号 ID、分组 ID、模型、原账号 URL、到期时间、每日预算和允许的方法；OAuth 规则使用 `"type":"oauth"` 和 `"platform"`，不填写 URL。
+降智检测服务同时配置相同的 POOL_GUARD_SITE 和 POOL_GUARD_DETECTOR_TOKEN。Key 规则仍在 POOL_GUARD_DETECTOR_GRANTS 中逐账号授权，必须包含账号 ID、分组 ID、模型、原账号 URL、到期时间、每日预算和允许的方法。OAuth 可以使用 `"type":"oauth"` 和 `"platform"` 的逐账号规则；如果不希望新增账号时重复改配置，只设置 `POOL_GUARD_DETECTOR_OAUTH_ALL=true` 和可选的 `POOL_GUARD_DETECTOR_OAUTH_DAILY_BUDGET=60`，`POOL_GUARD_DETECTOR_GRANTS` 可以完全省略或设为空数组。全量模式会在每次签名请求时实时复核主站账号和目标分组，不会放行 API Key、影子账号、过期 / 非 active / 不可并发或模型映射不符的账号；跨组 OAuth 以请求分组为目标进行复核。
 
 ## 开启 OAuth 主动质量检测
 
@@ -51,9 +53,12 @@ PROVIDER_MONITOR_POOL_GUARD_TOKEN_FILE=/run/secrets/pool_guard_probe_token
 # degradation-detector/.env
 POOL_GUARD_PROVIDER_MONITOR_URL=http://provider-monitor:9871
 POOL_GUARD_PROVIDER_MONITOR_TOKEN_FILE=/run/secrets/pool_guard_probe_token
+# All eligible OAuth accounts, including accounts added later; no grant list is needed.
+POOL_GUARD_DETECTOR_OAUTH_ALL=true
+POOL_GUARD_DETECTOR_OAUTH_DAILY_BUDGET=60
 ```
 
-两个容器加入同一内部 Compose 网络后使用服务名，不要填写容器 IP。包含 OAuth 规则时，两端 Secret 都是启动校验要求；缺失时该授权配置会被拒绝，不会退回直连或暴露凭据。Provider Monitor 代理只调用主站已有的账号测试接口；主站不需要新增代码或开放公网接口。
+两个容器加入同一内部 Compose 网络后使用服务名，不要填写容器 IP。包含 OAuth 规则或开启 OAuth 全量模式时，两端 Secret 都是启动校验要求；缺失时该授权配置会被拒绝，不会退回直连或暴露凭据。Provider Monitor 代理只调用主站已有的账号测试接口；主站不需要新增代码或开放公网接口。
 
 ## 开启受限自动调度
 
@@ -65,8 +70,10 @@ POOL_GUARD_WRITER_GRANTS=[]
 POOL_GUARD_WRITER_OAUTH_ALL=true
 ```
 
-POOL_GUARD_WRITER_URL 必须与 SUB2API_BASE_URL 完全相同。默认只允许授权列表中的账号和字段；设置 POOL_GUARD_WRITER_OAUTH_ALL=true 后，受限写入器可覆盖所有非影子 OAuth 账号，但仍只允许 schedulable/priority 两个字段，API Key 和其它类型永远不会被该模式放行。显式授权列表仍可同时使用。
+POOL_GUARD_WRITER_URL 必须与 SUB2API_BASE_URL 完全相同。默认只允许授权列表中的账号和字段；设置 POOL_GUARD_WRITER_OAUTH_ALL=true 后，受限写入器可覆盖所有非影子 OAuth 账号，但仍只允许 `schedulable` / `priority` 两个字段，API Key 和其它类型永远不会被该模式放行。跨组 OAuth 账号的 `schedulable` 变更使用账号级作用域，一次写入会影响全部绑定分组；`priority` 仍要求单组独立账号。显式授权列表仍可同时使用，但不会把共享账号的单组授权扩大成全组授权。
 如果使用当前 Docker 网络中的 sub2api、provider-monitor 或 degradation-detector 服务名，可显式设置 POOL_GUARD_ALLOW_INTERNAL_HTTP=true；该开关只接受单段 Docker 服务名，不接受公网域名。公网部署应使用 HTTPS。
+
+配置受限写入后，在「号池保障 → 全站设置」打开“巡检不通过自动关闭调度”即可启用质量触发的自动关调度。该开关默认关闭，且仍受全站冻结、真实调度、变更渠道验证、分组自动模式和账号白名单约束；跨组 OAuth 账号一次关闭全部绑定分组，影子账号和共享 API Key 不支持。
 
 ## 主站接入选择
 

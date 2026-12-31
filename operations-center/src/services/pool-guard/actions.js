@@ -4,8 +4,11 @@ const { randomUUID, createHash } = require('node:crypto');
 const { fail } = require('../../pool-guard-store');
 const { routes, event } = require('./alerts');
 
-const names = { enable: '启用冷备', tune: '优先级调优', restore: '回收冷备', revert: '撤回调优' };
-const field = kind => ['enable', 'restore'].includes(kind) ? 'schedulable' : 'priority';
+const names = { enable: '启用冷备', tune: '优先级调优', restore: '回收冷备', revert: '撤回调优', disable: '关闭调度' };
+const field = kind => ['enable', 'restore', 'disable'].includes(kind) ? 'schedulable' : 'priority';
+const isSharedOAuth = account => Boolean(account?.type === 'oauth' && account.shared && !account.shadow &&
+  Array.isArray(account.groupIds) && account.groupIds.length > 1);
+const scopeFor = (account, kind) => isSharedOAuth(account) && ['enable', 'restore', 'disable'].includes(kind) ? 'account' : 'group';
 const fixed = value => String(value).replace(/\.(\d{1,6})Z$/, (_, digits) => '.' + digits.padEnd(6, '0') + 'Z')
   .replace(/(T\d\d:\d\d:\d\d)Z$/, '$1.000000Z');
 
@@ -20,17 +23,22 @@ class ConditionalWriter {
       (o.grants.length || o.oauthAll));
   }
 
-  allowed(gid, aid, model, kind, account = null) {
+  allowed(gid, aid, model, kind, account = null, scope = 'group') {
     if (!this.configured()) return false;
-    if (!['enable', 'restore', 'tune', 'revert'].includes(kind)) return false;
+    if (!['enable', 'restore', 'tune', 'revert', 'disable'].includes(kind)) return false;
     const o = this.config.poolGuard;
-    if (o.oauthAll && account?.type === 'oauth' && !account.shadow && !account.shared && account.groupIds?.includes(gid)) return true;
+    const accountScope = scope === 'account' && ['enable', 'restore', 'disable'].includes(kind);
+    if (o.oauthAll && account?.type === 'oauth' && !account.shadow && account.groupIds?.includes(gid) &&
+      (!account.shared || accountScope && account.groupIds.length > 1)) return true;
+    // An explicit group grant cannot silently become an all-groups grant. Shared
+    // OAuth accounts only enter the account-scoped path through oauthAll.
+    if (scope === 'account' && account?.shared) return false;
     return o.grants.some(g => g.groupId === gid && g.accountId === aid &&
       g.model === model && g.fields.includes(field(kind)) && Date.parse(g.expires) > this.now() + 30000);
   }
 
   async change(action, account, model) {
-    if (!this.allowed(action.gid, action.aid, model, action.kind, account)) fail('未授予该账号的条件写权限');
+    if (!this.allowed(action.gid, action.aid, model, action.kind, account, action.scope || 'group')) fail('未授予该账号的条件写权限');
     const { writerUrl, writerKey } = this.config.poolGuard;
     const request = {
       group_id: action.gid, platform: account.platform, type: account.type, model,
@@ -58,6 +66,12 @@ function control(a) {
     a.priority, a.schedulable, a.rate, a.expiresAt, a.unknownModels, [...a.models].sort(), a.groupIds])).digest('hex');
 }
 
+function sameIds(left, right) {
+  const a = [...new Set((left || []).map(String))].sort();
+  const b = [...new Set((right || []).map(String))].sort();
+  return a.length === b.length && a.every((value, index) => value === b[index]);
+}
+
 function readLeases(store, site, inventory, cfg, now) {
   const leases = {};
   const accounts = new Map(inventory.accounts.map(a => [a.id, a]));
@@ -65,7 +79,12 @@ function readLeases(store, site, inventory, cfg, now) {
     const a = accounts.get(row.aid);
     const applied = row.status === 'applied';
     const drift = applied && a && fixed(a.version) !== row.version;
-    const conflict = applied ? !a || a.shared || a.groupIds[0] !== row.gid ||
+    const accountScoped = row.scope === 'account';
+    const affectedGroupIds = accountScoped ? (row.affectedGroupIds || [row.gid]) : [row.gid];
+    const membershipConflict = accountScoped
+      ? !a || !a.shared || a.shadow || a.groupIds.length < 2 || !sameIds(a.groupIds, affectedGroupIds)
+      : !a || a.shared || a.groupIds[0] !== row.gid;
+    const conflict = applied ? membershipConflict ||
       a[field(row.kind)] !== row.to || control(a) !== row.control ||
       drift && !(fixed(a.version) > row.version && a.lastUsed > (row.lastUsed || 0) && a.lastUsed <= now + 3000) :
       row.status === 'claimed' && now - row.at > 35000;
@@ -82,10 +101,11 @@ function readLeases(store, site, inventory, cfg, now) {
         `账号 #${row.aid} 的${names[row.kind]}已在主站数据库核实，实际承接仍以请求终态为准。`, row.gid, row.aid),
         actionId: row.actionId, channelIds: route });
     }
-    const group = leases[row.gid] ??= {};
-    group[row.aid] = { actionId: row.actionId, kind: row.kind, from: row.from, to: row.to, at: row.at, model: row.model,
+    const lease = { actionId: row.actionId, kind: row.kind, from: row.from, to: row.to, at: row.at, model: row.model,
+      scope: accountScoped ? 'account' : 'group', affectedGroupIds,
       conflict: Boolean(conflict || !applied), state: conflict ? 'conflict' : row.status,
       observed: Boolean(row.observed || applied && !conflict) };
+    for (const gid of affectedGroupIds) (leases[gid] ??= {})[row.aid] = lease;
   }
   return leases;
 }
@@ -101,6 +121,15 @@ class GuardActions {
   constructor({ store, writer, detector, notifications, now = Date.now, isCurrent, latest, onFinish, probing }) {
     Object.assign(this, { store, writer, detector, notifications, now, isCurrent, latest, onFinish, probing });
     this.tickets = new Map();
+    this.accountPlans = new Map();
+    this.accountPlanAt = null;
+    this.batch = null;
+  }
+
+  begin(frames, reports) {
+    this.accountPlans.clear();
+    this.accountPlanAt = frames[0]?.now ?? null;
+    this.batch = new Map(reports.map((report, index) => [report.id, { frame: frames[index], report }]));
   }
 
   prepare(site, cfg, frame, report, common, channelsOk) {
@@ -110,9 +139,12 @@ class GuardActions {
     if (!p) { this.tickets.delete(gid); return; }
     if (global.frozen) report.gates.push('全站冻结');
     if (!global.execute || policy.mode === 'advice') report.gates.push('仅提供建议');
-    if (common) report.gates.push('多组同时异常，暂停扩容');
+    if (common && ['enable', 'tune'].includes(p.kind)) report.gates.push('多组同时异常，暂停扩容');
     const candidate = frame.accounts.find(account => account.id === p.id);
-    if (!this.writer.allowed(gid, p.id, policy.model, p.kind, candidate)) report.gates.push('条件写未授权');
+    const scope = scopeFor(candidate, p.kind);
+    p.scope = scope;
+    if (scope === 'account') p.affectedGroupIds = [...candidate.groupIds];
+    if (!this.writer.allowed(gid, p.id, policy.model, p.kind, candidate, scope)) report.gates.push('条件写未授权');
     if (!channelsOk) report.gates.push('变更渠道未在 24 小时内验证');
     if (!this.detector.configured()) report.gates.push('不能复核巡检版本');
     if (frame.leases[p.id] && frame.leases[p.id].model !== policy.model) report.gates.push('原托管模型已变更');
@@ -120,6 +152,31 @@ class GuardActions {
     const gate = this.store.actionGate(site, cfg, gid, p, frame.quality[p.id]?.jobId);
     if (gate) report.gates.push(gate);
     if (report.gates.length) { this.tickets.delete(gid); return; }
+    if (scope === 'account' && p.kind === 'restore' && this.batch) {
+      const unstable = p.affectedGroupIds.some(id => {
+        const item = this.batch.get(id);
+        return !item || Boolean(item.report.cause) || !item.report.stable;
+      });
+      if (unstable) {
+        report.gates.push('跨组 OAuth 账号需全部绑定分组稳定后才能回收');
+        this.tickets.delete(gid);
+        return;
+      }
+    }
+    if (this.accountPlanAt !== frame.now) {
+      this.accountPlanAt = frame.now;
+      this.accountPlans.clear();
+    }
+    if (scope === 'account') {
+      const owner = this.accountPlans.get(candidate.id);
+      if (owner && owner !== gid) {
+        report.gates.push('该共享 OAuth 账号已在其他分组生成全局调度建议');
+        this.tickets.delete(gid);
+        report.plan = null;
+        return;
+      }
+      this.accountPlans.set(candidate.id, gid);
+    }
     const key = proposalKey(frame, report);
     let ticket = this.tickets.get(gid);
     if (!ticket || ticket.key !== key || ticket.until <= this.now()) {
@@ -149,7 +206,14 @@ class GuardActions {
       if (!latest || latest.report.gates.length || latest.report.proposal !== ticket.id ||
         proposalKey(latest.frame, latest.report) !== ticket.key || this.now() - latest.frame.now > 25000) fail('采样已过期，正在重新评估');
       const { frame, report } = latest;
-      if (!actor && (frame.policy.mode !== 'auto' || !['enable', 'tune'].includes(report.plan.kind))) fail('操作必须人工审批');
+      if (!actor && (frame.policy.mode !== 'auto' || !['enable', 'tune', 'disable'].includes(report.plan.kind))) fail('操作必须人工审批');
+      if (report.plan.scope === 'account' && report.plan.kind === 'restore') {
+        const unstable = report.plan.affectedGroupIds.some(id => {
+          const item = this.latest(id);
+          return !item || Boolean(item.report.cause) || !item.report.stable;
+        });
+        if (unstable) fail('共享账号的绑定分组尚未全部稳定，未执行全局回收');
+      }
       return latest;
     };
     const { frame, report } = check();
@@ -172,6 +236,7 @@ class GuardActions {
       fail(parent ? '托管线路或检测参数已改变，未回收，请人工接管核实' : '线路、凭据、题目或指纹库已变化，待重新巡检');
     }
     const action = { actionId: randomUUID(), actor, aid: plan.id, gid, kind: plan.kind, from: plan.from, to: plan.to,
+      scope: plan.scope || 'group', affectedGroupIds: plan.affectedGroupIds || [gid],
       parent, jobId: score?.jobId || null, revision: cfg.revision, stamp: expected, versionBefore: account.version,
       model: frame.policy.model, control: control({ ...account, [field(plan.kind)]: plan.to }), lastUsed: account.lastUsed };
     this.store.startAction(site, cfg, action);
@@ -180,19 +245,23 @@ class GuardActions {
     try { version = await this.writer.change(action, account, frame.policy.model); } catch { /* reconcile as unknown */ }
     const body = [`${frame.group.name} #${gid} / ${frame.policy.model} · v${cfg.revision} · ${actor ? '审核' : '自动'}`,
       `${plan.reason}。${frame.policy.windowSeconds} 秒失败 ${frame.health.failed}/${frame.health.total}，可用 ${report.ready}。`,
-      `账号 #${plan.id}，质量 ${score?.score ?? '未计分'}，倍率 ${account.rate}，${field(plan.kind)} ${plan.from} → ${plan.to}。`,
+      `账号 #${plan.id}，质量 ${score?.score ?? '未计分'}，倍率 ${account.rate}，${field(plan.kind)} ${plan.from} → ${plan.to}。` +
+        (action.scope === 'account' ? ` 账号级变更，影响分组：${action.affectedGroupIds.join('、')}。` : ''),
       version ? '主站已返回条件写回执，下次采样核实。' : '条件写被拒绝或结果未知，已锁定后续动作，请核对主站。'].join('\n');
     this.store.atomic(() => {
       this.store.actionStatus(site, action.actionId, !version ? 'conflict' : action.parent ? 'released' : 'applied',
         { ...action, version: version || null });
       if (version && action.parent) this.store.actionStatus(site, action.parent, 'released');
-      if (version && plan.kind === 'restore') this.store.pinReserve(site, gid, plan.id, version);
+      if (version && plan.kind === 'restore') {
+        for (const target of action.affectedGroupIds) this.store.pinReserve(site, target, plan.id, version);
+      }
       this.store.append(site, { ...event('action', version ? '提示' : 'P1', names[plan.kind] + (version ? '已提交' : '待核实'),
-        body, gid, plan.id), actor, actionId: action.actionId, channelIds: routes(cfg.global, null, 'action') });
+        body, gid, plan.id), actor, actionId: action.actionId, scope: action.scope,
+        affectedGroupIds: action.affectedGroupIds, channelIds: routes(cfg.global, null, 'action') });
     });
     if (!version) fail('主站未确认变更，已暂停本组操作，请人工核实');
     return action.actionId;
   }
 }
 
-module.exports = { ConditionalWriter, GuardActions, readLeases, proposalKey };
+module.exports = { ConditionalWriter, GuardActions, readLeases, proposalKey, scopeFor };

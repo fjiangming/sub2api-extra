@@ -39,7 +39,9 @@ function unavailable(a, model, now) {
 
 function admission(account, member, p, now) {
   if (member.locked) return '人工锁定';
-  if (account.shared || account.shadow) return '共享或影子账号';
+  const crossGroupOAuth = account.type === 'oauth' && account.shared && account.groupIds?.length > 1;
+  if (account.shadow || account.shared && !crossGroupOAuth) return '共享或影子账号';
+  if (crossGroupOAuth && member.tune) return '跨组 OAuth 账号不能按单组调优';
   if (member.problem) return member.problem;
   if (!account.direct) return '无可验证的定向通道';
   if (account.rate == null || account.rate < 0 || account.rate > p.maxRate) return '倍率未知或超限';
@@ -130,10 +132,18 @@ function evaluate(input) {
   const winnerId = tuneLead ? best.id : null;
   const wins = winnerId ? (linked && before.winnerId === winnerId ? before.wins + 1 : 1) : 0;
   const memory = { at: now, lowSince, stableSince, winnerId, wins };
+  // Only a detector result with a verified stamp is actionable. Transport,
+  // timeout, and quota failures are recorded as failed evidence too, but do
+  // not prove the account is bad and therefore must not close live scheduling.
+  const qualityDisable = global.autoDisableQuality && enabled && members
+    .filter(m => m.schedulable && !m.locked && !m.lease?.conflict && m.quality &&
+      (m.quality.failed && m.quality.verified ||
+        m.quality.valid && Number.isFinite(m.quality.score) && m.quality.score < p.minQuality))
+    .sort(rank)[0];
   const gaps = [];
   if (group.status !== 'active') gaps.push('分组停用');
   else if (!enabled) gaps.push('已暂停监控');
-  if (!health.complete) gaps.push('请求窗口不完整');
+  if (!health.complete && !qualityDisable) gaps.push('请求窗口不完整');
   else if (!health.fresh) gaps.push('近期无有效终态');
   if (!primary.some(m => m.oauth)) gaps.push('无常开 OAuth');
   if (!candidates.length) gaps.push('无合规冷备');
@@ -141,15 +151,19 @@ function evaluate(input) {
   const gates = [];
   if (!enabled) gates.push('当前未启用');
   if (!p.model) gates.push('未指定目标模型');
-  if (!health.fresh) gates.push('缺少新鲜完整的业务窗口');
+  if (!health.fresh && !qualityDisable) gates.push('缺少新鲜完整的业务窗口');
   if (cause && !shortage && !health.upstream) gates.push('无上游失败证据');
   if (Object.values(leases).some(l => l.conflict)) gates.push('存在待核对变更');
-  let plan = null;
-  if (cause) {
+  let plan = qualityDisable ? {
+    kind: 'disable', id: qualityDisable.id, from: true, to: false,
+    reason: '质量巡检未通过：' + (qualityDisable.quality.reason ||
+      (qualityDisable.quality.score != null ? '质量分低于门槛' : '巡检失败'))
+  } : null;
+  if (!plan && cause) {
     if (!candidates.length) gates.push('无合规冷备');
     else if (cold.length >= p.maxStandby) gates.push('已达到在用冷备上限');
     else plan = { kind: 'enable', id: candidates[0].id, from: false, to: true, reason: cause };
-  } else if (enabled && stable) {
+  } else if (!plan && enabled && stable) {
     // Returning traffic to a recovered primary is a separate, operator-reviewed step.
     const returnable = cold.find(m => !m.locked && m.reserved && m.ready && !m.lease.conflict &&
       !health.accounts[m.id]?.total && ready.length - 1 >= p.minReady);
