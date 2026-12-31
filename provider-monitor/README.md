@@ -23,6 +23,20 @@ Provider Monitor 是 Sub2API Extra 的供应商资产、余额、密钥分组和
 | **可观测性** | Prometheus 指标、结构化请求日志、request ID 与示例 Grafana Dashboard |
 | **安全防护** | AES-256-GCM 凭据加密、DNS 固定 SSRF 防护、管理员会话和 CSRF 防护 |
 
+## OAuth 号池主动检测代理
+
+降智检测服务需要对 OAuth 账号做鹈鹕或 Fingerpoint 主动检测时，只调用本服务的内部
+`POST /api/internal/pool-guard/oauth-probe`。Provider Monitor 会根据最近一次账号同步结果
+校验账号类型、平台、分组、状态和版本，再通过已有的 Sub2API 管理员账号测试接口发起请求。
+OAuth Token、供应商 URL、请求头和原始凭据不会返回给降智检测、运营中心或浏览器；返回内容只保留
+检测文本及耗时。`Token revoked (401)` 会被规范化为 `OAUTH_TOKEN_REVOKED`，供运营中心逐次提醒。
+
+代理默认关闭。启用时设置独立的 `PROVIDER_MONITOR_POOL_GUARD_TOKEN`（至少 32 个字符），推荐
+通过 `PROVIDER_MONITOR_POOL_GUARD_TOKEN_FILE` 挂载 Docker Secret；降智检测端使用相同 Secret 的
+`POOL_GUARD_PROVIDER_MONITOR_TOKEN_FILE`。两个 Token 不要复用登录、集成或主站管理员凭据。
+未配置 Token 时接口返回 404，不能被扫描出可用的内部探测能力。容器间优先使用固定服务名，
+不要把主站或 Provider Monitor 的容器 IP 写入配置。
+
 配置 JSON、加密灾备包和 SQLite 备份的用途不同：
 
 - **导出配置**包含供应商阈值、充值链接、显式告警规则和通知通道定义，但不会包含密码、SendKey、Webhook Key、Token 或 API Key。导入到空实例时会恢复供应商配置，告警定义可用于核对和迁移；缺少凭据的供应商保持停用。

@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' file:; style-src 'self' file: 'unsafe-inline'; connect-src 'none'; img-src 'self' data:; object-src 'none'; form-action 'none'; base-uri 'none'">
+  <title>OAuth 号池维护 · Sub2API 运营中心 · 离线演示</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand"><span class="brand-mark">S</span><div><strong>Sub2API</strong><small>运营中心</small></div></div>
+    <div class="topbar-meta"><span class="demo-badge">离线演示</span><span class="health-dot"></span><span>仅 OAuth 账号</span><button id="refresh" class="icon-button" type="button" title="刷新演示数据" aria-label="刷新演示数据">↻</button></div>
+  </header>
+  <div class="shell">
+    <aside class="sidebar" aria-label="运营中心模块导航">
+      <div class="sidebar-title">运营中心模块</div>
+      <nav class="existing-modules" aria-label="现有运营中心模块">
+        <span class="module-item">运营概览</span><span class="module-item">用量分析</span><span class="module-item">慢请求</span><span class="module-item">错误分析</span><span class="module-item">分组监控</span><span class="module-item active">号池维护</span><span class="module-item">成本分析</span><span class="module-item">对话日志</span><span class="module-item">用户分析</span><span class="module-item">用户画像</span><span class="module-item">用户消息</span><span class="module-item">域名访问</span><span class="module-item">计费核查</span><span class="module-item">收款与入账</span><span class="module-item">存储容量</span><span class="module-item">数据清理</span><span class="module-item">维护状态</span><span class="module-item">系统设置</span>
+      </nav>
+      <div class="sidebar-divider"></div>
+      <div class="sidebar-title section-label">号池维护功能</div>
+      <nav id="nav"></nav>
+      <div class="sidebar-foot"><strong>安全模式</strong><span>只读建议，未连接主站</span><span>现有运营中心模块保持不变</span><span>通知走现有运营渠道</span></div>
+    </aside>
+    <main class="main" id="app" tabindex="-1"></main>
+  </div>
+  <div id="toast" class="toast" role="status" hidden></div>
+  <script src="app.js"></script>
+</body>
+</html>

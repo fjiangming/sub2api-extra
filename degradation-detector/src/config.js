@@ -1,5 +1,6 @@
 'use strict';
 
+const fs = require('node:fs');
 const path = require('path');
 const Ajv = require('ajv');
 const { load: loadHtml } = require('cheerio');
@@ -15,18 +16,53 @@ function accountQualityConfig(env) {
   if (!grants && !token) return null;
   try {
     const id = z.string().regex(/^[1-9]\d{0,18}$/);
+    const grantUrl = z.string().url().refine(value => {
+      const url = new URL(value);
+      return url.protocol === 'https:' && !url.port && !url.username && !url.password && !url.search && !url.hash;
+    });
     const rules = z.array(z.object({
       accountId: id, groupId: id, model: z.string().regex(/^[\w./:-]{1,100}$/),
-      url: z.string().url().refine(value => {
-        const url = new URL(value);
-        return url.protocol === 'https:' && !url.port && !url.username && !url.password && !url.search && !url.hash;
-      }),
+      type: z.enum(['apikey', 'oauth']).default('apikey'),
+      platform: z.string().trim().regex(/^[a-zA-Z0-9_.:-]{1,40}$/).optional(),
+      url: grantUrl.optional(),
       expires: z.iso.datetime({ offset: true }), dailyBudget: z.number().int().min(1).max(5000),
       methods: z.array(z.enum(['pelican', 'fingerprint'])).min(1).max(2)
-    }).strict()).min(1).max(1000).parse(JSON.parse(grants));
+    }).strict().superRefine((value, context) => {
+      if (value.type === 'apikey' && !value.url) {
+        context.addIssue({ code: 'custom', path: ['url'], message: 'Key 账号授权必须绑定目标地址' });
+      }
+      if (value.type === 'oauth' && value.url) {
+        context.addIssue({ code: 'custom', path: ['url'], message: 'OAuth 账号授权不允许填写供应商地址' });
+      }
+    })).min(1).max(1000).parse(JSON.parse(grants));
     if (!/^[a-zA-Z0-9_-]{1,64}$/.test(site) || token.length < 32 || token.length > 512 ||
       new Set(rules.map(r => r.accountId)).size !== rules.length) throw new Error();
-    return { token, site, rules };
+    const oauthRules = rules.filter(rule => rule.type === 'oauth');
+    let providerMonitor = null;
+    if (oauthRules.length) {
+      const rawUrl = String(env.POOL_GUARD_PROVIDER_MONITOR_URL || 'http://provider-monitor:9871').trim().replace(/\/+$/, '');
+      const url = new URL(rawUrl);
+      const internalHost = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
+      const localHttp = url.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname);
+      const internalHttp = url.protocol === 'http:' && internalHost.test(url.hostname);
+      if ((url.protocol !== 'https:' && !localHttp && !internalHttp) || url.username || url.password ||
+        url.search || url.hash || url.pathname !== '/') throw new Error();
+      let providerToken = String(env.POOL_GUARD_PROVIDER_MONITOR_TOKEN || '').trim();
+      const tokenFile = String(env.POOL_GUARD_PROVIDER_MONITOR_TOKEN_FILE || '').trim();
+      if (!providerToken && tokenFile) {
+        try {
+          const filename = path.isAbsolute(tokenFile) ? tokenFile : path.resolve(__dirname, '..', tokenFile);
+          providerToken = fs.readFileSync(filename, 'utf8').trim();
+        } catch {}
+      }
+      if (providerToken.length < 32 || providerToken.length > 512) throw new Error();
+      providerMonitor = {
+        url: url.origin,
+        token: providerToken,
+        timeoutMs: Number.parseInt(env.POOL_GUARD_PROVIDER_MONITOR_TIMEOUT_MS || '120000', 10) || 120000
+      };
+    }
+    return { token, site, rules, providerMonitor };
   } catch { throw new Error('账号定向巡检需要独立的站点、服务密钥和有效的有限授权列表'); }
 }
 

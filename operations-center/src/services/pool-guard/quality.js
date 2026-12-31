@@ -4,6 +4,7 @@ const { randomUUID, createHash, createHmac } = require('node:crypto');
 const { z } = require('zod');
 const { fail } = require('../../pool-guard-store');
 const { unavailable, fresh } = require('./policy');
+const { routes, event } = require('./alerts');
 
 function profile(global, policy) {
   const q = policy.probe;
@@ -42,14 +43,24 @@ class DetectorClient {
     if (!this.configured()) fail('未接入降智检测的定向服务');
     const { detectorToken, detectorUrl, site } = this.options;
     const { pelican, fingerprint, rounds, timeoutSeconds } = policy.probe;
-    const body = JSON.stringify({ kind, id, at: this.now(), site, groupId, accountId: account.id, model: policy.model,
-      version: account.version, pelican, fingerprint, prompt: global.prompt, rounds, timeoutSeconds });
+    const body = JSON.stringify({ kind, id, at: this.now(), site, groupId, accountId: account.id,
+      accountType: account.type === 'oauth' ? 'oauth' : 'apikey',
+      platform: account.platform || 'openai', model: policy.model, version: account.version,
+      pelican, fingerprint, prompt: global.prompt, rounds, timeoutSeconds });
     const signature = createHmac('sha256', detectorToken).update(body).digest('hex');
     const result = await this.request(detectorUrl + '/api/integrations/account-quality', {
       method: 'POST', body, redirect: 'error', headers: { 'content-type': 'application/json', 'x-pool-guard-signature': signature },
       signal: AbortSignal.any([signal, AbortSignal.timeout(kind === 'inspect' ? 5000 : timeoutSeconds * 1000 + 3000)])
     });
-    if (!result.ok) throw new Error('unverified');
+    if (!result.ok) {
+      let payload = null;
+      try { payload = await result.json(); } catch { /* preserve a generic failure */ }
+      const code = String(payload?.code || payload?.error?.code || '').trim();
+      const message = String(payload?.message || payload?.error?.message || '').trim();
+      const error = new Error(message || '定向质量检测未验证');
+      if (/^[A-Z][A-Z0-9_.-]{2,80}$/.test(code)) error.code = code;
+      throw error;
+    }
     const data = response.parse(await result.json());
     if (data.id !== id || data.accountId !== account.id || data.version !== account.version ||
       kind === 'run' && (Boolean(data.pelican) !== pelican || Boolean(data.fingerprint) !== fingerprint ||
@@ -157,8 +168,16 @@ class GuardQuality {
       if (!this.isCurrent(site) || this.store.config(site).revision !== cfg.revision || this.controller.signal.aborted) {
         throw new Error('obsolete');
       }
-    } catch {
-      result = { failed: true, reason: this.controller.signal.aborted ? '巡检已中止' : '定向授权、版本或检测结果未验证' };
+    } catch (error) {
+      const code = String(error?.code || '').trim();
+      const revoked = code === 'OAUTH_TOKEN_REVOKED';
+      result = {
+        failed: true,
+        code: code || null,
+        reason: this.controller.signal.aborted
+          ? '巡检已中止'
+          : revoked ? 'OAuth 401 · Token 已撤销' : '定向授权、版本或检测结果未验证'
+      };
     }
     this.store.atomic(() => {
       this.store.finishJob(site, job.id, result);
@@ -168,6 +187,14 @@ class GuardQuality {
           result.pelican && '鹈鹕 ' + (result.pelican.verdict === 'normal' ? '正常' : '异常'),
           result.fingerprint && '指纹 ' + (result.fingerprint.pass ? '候选相符' : '未通过')
         ].filter(Boolean).join('，')}` });
+      if (result.code === 'OAUTH_TOKEN_REVOKED') {
+        this.store.append(site, {
+          ...event('revoked', 'P1', 'OAuth 401 · Token 已撤销',
+            `账号 #${job.aid} 的主动质量检测收到上游 OAuth 401。\n检测任务 ${job.id} 已失败，请重新授权并复核该账号；本提醒不自动恢复调度。`,
+            job.gid, job.aid),
+          perRequest: true, requestId: job.id, channelIds: routes(cfg.global, null, 'revoked')
+        });
+      }
     });
   }
 

@@ -83,6 +83,104 @@ test('account quality is absent by default; grants are exact, time limited, TLS 
   assert.equal(publicAddress('127.0.0.1'),false);
 });
 
+test('OAuth grants omit URLs and require a separate Provider Monitor token', () => {
+  const oauth = { accountId: '8', groupId: '10', model: 'gpt-test', type: 'oauth', platform: 'openai',
+    methods: ['pelican', 'fingerprint'], expires: '2026-12-31T00:00:00Z', dailyBudget: 12 };
+  const configured = accountQualityConfig({
+    ...env,
+    POOL_GUARD_DETECTOR_GRANTS: JSON.stringify([oauth]),
+    POOL_GUARD_PROVIDER_MONITOR_TOKEN: 'p'.repeat(48)
+  });
+  assert.equal(configured.rules[0].type, 'oauth');
+  assert.equal(configured.rules[0].url, undefined);
+  assert.equal(configured.providerMonitor.url, 'http://provider-monitor:9871');
+  assert.equal(configured.providerMonitor.token, 'p'.repeat(48));
+  assert.throws(() => accountQualityConfig({
+    ...env,
+    POOL_GUARD_DETECTOR_GRANTS: JSON.stringify([{ ...oauth, url: 'https://not-allowed.example' }]),
+    POOL_GUARD_PROVIDER_MONITOR_TOKEN: 'p'.repeat(48)
+  }));
+  assert.throws(() => accountQualityConfig({
+    ...env,
+    POOL_GUARD_DETECTOR_GRANTS: JSON.stringify([oauth])
+  }));
+});
+
+test('OAuth quality uses the Provider Monitor proxy instead of reading credentials or target URLs', async t => {
+  const db = new Database(':memory:');
+  t.after(() => db.close());
+  const oauthRule = { accountId: '8', groupId: '10', model: 'gpt-test', type: 'oauth', platform: 'openai',
+    methods: ['pelican', 'fingerprint'], expires: '2026-12-31T00:00:00Z', dailyBudget: 30 };
+  const oauthEnv = { ...env, POOL_GUARD_DETECTOR_GRANTS: JSON.stringify([oauthRule]),
+    POOL_GUARD_PROVIDER_MONITOR_TOKEN: 'p'.repeat(48) };
+  const calls = [];
+  const runtime = {
+    store: { db }, config: { accountQuality: accountQualityConfig(oauthEnv) },
+    providerStore: { configuration: () => ({ providers: { manxue: { enabled: true, api_url: 'https://review.invalid/tasks' } } }),
+      throttled: () => false },
+    groupMetrics: { pool: { query: async () => { throw new Error('OAuth quality must not query credentials'); } } },
+    fingerprintData: {
+      status: () => ({ active: { hash: 'library-hash' }, sdk_version: '1.0.0' }),
+      acquire: async () => ({ directory: 'not-used', hash: 'library-hash', sdk_version: '1.0.0', release: async () => {} })
+    }
+  };
+  const oauthProbe = {
+    configured: () => true,
+    probe: async input => {
+      calls.push(input);
+      return { responseText: '1 2 3 4 5 6 7 8 9 10', firstTokenMs: 25, durationMs: 120 };
+    }
+  };
+  const sdk = {
+    generateChallenges: count => Array.from({ length: count }, (_, index) => ({
+      id: `challenge-${index}`, expected_count: 10, prompt: `challenge ${index}`
+    })),
+    loadDetector: async () => ({ analyze: outputs => {
+      assert.equal(outputs.length, 3);
+      return { decision: 'scored', used_outputs: 3, prediction: 'gpt-test',
+        results: [{ model: 'gpt-test' }] };
+    } })
+  };
+  const runner = new AccountQuality(runtime, {
+    oauthProbe, fingerprintSdk: sdk, now: () => at, sleep: async () => {},
+    resolve: async url => assert.equal(url.hostname, 'review.invalid'),
+    json: async (url, options) => options.method === 'POST'
+      ? { id: 'review-run', status: 'succeeded', benchmark: 'html', assessment: { quality: 'normal' } }
+      : { id: 'review-run', status: 'succeeded', benchmark: 'html', assessment: { quality: 'normal' } }
+  });
+  t.after(() => runner.close());
+  const base = job({ accountType: 'oauth', platform: 'openai', pelican: true, fingerprint: true,
+    version: '2026-12-30T00:00:00.000Z', timeoutSeconds: 60 });
+  const result = await runner.execute(base, AbortSignal.timeout(10000));
+  assert.equal(result.pelican.verdict, 'normal');
+  assert.equal(result.fingerprint.pass, true);
+  assert.equal(result.fingerprint.rounds.length, 3);
+  assert.equal(calls.length, 10, 'one Pelican sample and three Fingerpoint samples per round');
+  assert.ok(calls.every(call => call.accountId === '8' && call.groupId === '10' && call.platform === 'openai'));
+  assert.equal(db.prepare('SELECT sum(cost) n FROM account_quality_spend').get().n, 10);
+});
+
+test('OAuth 401 from the proxy fails quality closed and retains the machine-readable code', async t => {
+  const db = new Database(':memory:');
+  t.after(() => db.close());
+  const oauthRule = { accountId: '8', groupId: '10', model: 'gpt-test', type: 'oauth', platform: 'openai',
+    methods: ['pelican'], expires: '2026-12-31T00:00:00Z', dailyBudget: 10 };
+  const runtime = {
+    store: { db }, config: { accountQuality: accountQualityConfig({ ...env,
+      POOL_GUARD_DETECTOR_GRANTS: JSON.stringify([oauthRule]), POOL_GUARD_PROVIDER_MONITOR_TOKEN: 'p'.repeat(48) }) },
+    providerStore: { configuration: () => ({ providers: { manxue: { enabled: true, api_url: 'https://review.invalid/tasks' } } }), throttled: () => false },
+    groupMetrics: { pool: { query: async () => { throw new Error('must not query'); } } },
+    fingerprintData: { status: () => ({}), acquire: async () => { throw new Error('not used'); } }
+  };
+  const runner = new AccountQuality(runtime, { now: () => at, sleep: async () => {},
+    oauthProbe: { configured: () => true, probe: async () => {
+      const error = new Error('OAuth 账号收到上游 401，Token 可能已撤销'); error.code = 'OAUTH_TOKEN_REVOKED'; throw error;
+    } }, resolve: async () => {}, json: async () => ({}) });
+  t.after(() => runner.close());
+  await assert.rejects(runner.execute(job({ accountType: 'oauth', platform: 'openai', fingerprint: false,
+    version: '2026-12-30T00:00:00.000Z' }), AbortSignal.timeout(10000)), error => error.code === 'OAUTH_TOKEN_REVOKED');
+});
+
 test('invalid signatures, sites, TTLs, hidden account edits, user URLs, methods and model mismatches do not run probes',async t=>{
   const {state,runtime,call}=setup(t);
   assert.equal((await call(job(),'not-signed')).code,401);

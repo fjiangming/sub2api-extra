@@ -26,6 +26,9 @@ services:
         required: true
     volumes:
       - degradation-detector-data:/app/data
+    networks:
+      default: null
+      sub2api-migration-backend: null
     healthcheck:
       test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:9873/healthz').then(r=>{if(!r.ok)process.exit(1)}).catch(()=>process.exit(1))"]
       interval: 30s
@@ -36,3 +39,8 @@ services:
 volumes:
   degradation-detector-data:
     name: sub2api-extra_degradation-detector-data
+
+networks:
+  sub2api-migration-backend:
+    external: true
+    name: sub2api-deploy_sub2api-network

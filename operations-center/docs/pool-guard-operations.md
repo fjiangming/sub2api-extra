@@ -7,7 +7,7 @@
 - 监控 OAuth 额度、重置、积分、到期和 Token revoked (401)。
 - 统计分组错误率，给出 Key 冷备启用建议。
 - 只从你明确勾选的账号中选择冷备，不会扫描并打开所有关闭账号。
-- 对指定直连 Key 做鹈鹕 / Fingerpoint 质量巡检。
+- 对指定 Key 或 OAuth 账号做鹈鹕 / Fingerpoint 质量巡检；OAuth 走 Provider Monitor 安全代理。
 - 支持模拟调度、策略回放、消息重试和审计。
 
 ## 页面位置
@@ -20,7 +20,7 @@
 2. Bark 渠道可配置时区、时间段和提醒级别。时间段外使用默认级别；跨午夜时间段可以直接保存。
 3. 打开「号池保障 → 全站设置」，先保持“只读 / 冻结”，选择全站通知渠道。
 4. 打开「调度策略」，为每个分组填写模型、保底数量、冷备账号名单和调优账号名单。
-5. 打开「质量巡检」，只勾选允许检测的直连 Key。
+5. 打开「质量巡检」，勾选允许检测的账号；Key 账号需是直连 Key，OAuth 账号需先配置 Provider Monitor 探测 Secret。
 6. 先执行「模拟与回放」，确认建议账号和原因正确。
 7. 验证消息渠道后，再开启消息投递。最后才考虑开启条件写和自动模式。
 
@@ -55,7 +55,7 @@
 3. PROVIDER_MONITOR_BASE_URL 和 PROVIDER_MONITOR_INTEGRATION_TOKEN 可访问。
 4. OPERATIONS_CENTER_DATA_DIR 指向持久化目录。
 5. POOL_GUARD_SITE 使用稳定的站点标识；同一站点迁移时不要更换。
-6. 如果要自动巡检，配置 POOL_GUARD_DETECTOR_*。
+6. 如果要自动巡检，配置 POOL_GUARD_DETECTOR_*；OAuth 主动检测另需 Provider Monitor 探测 Secret，Key 规则仍需原账号 URL。
 7. 如果要自动调度，配置 POOL_GUARD_WRITER_* 和精确账号授权列表。
 
 迁移完成后先保持冻结，打开模拟页面和消息验证，确认无误再逐组启用。

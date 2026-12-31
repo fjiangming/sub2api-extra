@@ -2,9 +2,11 @@
 
 ## 号池保障定向质量检测
 
-运营中心可选地通过签名的 `POST /api/integrations/account-quality` 调用本服务，对明确授权的单组直连 OpenAI Key 运行鹈鹕和/或 Fingerpoint 指纹检测。服务端从现有只读主站连接按账号、分组、模型和版本读取原 URL/Key，校验授权白名单、有效期、模型映射、钱包线路和指纹库版本；凭据不返回浏览器、运营中心或通知。OAuth 没有可用的原 URL/Key，因此只接受被动业务质量，不伪造主动探测。
+运营中心可选地通过签名的 `POST /api/integrations/account-quality` 调用本服务，对明确授权的单组直连 OpenAI Key 运行鹈鹕和/或 Fingerpoint 指纹检测。服务端从现有只读主站连接按账号、分组、模型和版本读取原 URL/Key，校验授权白名单、有效期、模型映射、钱包线路和指纹库版本；凭据不返回浏览器、运营中心或通知。OAuth 主动检测不读取数据库中的凭据，而是通过 Provider Monitor 的独立 HMAC 探测代理调用主站已有账号测试接口；Provider Monitor 只返回检测文本，OAuth Token 和供应商 URL 永不进入本服务或通知。
 
-该入口默认关闭，需设置独立的 `POOL_GUARD_SITE`、至少 32 字节的 `POOL_GUARD_DETECTOR_TOKEN` 和规则白名单；每个账号每日预算、方法和 URL 都必须显式指定。鹈鹕提示词由运营中心全局配置签名传入，Fingerpoint 复用当前中央库。题目、凭据、账号版本、指纹库或供应商地址变化会使结果失效，不会写入调度结论。
+该入口默认关闭，需设置独立的 `POOL_GUARD_SITE`、至少 32 字节的 `POOL_GUARD_DETECTOR_TOKEN` 和规则白名单；每个账号每日预算、方法和 URL 都必须显式指定。OAuth 规则还必须指定 `type=oauth`、平台、Provider Monitor 地址和独立 HMAC Token；OAuth 规则不填写 URL。含 OAuth 规则但未配置 Provider Monitor Token 时，配置校验会拒绝启动该授权，不会退回直连。鹈鹕提示词由运营中心全局配置签名传入，Fingerpoint 复用当前中央库。题目、凭据、账号版本、指纹库或供应商地址变化会使结果失效，不会写入调度结论。
+
+Provider Monitor 返回 `OAUTH_TOKEN_REVOKED` 时，运营中心会保留安全错误码并生成一条独立的 P1 “OAuth 401 · Token 已撤销”事件；该事件可沿用运营中心已配置的提醒渠道。生产请求的每一次 OAuth 401 仍由运营中心阶段遥测中的账号 ID 关联后逐次提醒，前提是主站采集器已上报 `accountId` 和 401 响应阶段。
 
 降智检测是 Sub2API Extra 的独立服务，包含降智检测和模型身份检测两个独立功能。当前登录用户的短期 Token 只用于校验身份，以及读取该用户通过 `GET /api/v1/groups/available` 有权查看的分组；两类检测均使用管理员单独配置的分组专用 Key，不会读取、创建或消费登录用户的 Key。
 

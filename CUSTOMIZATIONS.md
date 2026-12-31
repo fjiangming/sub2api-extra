@@ -4162,3 +4162,18 @@ GitHub Actions 运行 `45390778277` 的镜像流程在 `Provider monitor billing
 `provider-monitor/src/services/group-daily-cost-service.js` 以供应商、上游账号和稳定 `groupRef` 做分组核验，多个 Key 指向同一上游分组时各保留 Key 明细并只计一次上游记录；同一账号被配置到多个供应商时拒绝自动重复分摊。已成功核验后被删除或轮换的 Key，当天保留 `retired` 历史行，后续日期不再统计；新增 Key 不反推历史。`provider-monitor/src/adapters/sub2api.js` 和 `one-api-family.js` 扩展分页与兼容读取，严格校验记录覆盖、日期、Key、分组、金额和请求数。
 
 同步更新 `.env.example`、`tests/group-daily-cost.test.js`，覆盖实时刷新不命中旧缓存、完整覆盖、限额分页、缺失数据待核对以及删除 Key 保留当日已核验消费。Provider Monitor 专项测试 35 项通过；其余全量测试在提交前复核。未修改运营中心源码；运营中心仅由部署侧读取 Provider Monitor 集成接口。
+
+# 2026-12-31：OAuth 主动鹈鹕 / Fingerpoint 安全代理（不改主站）
+
+按用户确认的安全方案，本轮只改 `sub2api-extra` 的 Provider Monitor、Degradation Detector 和 Operations Center；`E:\workspace\interestspace\sub2api` 主站工作区零改动。OAuth 主动质量检测不让降智检测服务读取 Token、供应商 URL 或 credentials，而是由 Provider Monitor 复用主站已有的管理员账号测试接口，并通过内网 HMAC 代理返回脱敏检测文本与耗时。独立探测 Secret 未配置时接口保持 404 / 关闭，不回退到直连。
+
+| 工程 | 变更 |
+| --- | --- |
+| `provider-monitor` | 新增 `POST /api/internal/pool-guard/oauth-probe`；校验 OAuth 类型、平台、分组、状态和版本，加入时间戳、nonce 持久化防重放、并发 / 冷却 / 超时 / 响应上限；`Token revoked (401)` 归一化为 `OAUTH_TOKEN_REVOKED`，不返回 Token、URL、请求头或凭据。 |
+| `degradation-detector` | OAuth 授权规则禁止填写供应商 URL，使用独立 Provider Monitor HMAC Secret；鹈鹕通过代理取文本后交现有 Manxue 分类，Fingerpoint 直接复用本地 `lmfpd-sdk` 指纹库并进行严格多轮样本分析；安全错误码仅保留 `OAUTH_TOKEN_REVOKED`。 |
+| `operations-center` | 向定向检测签名请求传递账号类型 / 平台；主动检测收到 OAuth 401 时写入独立 P1 事件并沿用已配置提醒渠道。生产请求的 OAuth 401 继续使用现有 telemetry 链路逐次提醒，默认每次提醒，可限制到明确账号范围；质量巡检页面同步说明 OAuth 需要 Provider Monitor Secret；原有运营中心模块未删除。 |
+| Compose / 文档 / 测试 | 三个服务使用外部 Compose 网络的服务名互联，不写死服务器 IP；补充 Secret、迁移和操作说明，保留未追踪 Demo 文件不纳入提交。 |
+
+安全边界：主站仍不新增接口或代码；Provider Monitor 是唯一接触主站 OAuth 测试能力的服务，内部端点只接受独立 HMAC 签名并校验一次性 nonce。浏览器、运营中心和降智检测端均不接触 OAuth Token。Provider Monitor 未配置 `PROVIDER_MONITOR_POOL_GUARD_*` Secret 时端点保持关闭；含 OAuth 规则但未配置 `POOL_GUARD_PROVIDER_MONITOR_*` Secret 时，降智检测配置校验拒绝加载，不会退回直连；Key 账号既有检测路径不变。
+
+验证：Provider Monitor 全量 **410 项通过**；Degradation Detector 全量 **316 项通过**；Operations Center 定向号池 / 语法检查通过，独立导出并发测试 **36 项通过**。Operations Center 全量 **1195 项通过、1 项时序波动失败**，失败用例单独重跑 **36 项全部通过**；三个 Compose `config --quiet` 及 `git diff --check` 通过。未修改主站、未连接服务器、未提交或推送 GitHub、未部署或探测真实账号。

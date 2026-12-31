@@ -521,3 +521,16 @@ test('detector client signs a scoped request without account secrets; writer pin
   assert.equal(await writer.change(action,account,'gpt-test'),'2026-12-30T01:31:00.123000Z');
   assert.equal(calls,1);
 });
+
+test('detector client preserves the safe OAuth revoked code without exposing probe details', async () => {
+  const account = { id: '553', type: 'oauth', platform: 'openai', version: '2026-12-30T01:30:00.000000Z' };
+  const options = { site: 'test', detectorUrl: 'https://detector.invalid', detectorToken: 'k'.repeat(40) };
+  const detector = new DetectorClient(options, { request: async () => Response.json({
+    error: 'QUALITY_UNVERIFIED', code: 'OAUTH_TOKEN_REVOKED', message: 'OAuth 账号收到上游 401，Token 可能已撤销'
+  }, { status: 409 }) });
+  await assert.rejects(
+    detector.requestJob('run', randomUUID(), account, '2', globalSchema.parse({}),
+      groupSchema.parse({ model: 'gpt-test', probe: { pelican: true, fingerprint: false } }), AbortSignal.timeout(10000)),
+    error => error.code === 'OAUTH_TOKEN_REVOKED' && /OAuth 账号/.test(error.message)
+  );
+});

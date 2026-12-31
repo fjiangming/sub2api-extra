@@ -42,6 +42,7 @@ const { KeyTtftAlertService } = require('./services/key-ttft-alert-service');
 const { GrossProfitService } = require('./services/gross-profit-service');
 const { DailyCostService } = require('./services/daily-cost-service');
 const { GroupDailyCostService } = require('./services/group-daily-cost-service');
+const { PoolGuardOAuthProbeService } = require('./services/pool-guard-oauth-probe');
 const { historyOptions, initialHistory } = require('./services/recharge-rate-history');
 const {
   RechargeLinkService,
@@ -704,6 +705,7 @@ function createApplication(options = {}) {
     adminApiKeyStatus.capabilities?.accountKeyExport === true ? 'verified' : null
   );
   const accountMonitor = new AccountMonitorService({ db, config, sub2api, http });
+  const poolGuardOAuthProbe = new PoolGuardOAuthProbeService({ db, sub2api, config });
   const latencySamples = new LatencySamplesService(db);
   const keyProbes = new KeyProbeService({ db, config, sub2api, http });
   const keyTtftAlerts = new KeyTtftAlertService({ db, notifications });
@@ -969,6 +971,7 @@ function createApplication(options = {}) {
   const sub2apiStepUpLimiter = rateLimit({ windowMs: 15 * 60000, limit: 10, standardHeaders: true, legacyHeaders: false });
   const rechargeEntryLimiter = rateLimit({ windowMs: 15 * 60000, limit: 30, standardHeaders: true, legacyHeaders: false });
   const simulationLimiter = rateLimit({ windowMs: 15 * 60000, limit: 30, standardHeaders: true, legacyHeaders: false });
+  const poolGuardProbeLimiter = rateLimit({ windowMs: 60000, limit: 120, standardHeaders: true, legacyHeaders: false });
   const enqueueSub2ApiRefresh = () => {
     if (mappings.list().some((mapping) => mapping.enabled)) {
       queue.enqueue('sub2api_mapping_sync', { priority: 5 });
@@ -987,6 +990,17 @@ function createApplication(options = {}) {
     const session = await auth.sso(req, res, bearerToken(req) || req.body?.token);
     enqueueSub2ApiRefresh();
     res.json(session);
+  }));
+  // This route is intentionally outside the browser session router. It is
+  // disabled unless a dedicated service token is provisioned, and every
+  // request carries a short-lived HMAC signature. It never returns credentials.
+  app.post('/api/internal/pool-guard/oauth-probe', poolGuardProbeLimiter, asyncRoute(async (req, res) => {
+    res.set('Cache-Control', 'no-store');
+    if (!poolGuardOAuthProbe.enabled) return res.status(404).json({ error: 'NOT_FOUND' });
+    if (!poolGuardOAuthProbe.authenticate(req, req.body || {}, req.path)) {
+      return res.status(401).json({ error: 'POOL_GUARD_UNAUTHORIZED' });
+    }
+    return res.json(await poolGuardOAuthProbe.probe(req.body || {}));
   }));
   app.use(asyncRoute(async (req, res, next) => {
     if (req.method !== 'GET' || req.path.startsWith('/api/') || req.path === '/metrics') return next();
@@ -2561,7 +2575,7 @@ function createApplication(options = {}) {
     config, db, providers, queries, notifications, alerts, automation, analysis,
     keyHealth, catalog, checkins, mappings, credentials, transfers, sub2api,
     metrics, auth, queue, sync, balances, detection, backups, retention, rechargeLinks,
-    simulations, accountMonitor, keyProbes, keyTtftAlerts, grossProfit, dailyCosts
+    simulations, accountMonitor, poolGuardOAuthProbe, keyProbes, keyTtftAlerts, grossProfit, dailyCosts
   };
   app.locals.startBackground = startBackground;
   app.locals.close = close;

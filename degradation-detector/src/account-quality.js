@@ -8,11 +8,14 @@ const { requestReviewEvents, requestReviewJson, reviewUrl, resolveReviewAddress 
 const { manxueHtmlBody } = require('./visual-review');
 const { runFingerprintWorker } = require('./fingerpoint-runner');
 const { fingerprintComparison } = require('./model-results');
+const { PoolGuardOAuthProbeClient } = require('./pool-guard-oauth-client');
 
 const id = z.string().regex(/^[1-9]\d{0,18}$/);
 const jobSchema = z.object({
   kind: z.enum(['inspect', 'run']), id: z.string().uuid(), at: z.number().int(),
   site: z.string().regex(/^[\w-]{1,64}$/), groupId: id, accountId: id, model: z.string().regex(/^[\w./:-]{1,100}$/),
+  accountType: z.enum(['apikey', 'oauth']).default('apikey'),
+  platform: z.string().trim().regex(/^[a-zA-Z0-9_.:-]{1,40}$/).default('openai'),
   version: z.string().datetime({ offset: true }), pelican: z.boolean(), fingerprint: z.boolean(),
   prompt: z.string().trim().min(5).max(4000), rounds: z.number().int().min(1).max(10),
   timeoutSeconds: z.number().int().min(15).max(300)
@@ -39,9 +42,10 @@ const accountSql = `SELECT a.credentials->>'api_key' AS key, a.credentials->>'ba
 
 class AccountQuality {
   constructor(runtime, { worker = runFingerprintWorker, generate = generatePelican, json = requestReviewJson,
-    resolve = resolveReviewAddress, now = Date.now, sleep = delay } = {}) {
-    Object.assign(this, { runtime, worker, generate, json, resolve, now, sleep });
+    resolve = resolveReviewAddress, now = Date.now, sleep = delay, oauthProbe, fingerprintSdk } = {}) {
+    Object.assign(this, { runtime, worker, generate, json, resolve, now, sleep, fingerprintSdk });
     this.options = runtime.config.accountQuality;
+    this.oauthProbe = oauthProbe || new PoolGuardOAuthProbeClient(this.options?.providerMonitor || {}, { now });
     this.db = runtime.store.db;
     this.db.exec(`CREATE TABLE IF NOT EXISTS account_quality_spend(
       id TEXT PRIMARY KEY,account_id TEXT NOT NULL,at INTEGER NOT NULL,cost INTEGER NOT NULL);
@@ -52,8 +56,24 @@ class AccountQuality {
   async target(job) {
     const grant = this.options.rules.find(g => g.accountId === job.accountId);
     assert(grant && grant.groupId === job.groupId && grant.model === job.model &&
+      grant.type === job.accountType && (!grant.platform || grant.platform === job.platform) &&
       Date.parse(grant.expires) > this.now() + job.timeoutSeconds * 1000 &&
       (!job.pelican || grant.methods.includes('pelican')) && (!job.fingerprint || grant.methods.includes('fingerprint')));
+    const fp = job.fingerprint ? this.runtime.fingerprintData.status() : null;
+    const reviewer = job.pelican ? this.runtime.providerStore.configuration().providers.manxue : null;
+    if (job.fingerprint) assert(fp?.active?.hash && fp.sdk_version);
+    if (job.pelican) assert(reviewer?.enabled && reviewer.api_url && !this.runtime.providerStore.throttled('pelican'));
+    const library = fp ? fp.sdk_version + ':' + fp.active.hash : null;
+    if (job.accountType === 'oauth') {
+      assert(this.oauthProbe.configured());
+      const stamp = mac(this.options.token, ['oauth-target-v1', job.site, job.accountId, job.groupId,
+        job.platform, job.model, job.version, library, reviewer?.api_url, job.pelican ? job.prompt : null,
+        job.fingerprint ? job.rounds : null]);
+      return {
+        grant, oauth: true, platform: job.platform, version: job.version, library,
+        stamp, reviewer: reviewer?.api_url
+      };
+    }
     const { rows } = await this.runtime.groupMetrics.pool.query(accountSql, [job.accountId, job.groupId, job.model, job.version]);
     const row = rows[0];
     assert(rows.length === 1 && row.key && !/[\s\r\n]/.test(row.key) && row.url && normalize(row.url) === normalize(grant.url));
@@ -62,11 +82,6 @@ class AccountQuality {
       (!Object.keys(row.mapping).length || row.mapped === job.model));
     const base = normalize(row.url);
     const url = base.endsWith('/v1') ? base : base + '/v1';
-    const fp = job.fingerprint ? this.runtime.fingerprintData.status() : null;
-    const reviewer = job.pelican ? this.runtime.providerStore.configuration().providers.manxue : null;
-    if (job.fingerprint) assert(fp?.active?.hash && fp.sdk_version);
-    if (job.pelican) assert(reviewer?.enabled && reviewer.api_url && !this.runtime.providerStore.throttled('pelican'));
-    const library = fp ? fp.sdk_version + ':' + fp.active.hash : null;
     const stamp = mac(this.options.token, ['target-v1', job.site, job.accountId, job.groupId, job.model, url,
       row.key, library, reviewer?.api_url, job.pelican ? job.prompt : null, job.fingerprint ? job.rounds : null]);
     return { grant, url, key: row.key, library, stamp, reviewer: reviewer?.api_url };
@@ -88,6 +103,31 @@ class AccountQuality {
   async pelican(job, target, signal) {
     const api = normalize(target.reviewer);
     await this.resolve(reviewUrl(api), signal);
+    if (target.oauth) {
+      const sampled = await this.oauthProbe.probe({
+        requestId: crypto.randomUUID(), sessionId: job.id, accountId: job.accountId, groupId: job.groupId,
+        platform: target.platform, model: job.model, version: target.version,
+        prompt: job.prompt, purpose: 'pelican'
+      }, signal);
+      assert(sampled.responseText && sampled.responseText.length <= 524288);
+      const body = manxueHtmlBody(sampled.responseText);
+      let data = await this.json(api, { signal, method: 'POST', body, taskKey: 'guard-' + job.id + '-classify' });
+      const remote = data.id;
+      assert(typeof remote === 'string' && /^[\w-]{1,128}$/.test(remote));
+      for (let i = 0; i < 100; i++) {
+        assert(data.id === remote && (!data.benchmark || data.benchmark === 'html'));
+        if (data.status === 'succeeded') {
+          const verdict = data.assessment?.quality;
+          assert(data.benchmark === 'html' && ['normal', 'degraded'].includes(verdict));
+          return { verdict, firstMs: sampled.firstTokenMs, duration: sampled.durationMs,
+            inputTokens: null, outputTokens: null };
+        }
+        assert(!['failed', 'error', 'cancelled', 'canceled'].includes(data.status));
+        await this.sleep(2500, null, { signal });
+        data = await this.json(api + '/' + remote, { method: 'GET', signal });
+      }
+      throw new Error('QUALITY_TIMEOUT');
+    }
     let submitted = false;
     const generated = await this.generate({
       snapshot: { target_url: target.url, model: job.model, timeout_seconds: job.timeoutSeconds,
@@ -121,6 +161,7 @@ class AccountQuality {
   }
 
   async fingerprint(job, target, signal) {
+    if (target.oauth) return this.fingerprintOAuth(job, target, signal);
     const lease = await this.runtime.fingerprintData.acquire(signal);
     try {
       assert(target.library === lease.sdk_version + ':' + lease.hash);
@@ -140,13 +181,47 @@ class AccountQuality {
     } finally { await lease.release(); }
   }
 
+  async fingerprintOAuth(job, target, signal) {
+    const lease = await this.runtime.fingerprintData.acquire(signal);
+    try {
+      assert(target.library === lease.sdk_version + ':' + lease.hash);
+      const sdk = this.fingerprintSdk || await import('lmfpd-sdk');
+      const detector = await sdk.loadDetector({ source: lease.directory });
+      const rounds = [];
+      for (let round = 1; round <= job.rounds; round += 1) {
+        const challenges = sdk.generateChallenges(3);
+        const outputs = [];
+        for (const challenge of challenges) {
+          const sampled = await this.oauthProbe.probe({
+            requestId: crypto.randomUUID(), sessionId: job.id, accountId: job.accountId, groupId: job.groupId,
+            platform: target.platform, model: job.model, version: target.version,
+            prompt: challenge.prompt, purpose: 'fingerprint'
+          }, signal);
+          assert(sampled.responseText && sampled.responseText.length <= 524288);
+          outputs.push({ text: sampled.responseText, expected_count: challenge.expected_count });
+        }
+        const analysis = detector.analyze(outputs, { strict: true });
+        const verdict = fingerprintComparison(analysis, job.model).verdictKey;
+        const valid = analysis?.decision === 'scored' && analysis.used_outputs === 3;
+        rounds.push({
+          round,
+          valid,
+          verdict: valid ? verdict : 'unscorable',
+          candidate: /^[a-zA-Z0-9_.:/-]{1,100}$/.test(analysis?.prediction || '') ? analysis.prediction : null
+        });
+      }
+      assert(rounds.length === job.rounds && rounds.every((row, index) => row.round === index + 1));
+      return { rounds, pass: rounds.every(row => row.valid && row.verdict === 'candidate_match') };
+    } finally { await lease.release(); }
+  }
+
   async execute(job, signal) {
     const target = await this.target(job);
     signal.throwIfAborted();
     const result = { id: job.id, accountId: job.accountId, version: job.version, stamp: target.stamp, library: target.library };
     if (job.kind === 'inspect') return result;
     this.reserve(job, target.grant);
-    await this.resolve(reviewUrl(target.url), signal);
+    if (!target.oauth) await this.resolve(reviewUrl(target.url), signal);
     if (job.pelican) result.pelican = await this.pelican(job, target, signal);
     if (job.fingerprint) result.fingerprint = await this.fingerprint(job, target, signal);
     signal.throwIfAborted();
@@ -174,8 +249,18 @@ class AccountQuality {
       const task = this.execute(job, signal);
       if (job.kind === 'run') this.running = task;
       res.json(await task);
-    } catch {
-      if (!res.headersSent && !res.destroyed) res.status(409).json({ error: 'QUALITY_UNVERIFIED' });
+    } catch (error) {
+      if (!res.headersSent && !res.destroyed) {
+        // Keep only a small, non-sensitive error vocabulary.  In particular,
+        // the operations center must be able to distinguish a revoked OAuth
+        // token from an ordinary failed quality run without receiving a URL,
+        // response body, or credential.
+        const code = error?.code === 'OAUTH_TOKEN_REVOKED' ? error.code : 'QUALITY_UNVERIFIED';
+        const message = code === 'OAUTH_TOKEN_REVOKED'
+          ? 'OAuth 账号收到上游 401，Token 可能已撤销'
+          : '定向质量检测未验证';
+        res.status(409).json({ error: 'QUALITY_UNVERIFIED', code, message });
+      }
     } finally {
       if (job.kind === 'run') this.running = null;
     }

@@ -1,3 +1,4 @@
+const fs = require('node:fs');
 const path = require('path');
 const { publicOrigins } = require('./public-origins');
 
@@ -29,6 +30,19 @@ function resolveProjectPath(value, fallback, projectRoot) {
   const raw = String(value || fallback || '').trim();
   if (!raw) return projectRoot;
   return path.isAbsolute(raw) ? path.normalize(raw) : path.resolve(projectRoot, raw);
+}
+
+function secretValue(env, valueName, fileName, projectRoot) {
+  const direct = String(env[valueName] || '').trim();
+  if (direct) return direct;
+  const file = String(env[fileName] || '').trim();
+  if (!file) return '';
+  try {
+    const filename = path.isAbsolute(file) ? file : path.resolve(projectRoot, file);
+    return fs.readFileSync(filename, 'utf8').trim();
+  } catch {
+    return '';
+  }
 }
 
 function loadConfig(env = process.env) {
@@ -70,6 +84,15 @@ function loadConfig(env = process.env) {
     sessionTtlMinutes: parseInteger(env.PROVIDER_MONITOR_SESSION_TTL_MINUTES, 480, 15, 1440),
     providerMonitorPublicUrl: normalizeUrl(env.PROVIDER_MONITOR_PUBLIC_URL, ''),
     integrationToken,
+    // This token is deliberately separate from the provider integration token.
+    // The internal OAuth probe route remains disabled unless it is explicitly
+    // provisioned through an environment variable or a Docker secret file.
+    poolGuardProbeToken: secretValue(env, 'PROVIDER_MONITOR_POOL_GUARD_TOKEN', 'PROVIDER_MONITOR_POOL_GUARD_TOKEN_FILE', projectRoot),
+    poolGuardProbeMaxConcurrency: parseInteger(env.PROVIDER_MONITOR_POOL_GUARD_MAX_CONCURRENCY, 2, 1, 20),
+    poolGuardProbeCooldownMs: parseInteger(env.PROVIDER_MONITOR_POOL_GUARD_COOLDOWN_MS, 15000, 0, 3600000),
+    poolGuardProbeTimeoutMs: parseInteger(env.PROVIDER_MONITOR_POOL_GUARD_TIMEOUT_MS, 120000, 5000, 300000),
+    poolGuardProbeMaxResponseChars: parseInteger(env.PROVIDER_MONITOR_POOL_GUARD_MAX_RESPONSE_CHARS, 262144, 1024, 524288),
+    poolGuardProbeClockSkewMs: parseInteger(env.PROVIDER_MONITOR_POOL_GUARD_CLOCK_SKEW_MS, 30000, 5000, 300000),
     rechargeLinkTtlMinutes: parseInteger(env.PROVIDER_MONITOR_RECHARGE_LINK_TTL_MINUTES, 60, 5, 1440),
     queryTimeoutMs: parseInteger(env.PROVIDER_MONITOR_QUERY_TIMEOUT_MS, 15000, 1000, 120000),
     // Group reads can require several paginated upstream requests. Keep their
@@ -126,5 +149,6 @@ module.exports = {
   parseBoolean,
   parseInteger,
   parseList,
-  resolveProjectPath
+  resolveProjectPath,
+  secretValue
 };

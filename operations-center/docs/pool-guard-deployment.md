@@ -37,7 +37,22 @@ POOL_GUARD_DETECTOR_URL=https://degradation-detector.example.com
 POOL_GUARD_DETECTOR_TOKEN=<至少32字节随机Token>
 ```
 
-降智检测服务同时配置相同的 POOL_GUARD_SITE 和 POOL_GUARD_DETECTOR_TOKEN，并在 POOL_GUARD_DETECTOR_GRANTS 中逐账号授权。规则必须包含账号 ID、分组 ID、模型、原账号 URL、到期时间、每日预算和允许的方法。
+降智检测服务同时配置相同的 POOL_GUARD_SITE 和 POOL_GUARD_DETECTOR_TOKEN，并在 POOL_GUARD_DETECTOR_GRANTS 中逐账号授权。Key 规则必须包含账号 ID、分组 ID、模型、原账号 URL、到期时间、每日预算和允许的方法；OAuth 规则使用 `"type":"oauth"` 和 `"platform"`，不填写 URL。
+
+## 开启 OAuth 主动质量检测
+
+Provider Monitor 与降智检测服务使用同一份、独立于其它集成的 HMAC Secret。推荐用 Docker Secret 文件，不要在页面或镜像中写入：
+
+```dotenv
+# provider-monitor/.env
+PROVIDER_MONITOR_POOL_GUARD_TOKEN_FILE=/run/secrets/pool_guard_probe_token
+
+# degradation-detector/.env
+POOL_GUARD_PROVIDER_MONITOR_URL=http://provider-monitor:9871
+POOL_GUARD_PROVIDER_MONITOR_TOKEN_FILE=/run/secrets/pool_guard_probe_token
+```
+
+两个容器加入同一内部 Compose 网络后使用服务名，不要填写容器 IP。包含 OAuth 规则时，两端 Secret 都是启动校验要求；缺失时该授权配置会被拒绝，不会退回直连或暴露凭据。Provider Monitor 代理只调用主站已有的账号测试接口；主站不需要新增代码或开放公网接口。
 
 ## 开启受限自动调度
 
@@ -52,7 +67,7 @@ POOL_GUARD_WRITER_URL 必须与 SUB2API_BASE_URL 完全相同。授权列表只�
 
 ## 主站接入选择
 
-仅做额度、401、钱包和消息监控时，可以不修改主站代码，运营中心只读连接主站数据库即可。
+仅做额度、401、钱包和消息监控时，可以不修改主站代码，运营中心只读连接主站数据库即可。OAuth 主动质量检测也不修改主站代码，由 Provider Monitor 复用已有管理员测试接口。
 
 要实现可靠的实时错误率、单字段安全自动调度和调度回执，建议启用本仓库提供的两个可选主站接入：
 

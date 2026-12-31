@@ -321,7 +321,10 @@ window.PoolGuardUi = (() => {
         ${data.status.pendingProbe ? btn('cancelProbe','停止当前巡检','square','danger') :
           btn('probe','检测下一个','play','primary',disabled(!available || !q.ids.length || s.dirty))}
         ${btn('global','全局题目','settings-2')}</div>
-        ${!data.status.detector ? note('未配置降智检测定向授权。OAuth、代理、共享线路不发起主动检测。','amber') : ''}
+        ${note(data.status.detector
+          ? 'OAuth 账号通过 Provider Monitor 内网代理取样；未配置代理 Secret 时会安全拒绝主动检测。'
+          : '未配置降智检测定向授权。Key 与 OAuth 账号都不会发起主动检测；OAuth 账号还需要 Provider Monitor 代理 Secret。',
+          data.status.detector ? 'blue' : 'amber')}
         <div class="pg-line">${check('probe.pelican','鹈鹕检测',true)}${check('probe.fingerprint','指纹检测',true)}
         ${badge('单号预留 ' + count + ' 次目标请求','blue')}${badge('全站今日 ' + data.status.spent + ' / ' + data.global.probeBudget)}</div>
         <div class="pg-fields">${field('probe.intervalMinutes','轮询间隔 · 分钟',5,1440)}

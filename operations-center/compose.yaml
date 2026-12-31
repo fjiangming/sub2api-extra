@@ -38,6 +38,14 @@ services:
       options:
         max-size: 10m
         max-file: "7"
+    networks:
+      default: null
+      sub2api-migration-backend: null
 
 volumes:
   operations-center-data:
+
+networks:
+  sub2api-migration-backend:
+    external: true
+    name: sub2api-deploy_sub2api-network
