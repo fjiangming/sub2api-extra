@@ -495,6 +495,39 @@ test('admin configuration and shared results enforce role, CSRF, group, and prev
   assert.equal(revokedPreview.status, 404);
 });
 
+test('failure reminder groups only include active groups still present on the main site', async (t) => {
+  const config = testConfig(t);
+  const sub2api = new FakeSub2Api();
+  sub2api.listAvailableGroups = async () => [
+    { id: '1', name: '在用分组', platform: 'openai', status: 'active' },
+    { id: '2', name: '已停用分组', platform: 'openai', status: 'inactive' }
+  ];
+  const { app, runtime } = createApp(config, {
+    sub2api,
+    runner: { execute: async () => null },
+    startScheduler: false
+  });
+  seedRuntime(runtime, [
+    { id: '1', name: '在用分组', platform: 'openai' },
+    { id: '2', name: '已停用分组', platform: 'openai' },
+    { id: '3', name: '已删除分组', platform: 'openai' }
+  ]);
+  const http = await listen(app);
+  t.after(async () => {
+    await http.close();
+    await runtime.scheduler.close();
+    runtime.auth.close();
+    runtime.store.close();
+  });
+
+  const auth = await session(http.baseUrl, 'token-a');
+  const response = await fetch(`${http.baseUrl}/api/admin/alerts`, { headers: headers(auth) });
+  assert.equal(response.status, 200);
+  const payload = await response.json();
+  assert.deepEqual(payload.groups.map((group) => group.id), ['1']);
+  assert.deepEqual(payload.platforms.map((platform) => platform.id), ['openai']);
+});
+
 test('frontends keep authentication and administrator controls separated', () => {
   const mainHtml = fs.readFileSync(path.join(__dirname, '..', 'public', 'index.html'), 'utf8');
   const mainSource = fs.readFileSync(path.join(__dirname, '..', 'public', 'app.js'), 'utf8');

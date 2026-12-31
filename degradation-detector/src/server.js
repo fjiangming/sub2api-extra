@@ -848,7 +848,23 @@ function createApp(config, overrides = {}) {
     }
   );
 
-  const alertGroupDirectory = () => {
+  const alertGroupDirectory = async (req) => {
+    // Keep the reminder picker tied to the current main-site directory. Local
+    // detector rows are retained for history, so they cannot be the source of
+    // truth for whether a group was deleted or suspended upstream.
+    const discovered = await discoverGroups(req, runtime);
+    const liveGroups = new Map(
+      discovered
+        .filter((group) => String(group.status || 'active').toLowerCase() === 'active')
+        .map((group) => [`${String(group.platform || 'other').toLowerCase()}:${String(group.id)}`, group])
+    );
+    const activeKeys = new Set([
+      ...runtime.store.listEnabledMonitors(config.serviceOwnerId)
+        .map((group) => `${String(group.platform || 'other').toLowerCase()}:${String(group.group_id)}`),
+      ...runtime.modelStore.enabledGroups()
+        .filter((group) => group.key_cipher)
+        .map((group) => `${String(group.platform || 'other').toLowerCase()}:${String(group.group_id)}`)
+    ]);
     const platforms = new Map();
     const ensurePlatform = (platformId) => {
       const id = String(platformId || 'other').toLowerCase();
@@ -859,16 +875,11 @@ function createApp(config, overrides = {}) {
       });
       return platforms.get(id);
     };
-    for (const monitor of runtime.store.listMonitors?.(config.serviceOwnerId) || []) {
-      ensurePlatform(monitor.platform).groups.set(String(monitor.group_id), {
-        id: String(monitor.group_id), name: monitor.group_name, platformId: String(monitor.platform), platform: String(monitor.platform)
-      });
-    }
-    for (const group of runtime.modelStore.groups()) {
-      const platform = ensurePlatform(group.platform);
-      const current = platform.groups.get(String(group.group_id));
-      platform.groups.set(String(group.group_id), {
-        id: String(group.group_id), name: current?.name || group.group_name, platformId: String(group.platform), platform: String(group.platform)
+    for (const [key, group] of liveGroups) {
+      if (!activeKeys.has(key)) continue;
+      const platformId = String(group.platform || 'other').toLowerCase();
+      ensurePlatform(platformId).groups.set(String(group.id), {
+        id: String(group.id), name: group.name, platformId, platform: platformId
       });
     }
     const result = [...platforms.values()].map(platform => ({
@@ -882,7 +893,7 @@ function createApp(config, overrides = {}) {
   app.get('/api/admin/alerts', requireAuth, requireAdmin, async (_req, res, next) => {
     try {
       setNoStore(res);
-      const directory = alertGroupDirectory();
+      const directory = await alertGroupDirectory(_req);
       res.json({ settings: runtime.alertStore.settings(), rules: runtime.alertStore.rules(), ...directory });
     } catch (error) { next(error); }
   });
@@ -921,7 +932,7 @@ function createApp(config, overrides = {}) {
     } catch (error) { next(error); }
   });
 
-  app.put('/api/admin/alerts', requireAuth, requireAdmin, requireCsrf, configLimiter, (req, res, next) => {
+  app.put('/api/admin/alerts', requireAuth, requireAdmin, requireCsrf, configLimiter, async (req, res, next) => {
     try {
       setNoStore(res);
       const body = req.body || {};
@@ -934,7 +945,7 @@ function createApp(config, overrides = {}) {
         : { settings: runtime.alertStore.saveSettings(settingsInput, req.auth.user.id), rules: runtime.alertStore.rules() };
       const settings = saved.settings;
       const rules = saved.rules;
-      const directory = alertGroupDirectory();
+      const directory = await alertGroupDirectory(req);
       res.json({ settings, rules: rules.length ? rules : runtime.alertStore.rules(), ...directory });
     } catch (error) {
       next(error instanceof AppError ? error : new AppError('ALERT_CONFIG_INVALID', error.message || '提醒配置无效', { status: 400 }));
