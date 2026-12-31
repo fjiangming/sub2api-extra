@@ -25,9 +25,11 @@ test('pool maintenance keeps the operations shell and uses the demo interaction 
   const poolUi = fs.readFileSync(path.join(__dirname, '..', 'public', 'pool-guard-ui.js'), 'utf8');
   const poolStyles = fs.readFileSync(path.join(__dirname, '..', 'public', 'pool-guard.css'), 'utf8');
   assert.match(html, /data-view="pool-guard"[^>]*role="tab"/);
-  assert.match(poolUi, /pg-demo-page-head/);
-  assert.match(poolUi, /pg-demo-platform-strip/);
-  assert.match(poolUi, /pg-demo-group-card/);
+  assert.match(poolUi, /class="page-head"/);
+  assert.match(poolUi, /class="platform-strip"/);
+  assert.match(poolUi, /class="group-option/);
+  assert.match(poolUi, /pg-demo-sidebar/);
+  assert.match(poolUi, /pg-demo-main/);
   assert.match(poolUi, /账号（完整名称）/);
   assert.match(poolUi, /5h 剩余/);
   assert.match(poolUi, /7d 剩余/);
