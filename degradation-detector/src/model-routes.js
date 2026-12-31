@@ -61,7 +61,7 @@ function installModelRoutes(app, runtime, { requireAuth, requireAdmin, requireCs
     const group = await requireGroup(req, admin);
     const before = req.query.before == null ? Number.MAX_SAFE_INTEGER : Number(req.query.before);
     if (!Number.isSafeInteger(before) || before < 1) throw new AppError('VALIDATION_ERROR', '历史记录游标无效', { status: 400 });
-    const rows = runtime.modelStore.history(group.id, req.params.channel, before, 51);
+    const rows = runtime.modelStore.history(group.id, req.params.channel, before, 51, { includeProvenance: admin });
     res.json({ runs: rows.slice(0, 50), next_cursor: rows.length > 50 ? rows[49].id : null, ...runtime.modelStore.counts(group.id, req.params.channel) });
   };
   app.get('/api/model/groups/:groupId/channels/:channel/runs', requireAuth, handler(history));
@@ -73,7 +73,7 @@ function installModelRoutes(app, runtime, { requireAuth, requireAdmin, requireCs
     req.params.groupId = run.group_id;
     req.params.channel = run.channel;
     await requireGroup(req, admin);
-    const { summary, response } = modelResultView(run, run.response_json ? JSON.parse(run.response_json) : null);
+    const { summary, response } = modelResultView(run, run.response_json ? JSON.parse(run.response_json) : null, { includeProvenance: admin });
     const config = JSON.parse(run.snapshot_json);
     res.json({ ...summary, response: sanitizeModelResponse(response), error_code: run.error_code || null,
       mode: { attribution_only: config.attribution_only === true, provider: config.provider === 'auto' ? config.platform === 'anthropic' ? 'claude' : 'codex' : config.provider || null } });
@@ -82,14 +82,14 @@ function installModelRoutes(app, runtime, { requireAuth, requireAdmin, requireCs
   app.get('/api/admin/model-results/:id', requireAuth, requireAdmin, handler((req, res) => detail(req, res, true)));
   app.post('/api/admin/groups/:groupId/model-runs', requireAuth, requireAdmin, requireCsrf, runLimiter, handler(async (req, res) => {
     const group = await requireGroup(req, true);
-    res.status(202).json({ runs: runtime.modelDetection.enqueue(String(group.id), 'manual', validateChannels(req.body)) });
+    res.status(202).json({ runs: runtime.modelDetection.enqueue(String(group.id), 'manual', validateChannels(req.body), group) });
   }));
   app.post('/api/admin/platforms/:platformId/model-runs', requireAuth, requireAdmin, requireCsrf, runLimiter, handler(async (req, res) => {
     const selected = validateChannels(req.body);
     const groups = (await discoverGroups(req, runtime)).filter(group => group.platform === req.params.platformId
       && runtime.modelStore.group(group.id)?.enabled && runtime.modelStore.group(group.id)?.platform === group.platform);
     if (!groups.length) throw missing();
-    res.status(202).json({ runs: groups.flatMap(group => runtime.modelDetection.enqueue(String(group.id), 'manual', selected)) });
+    res.status(202).json({ runs: groups.flatMap(group => runtime.modelDetection.enqueue(String(group.id), 'manual', selected, group)) });
   }));
   app.delete('/api/admin/groups/:groupId/model-runs/:channel', requireAuth, requireAdmin, requireCsrf, historyLimiter, handler(async (req, res) => {
     const group = await requireGroup(req, true);

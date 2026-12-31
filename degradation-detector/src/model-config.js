@@ -76,6 +76,26 @@ const modelScheduleSchema = z.object({
   interval_minutes: z.number().int().min(1).max(43200)
 }).strict().refine(value => new Set(value.times).size === value.times.length, '模型检测每日时间不能重复');
 
+const textValue = (value, limit = 256) => {
+  if (value == null || typeof value === 'object') return '';
+  return String(value).trim().slice(0, limit);
+};
+
+function modelAccountProvenance(source) {
+  const group = source && typeof source === 'object' && !Array.isArray(source) ? source : {};
+  let account = group.account || group.account_info || group.accountInfo || group.assigned_account || group.assignedAccount
+    || group.owner_account || group.ownerAccount || group.owner || group.user;
+  if (Array.isArray(group.accounts) && group.accounts.length === 1) account = group.accounts[0];
+  if (typeof account === 'string' || typeof account === 'number') account = { name: account };
+  if (!account || typeof account !== 'object' || Array.isArray(account)) account = {};
+  const id = textValue(account.id ?? account.account_id ?? account.accountId ?? account.uuid ?? account.account_uuid
+    ?? group.account_id ?? group.accountId ?? group.account_uuid);
+  const email = textValue(account.email ?? account.email_address ?? account.emailAddress ?? group.account_email ?? group.accountEmail);
+  const name = textValue(account.name ?? account.username ?? account.label ?? account.display_name ?? account.displayName
+    ?? group.account_name ?? group.accountName ?? (email || null));
+  return { id: id || null, name: name || null, email: email || null };
+}
+
 function defaultModelPlatform(platform, model = '') {
   return {
     enabled: false,
@@ -101,4 +121,4 @@ function publicModelPlatform(config) {
 
 const modelGroupContext = id => `model-group:${crypto.createHash('sha256').update(String(id)).digest('hex')}`;
 
-module.exports = { channelNames, channels, defaultFingerpoint, defaultFingerprintData, fingerprintDataSchema, defaultModelPlatform, defaultSchedule, modelGroupContext, modelGroupSchema, modelPlatformSchema, modelScheduleSchema, publicHttpsUrl, publicModelPlatform };
+module.exports = { channelNames, channels, defaultFingerpoint, defaultFingerprintData, fingerprintDataSchema, defaultModelPlatform, defaultSchedule, modelAccountProvenance, modelGroupContext, modelGroupSchema, modelPlatformSchema, modelScheduleSchema, publicHttpsUrl, publicModelPlatform };

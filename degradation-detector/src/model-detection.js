@@ -2,7 +2,7 @@
 
 const { setTimeout: delay } = require('node:timers/promises');
 const { AppError } = require('./errors');
-const { channels, modelGroupContext, publicModelPlatform } = require('./model-config');
+const { channels, modelAccountProvenance, modelGroupContext, publicModelPlatform } = require('./model-config');
 const { fingerprintComparison, fingerprintFallback, modelRunSummary, sanitizeModelResponse } = require('./model-results');
 const { requestReviewJson, resolveReviewAddress } = require('./review-http');
 const { runFingerprintWorker } = require('./fingerpoint-runner');
@@ -60,7 +60,7 @@ function demoModelResponse(channel, model, platform) {
 class ModelDetection {
   constructor({ config, store, modelStore, vault, fingerprintData, runFingerprint = runFingerprintWorker, request = requestReviewJson, resolve = resolveReviewAddress, pollMs = 3000, alertService = null }) {
     Object.assign(this, { config, store, modelStore, vault, fingerprintData, runFingerprint, request, resolve, pollMs, alertService });
-    this.active = new Map();
+    this.active = new Map(); // groupId -> currently executing task
     this.timer = null;
     this.closed = false;
   }
@@ -123,7 +123,7 @@ class ModelDetection {
           if (fingerprints.has(keyFingerprint)) throw new AppError('MODEL_TARGET_KEY_DUPLICATED', '不同分组不能共用模型检测专用 Key', { status: 400 });
           fingerprints.set(keyFingerprint, String(selection.id));
         } else if (key) throw new AppError('MODEL_CONFIG_INVALID', '未启用模型检测的分组不能提交专用 Key', { status: 400 });
-        return { id: String(selection.id), name: discoveredGroup.name, enabled, keyCipher, keyFingerprint, models: choice.models || {} };
+        return { id: String(selection.id), name: discoveredGroup.name, enabled, keyCipher, keyFingerprint, models: choice.models || {}, account: modelAccountProvenance(discoveredGroup) };
       });
       platforms.push({ id: platform.id, config, groups });
     }
@@ -137,13 +137,13 @@ class ModelDetection {
       && this.modelStore.effective(group, run.channel).enabled;
   }
 
-  enqueue(groupId, trigger = 'manual', selected = channels) {
+  enqueue(groupId, trigger = 'manual', selected = channels, groupSource = null) {
     if (this.closed) throw new AppError('MODEL_SCHEDULER_CLOSED', '模型检测服务正在关闭', { status: 503 });
     const group = this.modelStore.group(groupId);
     if (!group?.enabled || !this.modelStore.platform(group.platform).enabled || !group.key_cipher) throw new AppError('MODEL_GROUP_NOT_CONFIGURED', '分组未启用模型检测或未配置专用 Key', { status: 409 });
     const enabled = selected.filter(key => this.modelStore.effective(group, key).enabled);
     if (!enabled.length) throw new AppError('MODEL_CHANNEL_NOT_CONFIGURED', '该分组未选择可执行的模型检测渠道', { status: 409 });
-    const runs = this.store.db.transaction(() => enabled.map(channel => modelRunSummary(this.modelStore.create(group, channel, trigger))))();
+    const runs = this.store.db.transaction(() => enabled.map(channel => modelRunSummary(this.modelStore.create(group, channel, trigger, groupSource))))();
     if (trigger === 'scheduled') this.modelStore.advance(groupId);
     if (this.timer) this.pump();
     return runs;
@@ -166,15 +166,25 @@ class ModelDetection {
     }
   }
   pump() {
-    if (this.closed || this.active.size) return;
+    if (this.closed) return;
     this.modelStore.cancelObsolete();
-    const run = this.modelStore.nextRunnable(channels.filter(channel => !this.modelStore.throttled(channel)));
-    if (!run) return;
-    const controller = new AbortController();
-    const promise = this.execute(run, controller.signal).catch(() => {
-      this.modelStore.finish(run.id, 'error', '模型检测执行异常，未自动重新提交', 'MODEL_EXECUTION_ERROR');
-    }).finally(() => { this.active.delete(run.id); this.pump(); });
-    this.active.set(run.id, { run, promise, controller });
+    const allowed = channels.filter(channel => !this.modelStore.throttled(channel));
+    // A group owns one execution slot; independent groups can run together.
+    for (;;) {
+      const blockedGroups = [...this.active.keys()];
+      const run = this.modelStore.nextRunnable(allowed, blockedGroups);
+      if (!run) return;
+      const groupId = String(run.group_id);
+      const controller = new AbortController();
+      const promise = this.execute(run, controller.signal).catch(() => {
+        this.modelStore.finish(run.id, 'error', '模型检测执行异常，未自动重新提交', 'MODEL_EXECUTION_ERROR');
+      }).finally(() => {
+        const current = this.active.get(groupId);
+        if (current?.run.id === run.id) this.active.delete(groupId);
+        this.pump();
+      });
+      this.active.set(groupId, { run, promise, controller });
+    }
   }
 
   configurationChanged() {

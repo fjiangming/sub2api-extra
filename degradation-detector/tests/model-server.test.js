@@ -8,7 +8,10 @@ const { defaultTests, listen, seedRuntime, testConfig } = require('./helpers');
 
 test('model admin APIs enforce live role, CSRF, group scope, encryption, atomic saves and read-only results', async t => {
   let admin = true; let visible = true;
-  const allGroups = [{ id: '1', name: 'First group', platform: 'openai' }, { id: '2', name: 'Second group', platform: 'openai' }];
+  const allGroups = [
+    { id: '1', name: 'First group', platform: 'openai', account: { id: 'acct-1', name: 'Primary account', email: 'primary@example.com' } },
+    { id: '2', name: 'Second group', platform: 'openai', account: { id: 'acct-2', name: 'Backup account', email: 'backup@example.com' } }
+  ];
   const calls = [];
   const { app, runtime } = createApp(testConfig(t), { startScheduler: false, sub2api: {
     verifyUser: async token => ({ id: token, role: token === 'admin-token' && admin ? 'admin' : 'user', name: token }),
@@ -72,13 +75,20 @@ test('model admin APIs enforce live role, CSRF, group scope, encryption, atomic 
   const detail = await (await get(`/api/model-results/${queued[0].id}`)).json();
   assert.equal(detail.response.items.length, 1);
   assert.equal(detail.conclusion, 'clean_match_family_only');
+  assert.equal(detail.account, undefined, 'ordinary result details do not expose account provenance');
   assert.doesNotMatch(JSON.stringify(detail), /safe-probe|private-report|sk-only|responseHeaders":\{/);
+  const adminDetail = await (await get(`/api/admin/model-results/${queued[0].id}`, a)).json();
+  assert.deepEqual(adminDetail.account, { id: 'acct-1', name: 'Primary account', email: 'primary@example.com' });
+  const adminHistory = await (await get('/api/admin/groups/1/model-runs/bazaarlink', a)).json();
+  assert.deepEqual(adminHistory.runs[0].account, { id: 'acct-1', name: 'Primary account', email: 'primary@example.com' });
   const second = runtime.modelDetection.enqueue('2', 'manual', ['bazaarlink'])[0];
   assert.equal((await get(`/api/model-results/${second.id}`)).status, 404);
   assert.equal((await get('/api/model/groups/2/channels/bazaarlink/runs')).status, 404);
   assert.equal((await get(`/api/admin/model-results/${queued[0].id}`)).status, 403);
   const retained = await get('/api/model/groups/1/channels/bazaarlink/runs');
-  assert.equal((await retained.json()).runs.length, 1);
+  const retainedPayload = await retained.json();
+  assert.equal(retainedPayload.runs.length, 1);
+  assert.equal(retainedPayload.runs[0].account, undefined, 'ordinary history does not expose account provenance');
   assert.equal((await send('/api/admin/groups/1/model-runs/bazaarlink', { ids: [second.id] }, a, true, 'DELETE')).status, 409);
   assert.equal((await send('/api/admin/groups/1/model-runs/bazaarlink', { all: true }, u, true, 'DELETE')).status, 403);
   visible = false;

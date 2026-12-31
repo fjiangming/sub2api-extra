@@ -34,6 +34,8 @@
 .model-admin-history-row button { margin: 0; min-width: 0; }
 .model-admin-history-row[data-active="true"] { background: var(--teal-soft); outline: 1px solid var(--teal); }
 .model-admin-history-row strong { font-size: 11px; }
+.model-admin-history-row .model-run-account { display: block; color: var(--muted); font-size: 10px; overflow-wrap: anywhere; }
+.model-admin-account-detail { margin: 0 0 10px; color: var(--muted); font-size: 11px; overflow-wrap: anywhere; }
 .model-admin-history-footer { padding: 9px 24px; border-top: 1px solid var(--border-soft); }
 @media (max-width: 640px) {
   .model-detection-heading { align-items: flex-start; }

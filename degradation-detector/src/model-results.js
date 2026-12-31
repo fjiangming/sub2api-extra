@@ -71,8 +71,8 @@ function fingerprintFallback(response, model) {
 }
 
 // Older runs stored the last round as the summary. Project their retained evidence without rewriting it.
-function modelResultView(row, response) {
-  const summary = modelRunSummary(row);
+function modelResultView(row, response, { includeProvenance = false } = {}) {
+  const summary = modelRunSummary(row, includeProvenance);
   if (row.channel === 'fingerpoint' && row.status === 'completed' && ['partial', 'unscorable'].includes(row.conclusion)
     && response?.status === 'done' && response.summary_round == null) {
     const fallback = fingerprintFallback(response, row.model);
@@ -110,9 +110,9 @@ function modelConclusion(channel, response, status) {
   return typeof value === 'string' && /^[a-zA-Z0-9_.:-]{1,100}$/.test(value) ? value : 'unconfirmed';
 }
 
-function modelRunSummary(row) {
+function modelRunSummary(row, includeProvenance = false) {
   if (!row) return null;
-  return {
+  const summary = {
     id: row.id, group_id: row.group_id, channel: row.channel, status: row.status,
     model: row.model, conclusion: row.conclusion || row.status, total: row.total ?? null,
     item_count: row.item_count ?? 0, started: (row.started_at || row.created_at) / 1000,
@@ -120,6 +120,13 @@ function modelRunSummary(row) {
     duration_ms: row.duration_ms ?? null, trigger_type: row.trigger_type,
     progress: row.progress ?? null, reason: row.reason || '', has_response: Boolean(row.has_response ?? row.response_json)
   };
+  if (includeProvenance) {
+    try {
+      const account = row.account_json ? JSON.parse(row.account_json) : null;
+      summary.account = account && Object.values(account).some(Boolean) ? account : null;
+    } catch { summary.account = null; }
+  }
+  return summary;
 }
 
 module.exports = { fingerprintComparison, fingerprintComparisonVersion, fingerprintFallback, modelConclusion, modelResultView, modelRunSummary, sanitizeModelResponse };

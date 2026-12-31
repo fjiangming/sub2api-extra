@@ -157,6 +157,35 @@ test('model scheduling is independent, manual runs preserve schedule, and submis
   assert.equal(models.counts('1','bazaarlink').total, 0);
 });
 
+test('model scheduling runs one task per group while different groups execute in parallel', async t => {
+  const { service, models } = setup(t);
+  const first = service.enqueue('1', 'manual', ['bazaarlink'])[0];
+  const sameGroup = service.enqueue('1', 'manual', ['cctest'])[0];
+  const otherGroup = service.enqueue('2', 'manual', ['bazaarlink'])[0];
+  let release;
+  const gate = new Promise(resolve => { release = resolve; });
+  const started = [];
+  service.execute = async run => {
+    models.markRunning(run.id);
+    started.push(run.id);
+    await gate;
+    models.finish(run.id, 'completed');
+  };
+
+  service.pump();
+  assert.deepEqual(new Set(started), new Set([first.id, otherGroup.id]));
+  assert.equal(started.includes(sameGroup.id), false);
+  assert.equal(service.active.size, 2);
+  assert.equal(models.run(sameGroup.id).status, 'queued');
+
+  const running = [...service.active.values()].map(task => task.promise);
+  release();
+  await Promise.all(running);
+  for (let i = 0; i < 3 && service.active.size; i++) await new Promise(resolve => setImmediate(resolve));
+  assert.equal(models.run(sameGroup.id).status, 'completed');
+  assert.equal(service.active.size, 0);
+});
+
 test('history is scoped by group and channel, preserves active runs and retires details separately from IQ', async t => {
   const { service, models, store } = setup(t);
   for (let i = 0; i < 75; i++) {

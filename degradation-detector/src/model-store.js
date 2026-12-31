@@ -3,11 +3,17 @@
 const crypto = require('node:crypto');
 const { setImmediate: yieldToRequests } = require('node:timers/promises');
 const { nextScheduledRunAt } = require('./schedule');
-const { defaultModelPlatform, defaultSchedule, modelGroupContext } = require('./model-config');
+const { defaultModelPlatform, defaultSchedule, modelAccountProvenance, modelGroupContext } = require('./model-config');
 const { fingerprintComparison, fingerprintComparisonVersion, modelConclusion, modelResultView } = require('./model-results');
 
-const summaryColumns = 'id, group_id, channel, status, model, conclusion, total, item_count, started_at, created_at, finished_at, duration_ms, trigger_type, progress, reason, (response_json IS NOT NULL) AS has_response';
+const summaryColumns = 'id, group_id, channel, status, model, conclusion, total, item_count, started_at, created_at, finished_at, duration_ms, trigger_type, progress, reason, account_json, (response_json IS NOT NULL) AS has_response';
 const parse = (value, fallback = null) => { try { return JSON.parse(value); } catch { return fallback; } };
+
+function ensureColumn(db, table, column, definition) {
+  if (!db.prepare(`PRAGMA table_info(${table})`).all().some(item => item.name === column)) {
+    db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
+  }
+}
 
 class ModelStore {
   constructor(store) {
@@ -21,7 +27,8 @@ class ModelStore {
       CREATE TABLE IF NOT EXISTS model_groups (
         group_id TEXT PRIMARY KEY, group_name TEXT NOT NULL, platform TEXT NOT NULL,
         enabled INTEGER NOT NULL DEFAULT 0, key_cipher TEXT, key_fingerprint TEXT,
-        models_json TEXT NOT NULL DEFAULT '{}', revision TEXT NOT NULL, next_run_at INTEGER
+        models_json TEXT NOT NULL DEFAULT '{}', revision TEXT NOT NULL, next_run_at INTEGER,
+        account_json TEXT NOT NULL DEFAULT '{}'
       );
       CREATE TABLE IF NOT EXISTS model_runs (
         id INTEGER PRIMARY KEY AUTOINCREMENT, group_id TEXT NOT NULL, channel TEXT NOT NULL,
@@ -29,7 +36,8 @@ class ModelStore {
         snapshot_json TEXT NOT NULL, revision TEXT NOT NULL, remote_id TEXT,
         conclusion TEXT, total REAL, item_count INTEGER NOT NULL DEFAULT 0,
         response_json TEXT, reason TEXT, error_code TEXT, progress REAL,
-        created_at INTEGER NOT NULL, started_at INTEGER, submitted_at INTEGER, finished_at INTEGER, duration_ms INTEGER
+        created_at INTEGER NOT NULL, started_at INTEGER, submitted_at INTEGER, finished_at INTEGER, duration_ms INTEGER,
+        account_json TEXT NOT NULL DEFAULT '{}'
       );
       CREATE UNIQUE INDEX IF NOT EXISTS model_runs_active_idx ON model_runs(group_id,channel) WHERE status IN ('queued','running');
       CREATE INDEX IF NOT EXISTS model_runs_history_idx ON model_runs(group_id,channel,id DESC);
@@ -42,6 +50,8 @@ class ModelStore {
       CREATE INDEX IF NOT EXISTS model_submissions_time_idx ON model_submissions(channel,submitted_at);
       CREATE TABLE IF NOT EXISTS model_result_migrations (name TEXT PRIMARY KEY);
     `);
+    ensureColumn(this.db, 'model_groups', 'account_json', "TEXT NOT NULL DEFAULT '{}'");
+    ensureColumn(this.db, 'model_runs', 'account_json', "TEXT NOT NULL DEFAULT '{}'");
     this.db.prepare('INSERT OR IGNORE INTO model_settings VALUES (1,?)').run(JSON.stringify(defaultSchedule));
     // Without a remote task ID the outcome of an interrupted submission is unknown: never replay POST.
     this.db.prepare(`UPDATE model_runs SET status='error', conclusion='error', reason='服务重启中断了提交；未自动重发，请核对检测网站任务后再手动检测', error_code='SERVICE_RESTARTED', finished_at=? WHERE (status='running' OR (status='queued' AND submitted_at IS NOT NULL)) AND remote_id IS NULL`).run(Date.now());
@@ -104,11 +114,21 @@ class ModelStore {
         const revision = crypto.createHash('sha256').update(JSON.stringify([config, group.models || {}, group.keyFingerprint])).digest('hex');
         const changed = scheduleChanged || revision !== old?.revision || Number(group.enabled) !== old?.enabled;
         const next = group.enabled && config.enabled ? changed ? this.nextAt() : old?.next_run_at ?? this.nextAt() : null;
-        this.db.prepare(`INSERT INTO model_groups VALUES (?,?,?,?,?,?,?,?,?)
+        // Keep the full discovered group here so both nested and flat account
+        // metadata returned by Sub2API can be normalized consistently.
+        const discoveredAccount = modelAccountProvenance(group);
+        const account = discoveredAccount.id || discoveredAccount.name || discoveredAccount.email
+          ? discoveredAccount
+          : modelAccountProvenance({ account: parse(old?.account_json, {}) });
+        this.db.prepare(`INSERT INTO model_groups
+          (group_id,group_name,platform,enabled,key_cipher,key_fingerprint,models_json,revision,next_run_at,account_json)
+          VALUES (?,?,?,?,?,?,?,?,?,?)
           ON CONFLICT(group_id) DO UPDATE SET group_name=excluded.group_name, platform=excluded.platform,
           enabled=excluded.enabled, key_cipher=excluded.key_cipher, key_fingerprint=excluded.key_fingerprint,
-          models_json=excluded.models_json, revision=excluded.revision, next_run_at=excluded.next_run_at`)
-          .run(group.id, group.name, platform.id, group.enabled ? 1 : 0, group.keyCipher || null, group.keyFingerprint || null, JSON.stringify(group.models || {}), revision, next);
+          models_json=excluded.models_json, revision=excluded.revision, next_run_at=excluded.next_run_at,
+          account_json=excluded.account_json`)
+          .run(group.id, group.name, platform.id, group.enabled ? 1 : 0, group.keyCipher || null, group.keyFingerprint || null,
+            JSON.stringify(group.models || {}), revision, next, JSON.stringify(account));
       }
     }
   }
@@ -120,20 +140,29 @@ class ModelStore {
   }
 
   active(groupId, channel) { return this.db.prepare("SELECT * FROM model_runs WHERE group_id=? AND channel=? AND status IN ('queued','running')").get(String(groupId), channel); }
-  create(group, channel, triggerType) {
+  create(group, channel, triggerType, accountSource = null) {
     const existing = this.active(group.group_id, channel);
     if (existing) return existing;
     const config = this.effective(group, channel);
-    const snapshot = { ...config, target_key_cipher: group.key_cipher, target_key_context: modelGroupContext(group.group_id) };
-    const result = this.db.prepare(`INSERT INTO model_runs (group_id,channel,model,trigger_type,status,snapshot_json,revision,created_at,conclusion)
-      VALUES (?,?,?,?,'queued',?,?,?,'queued')`).run(group.group_id, channel, config.model, triggerType, JSON.stringify(snapshot), group.revision, Date.now());
+    const discoveredAccount = modelAccountProvenance(accountSource);
+    const account = discoveredAccount.id || discoveredAccount.name || discoveredAccount.email
+      ? discoveredAccount
+      : modelAccountProvenance({ account: parse(group.account_json, {}) });
+    const snapshot = { ...config, target_key_cipher: group.key_cipher, target_key_context: modelGroupContext(group.group_id), account_provenance: account };
+    const result = this.db.prepare(`INSERT INTO model_runs
+      (group_id,channel,model,trigger_type,status,snapshot_json,revision,created_at,conclusion,account_json)
+      VALUES (?,?,?,?,'queued',?,?,?,'queued',?)`)
+      .run(group.group_id, channel, config.model, triggerType, JSON.stringify(snapshot), group.revision, Date.now(), JSON.stringify(account));
     return this.run(result.lastInsertRowid);
   }
   run(id) { return this.db.prepare('SELECT * FROM model_runs WHERE id=?').get(id); }
   queued(limit = 100) { return this.db.prepare("SELECT * FROM model_runs WHERE status IN ('queued','running') ORDER BY id LIMIT ?").all(limit); }
-  nextRunnable(allowed) {
+  nextRunnable(allowed, blockedGroups = []) {
+    const blocked = [...blockedGroups].map(String);
+    const blockedClause = blocked.length ? ` AND group_id NOT IN (${blocked.map(() => '?').join(',')})` : '';
     return this.db.prepare(`SELECT * FROM model_runs WHERE status IN ('queued','running')
-      AND (remote_id IS NOT NULL ${allowed.length ? `OR channel IN (${allowed.map(() => '?').join(',')})` : ''}) ORDER BY (remote_id IS NOT NULL) DESC,id LIMIT 1`).get(...allowed);
+      AND (remote_id IS NOT NULL ${allowed.length ? `OR channel IN (${allowed.map(() => '?').join(',')})` : ''})${blockedClause}
+      ORDER BY (remote_id IS NOT NULL) DESC,id LIMIT 1`).get(...allowed, ...blocked);
   }
   cancelObsolete() {
     this.db.prepare(`UPDATE model_runs SET status='error', conclusion='error', reason='配置已停用或变更，检测任务已停止', error_code='MODEL_CONFIG_CHANGED', finished_at=?
@@ -169,13 +198,13 @@ class ModelStore {
     this.db.prepare('UPDATE model_runs SET status=?, conclusion=?, reason=?, error_code=?, finished_at=?, duration_ms=? WHERE id=?')
       .run(status, modelConclusion(row.channel, parse(row.response_json), status), reason, code || null, Date.now(), Date.now() - (row.started_at || row.created_at), id);
   }
-  history(groupId, channel, before = Number.MAX_SAFE_INTEGER, limit = 51) {
+  history(groupId, channel, before = Number.MAX_SAFE_INTEGER, limit = 51, { includeProvenance = false } = {}) {
     const rows = this.db.prepare(`SELECT ${summaryColumns},
       CASE WHEN channel='fingerpoint' AND status='completed' AND conclusion IN ('partial','unscorable')
         THEN response_json END AS evidence
       FROM model_runs WHERE group_id=? AND channel=? AND id<? ORDER BY id DESC LIMIT ?`)
       .iterate(String(groupId), channel, before, limit);
-    return Array.from(rows, row => modelResultView(row, row.evidence ? parse(row.evidence) : null).summary);
+    return Array.from(rows, row => modelResultView(row, row.evidence ? parse(row.evidence) : null, { includeProvenance }).summary);
   }
   latest(groupId, channel) { return this.history(groupId, channel, Number.MAX_SAFE_INTEGER, 1)[0] || null; }
   counts(groupId, channel) { return { total: this.db.prepare('SELECT COUNT(*) AS n FROM model_runs WHERE group_id=? AND channel=?').get(String(groupId), channel).n, archived: this.db.prepare('SELECT count FROM model_archives WHERE group_id=? AND channel=?').get(String(groupId), channel)?.count || 0 }; }

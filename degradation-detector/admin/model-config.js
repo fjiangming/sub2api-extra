@@ -141,10 +141,16 @@
     updatePanel(panel);
   }
   function outcome(run) { return ui.verdict(run.channel, { status: run.status, error: run.reason, identityAssessment: { verdict: { status: run.conclusion } }, verdictKey: run.conclusion }); }
+  function accountLabel(run) {
+    const account = run?.account || {};
+    const parts = [account.name, account.email, account.id ? `#${account.id}` : ''].filter(Boolean);
+    return parts.length ? parts.join(' · ') : '未返回账号信息';
+  }
+  function accountMarkup(run) { return `<small class="model-run-account">账号：${html(accountLabel(run))}</small>`; }
   function renderHistory() {
     $('model-admin-history-list').innerHTML = history.rows.map(run => {
       const result = outcome(run);
-      return `<div class="model-admin-history-row" data-active="${run.id === history.activeId}"><input type="checkbox" data-model-select="${run.id}" aria-label="选择记录 ${run.id}" ${history.selected.has(run.id) ? 'checked' : ''} ${['queued','running'].includes(run.status) ? 'disabled' : ''}><button type="button" data-model-record="${run.id}"><strong>${html(ui.formatDate(run.started * 1000))}</strong>${badge(result.text, result.tone)}<small>${html(run.model)}</small></button></div>`;
+      return `<div class="model-admin-history-row" data-active="${run.id === history.activeId}"><input type="checkbox" data-model-select="${run.id}" aria-label="选择记录 ${run.id}" ${history.selected.has(run.id) ? 'checked' : ''} ${['queued','running'].includes(run.status) ? 'disabled' : ''}><button type="button" data-model-record="${run.id}"><strong>${html(ui.formatDate(run.started * 1000))}</strong>${badge(result.text, result.tone)}<small>${html(run.model)}</small>${accountMarkup(run)}</button></div>`;
     }).join('') || '<p class="model-setting-note">该渠道暂无记录。</p>';
     $('model-admin-history-more').hidden = !history.cursor;
     updateSelection();
@@ -189,7 +195,7 @@
       if (ticket !== history.ticket || !$('model-admin-history-dialog').open) return;
       const mode = { ...result.mode, local_status: result.status, local_reason: result.reason };
       const render = ({ bazaarlink: ui.renderProbe, cctest: ui.renderCheck, fingerpoint: ui.renderFingerprint })[result.channel];
-      box.innerHTML = `${result.reason ? `<p class="model-notice">${html(result.reason)}</p>` : ''}${result.response ? render(result.response, mode) : `<p class="yzai-pelican-empty">${['queued','running'].includes(result.status) ? '检测进行中，结果将自动更新。' : '该记录未保留详细响应。'}</p>`}`;
+      box.innerHTML = `<p class="model-admin-account-detail">执行账号：${html(accountLabel(result))}</p>${result.reason ? `<p class="model-notice">${html(result.reason)}</p>` : ''}${result.response ? render(result.response, mode) : `<p class="yzai-pelican-empty">${['queued','running'].includes(result.status) ? '检测进行中，结果将自动更新。' : '该记录未保留详细响应。'}</p>`}`;
       if (preserve) box.querySelectorAll('details').forEach((item, index) => { if (index < expanded.length) item.open = expanded[index]; });
       box.scrollTop = scrollTop;
       context.refreshIcons();
