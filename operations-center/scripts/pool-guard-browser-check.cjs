@@ -35,6 +35,7 @@ async function run() {
       const tab=key=>root.locator(`[data-pg=tab][data-tab="${key}"]`).click();
       const field=key=>root.locator(`[data-field="${key}"]`);
       const select=(key,value)=>root.locator(`[data-filter="${key}"]`).selectOption(value);
+      const group=(id)=>root.locator(`[data-group-choice="group"][value="${id}"]`);
       const save=async ()=>{
         const pending=page.waitForResponse(r=>r.url().endsWith('/api/pool-guard/settings'));
         await button('save').click();
@@ -51,7 +52,10 @@ async function run() {
       assert.match(await root.innerText(),/8%/);
       await shot('accounts');
       await tab('quota');
-      await select('group','11');
+      await group('12').check();
+      await root.getByText('华北 05').first().waitFor();
+      await group('12').uncheck();
+      await root.getByText('华东 01').first().waitFor();
       await root.locator('[data-nullable=quota]').selectOption('own');
       await field('quota.low5h').fill('17');
       await root.locator('[data-nullable=channelIds]').selectOption('own');

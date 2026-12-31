@@ -1,5 +1,13 @@
 # 个性化功能维护台账
 
+## 2026-12-31 号池维护 OAuth 全量写授权与分组筛选刷新
+
+号池维护增加 OAuth-only 全量条件写授权开关 `POOL_GUARD_WRITER_OAUTH_ALL`，不再要求为每个新增 OAuth 账号逐条配置授权。该开关只放行非影子 OAuth 账号的 `schedulable` / `priority` 条件写，API Key、其它凭据类型和普通管理员写入仍被拒绝；主站条件写端点必须已部署，运营中心不会回退到普通更新接口。额度提醒、调度策略、质量巡检和消息审计的分组复选状态改为统一本地投影，选择后立即刷新账号 / 事件列表；支持多分组范围、全部分组与清空，并取消旧请求，避免慢响应覆盖新选择。
+
+- `operations-center/src/services/pool-guard/settings.js`、`actions.js`：解析 OAuth 全量开关，维持站点、密钥、版本、分组和字段门禁；显式授权列表继续兼容。
+- `operations-center/public/pool-guard-ui.js`：增加统一分组范围状态、即时本地筛选、请求 AbortController 和旧响应序列保护。
+- `operations-center/.env.example`、`docs/pool-guard*.md`、`tests/pool-guard.test.js`：补充部署说明与 OAuth-only 权限回归。
+
 ## 2026-12-31 降智检测内置通知通道
 
 按用户要求移除降智检测对 Provider Monitor 通知通道目录和派发接口的依赖，将通道配置、凭据加密、测试投递、重试及 HTTP 安全校验内置到降智检测服务。管理页可直接新增、编辑、启停、测试和删除 Webhook、Telegram、Gotify、Bark、Email、企业微信、Server酱、钉钉及飞书通道；提醒分组仍按主站模型平台隔离，删除通道会自动清理提醒路由。未部署、未连接 Provider Monitor、未发送真实消息。

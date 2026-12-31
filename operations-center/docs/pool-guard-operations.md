@@ -56,7 +56,7 @@
 4. OPERATIONS_CENTER_DATA_DIR 指向持久化目录。
 5. POOL_GUARD_SITE 使用稳定的站点标识；同一站点迁移时不要更换。
 6. 如果要自动巡检，配置 POOL_GUARD_DETECTOR_*；OAuth 主动检测另需 Provider Monitor 探测 Secret，Key 规则仍需原账号 URL。
-7. 如果要自动调度，配置 POOL_GUARD_WRITER_* 和精确账号授权列表。
+7. 如果要自动调度，配置 POOL_GUARD_WRITER_*；默认使用精确账号授权列表，需要覆盖所有非影子 OAuth 账号时可启用 POOL_GUARD_WRITER_OAUTH_ALL=true。该开关不会放行 API Key，也不会绕过主站条件写端点。
 
 迁移完成后先保持冻结，打开模拟页面和消息验证，确认无误再逐组启用。
 

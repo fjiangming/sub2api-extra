@@ -25,10 +25,26 @@ window.PoolGuardUi = (() => {
 
   function create({ api, icon, escapeHtml: esc, refreshIcons, toast, setPageMeta, setConnection, isActive, openChannels }) {
     const root = document.getElementById('pg-root');
-    const initial = () => ({ tab:'overview', filter:'all', group:'', selectedGroups:[], selectedAccounts:[], scope:'', platform:'all', accountFilter:'all', search:'', topic:'', scenario:'current',
+    const initial = () => ({ tab:'overview', filter:'all', group:'', selectedGroups:[], selectedAccounts:[], scope:'', selectedScopes:[], platform:'all', accountFilter:'all', search:'', topic:'', scenario:'current',
       requests:100, failure:30, results:null, draft:null, dirty:false, busy:false, tick:0, page:0 });
-    let s = initial(), data = null, timer = 0, sequence = 0, accounts = new Map(), groups = new Map();
+    let s = initial(), data = null, timer = 0, sequence = 0, requestController = null, accounts = new Map(), groups = new Map();
     const active = () => groups.get(s.group);
+    const selectedGroupIds = () => [...new Set((s.selectedGroups.length ? s.selectedGroups : s.group ? [s.group] : [])
+      .filter(id => groups.has(id)))];
+    const selectedScopeIds = () => {
+      const ids = s.selectedScopes.length ? s.selectedScopes : s.scope ? [s.scope] : [];
+      return [...new Set(ids.filter(id => groups.has(id)))];
+    };
+    const scopeSet = () => {
+      const ids = selectedScopeIds();
+      return ids.length ? new Set(ids) : null;
+    };
+    const inScope = (account, selected = scopeSet()) => {
+      return !selected || account.groupIds?.some(id => selected.has(id));
+    };
+    const eventInScope = (event, selected = scopeSet()) => {
+      return !selected || selected.has(event.groupId) || event.affected?.some(id => selected.has(id));
+    };
     const policy = id => data.groups[id] || data.defaults;
     const config = () => s.tab === 'global' ? data.global : policy(s.group);
     const draft = () => s.draft || config();
@@ -63,11 +79,12 @@ window.PoolGuardUi = (() => {
       <button type="button" class="platform-tab${s.platform==='all'?' active':''}" data-pg="platform" data-platform="all">全部平台 <span class="sub">${[...accounts.values()].filter(a=>a.oauth).length} 个 OAuth</span></button>
       ${platformOptions().map(p => `<button type="button" class="platform-tab${s.platform===p?' active':''}" data-pg="platform" data-platform="${esc(p)}"><i class="platform-dot" style="--platform:${esc(p === 'openai' ? '#147d73' : p === 'claude' ? '#b55c35' : p === 'gemini' ? '#2767a9' : '#6d5aa8')}"></i>${esc(platformName(p))}<span class="sub">${[...accounts.values()].filter(a=>a.oauth && a.platform===p).length} 个</span></button>`).join('')}</div>`;
     const groupCards = (key, value, name, all = false) => {
-      const list = all ? data.reports : data.reports.filter(r => s.platform === 'all' || r.platform === s.platform);
-      const selected = key === 'group' ? (s.selectedGroups.length ? s.selectedGroups : value ? [value] : []) : value ? [value] : [];
-      const selectedLabel = all && !value ? '全部分组' : `${selected.length} 组`;
-      const allCard = all ? `<label class="group-option${!value ? ' selected' : ''}">
-          <input type="checkbox" data-group-choice="scope" value=""${!value ? ' checked' : ''}>
+      const list = data.reports.filter(r => s.platform === 'all' || r.platform === s.platform);
+      const selected = key === 'group' ? selectedGroupIds() : selectedScopeIds();
+      const allSelected = all && !selected.length;
+      const selectedLabel = allSelected ? '全部分组' : `${selected.length} 组`;
+      const allCard = all ? `<label class="group-option${allSelected ? ' selected' : ''}">
+          <input type="checkbox" data-group-choice="scope" value=""${allSelected ? ' checked' : ''}>
           <span><strong>全部分组</strong><small>不限定分组范围</small></span></label>` : '';
       return `<section class="group-picker"><div class="picker-actions"><strong>${esc(name)} · 已选 ${esc(key==='group' ? `${selected.length} 组` : selectedLabel)}</strong>
           ${key==='group' ? btn('group-all','全选当前平台','check-square','secondary',`data-group-key="group"`) : ''}
@@ -157,35 +174,41 @@ window.PoolGuardUi = (() => {
     }
 
     function inventory() {
+      const projection = accountProjection();
+      const count = accountCount(projection);
       const filter = (id, name) => `<button type="button" class="button compact ${s.accountFilter===id?'primary':'secondary'}" data-pg="account-filter" data-filter="${id}">${esc(name)}</button>`;
       return demoHead('OAuth 账号维护','完整显示账号名称；按平台和分组查看，批量操作只作用于当前勾选的 OAuth 账号。',
         `${btn('account-bulk-enable','启用选中调度','play','secondary',disabled(!s.selectedAccounts.length))}${btn('account-bulk-disable','关闭选中调度','pause','danger',disabled(!s.selectedAccounts.length))}`) +
         `<section class="panel"><div class="toolbar-row"><label class="pg-demo-search">搜索完整账号名称或账号 ID<input type="search" data-search value="${esc(s.search)}" autocomplete="off" placeholder="搜索完整名称或账号 ID"></label>
           ${filter('all','全部')}${filter('low','低额')}${filter('revoked','401 撤销')}${filter('standby','冷备')}</div>
-          <div class="selected-summary"><strong>批量范围：</strong>请在表格第一列勾选账号。不会包含 API Key，也不会跨平台隐式扩大范围。当前显示 ${accountCount()} 个 OAuth 账号。</div></section>
-        <section class="panel"><div class="panel-head"><div><h2>${s.platform === 'all' ? '全部平台' : esc(platformName(s.platform))} OAuth 账号列表</h2><p>账号名称完整展示，不再只显示邮箱。</p></div><label class="checkline"><input type="checkbox" data-pg="select-visible" ${accountCount() && accountCount() === s.selectedAccounts.length ? 'checked' : ''}>全选当前列表</label></div>
-          <div data-account-table>${accountTable()}</div></section>`;
+          <div class="selected-summary"><strong>批量范围：</strong>请在表格第一列勾选账号。不会包含 API Key，也不会跨平台隐式扩大范围。当前显示 ${count} 个 OAuth 账号。</div></section>
+        <section class="panel"><div class="panel-head"><div><h2>${s.platform === 'all' ? '全部平台' : esc(platformName(s.platform))} OAuth 账号列表</h2><p>账号名称完整展示，不再只显示邮箱。</p></div><label class="checkline"><input type="checkbox" data-pg="select-visible" ${count && count === s.selectedAccounts.length ? 'checked' : ''}>全选当前列表</label></div>
+          <div data-account-table>${accountTable(projection)}</div></section>`;
     }
 
-    function accountCount() {
-      return [...accounts.values()].filter(a => a.oauth && (!s.scope || a.groupIds.includes(s.scope)) &&
-        (s.platform === 'all' || a.platform === s.platform) &&
-        (a.name + ' #' + a.id).toLowerCase().includes(s.search.trim().toLowerCase()) &&
-        (s.accountFilter === 'all' || s.accountFilter === 'low' && [...data.reports].some(r => r.members.some(m => m.id === a.id && m.readings?.stage)) ||
-          s.accountFilter === 'revoked' && a.revoked || s.accountFilter === 'standby' && !a.schedulable)).length;
-    }
-
-    function accountTable() {
-      const lookup = new Map();
+    function accountProjection() {
+      const lookup = new Map(), low = new Set(), selected = scopeSet();
       for (const r of data.reports) {
-        if (s.scope && r.id !== s.scope) continue;
-        for (const m of r.members) if (!lookup.has(m.id) || m.readings?.stage > lookup.get(m.id).readings?.stage) lookup.set(m.id,m);
+        if (selected && !selected.has(r.id)) continue;
+        for (const m of r.members) {
+          if (!lookup.has(m.id) || m.readings?.stage > lookup.get(m.id).readings?.stage) lookup.set(m.id,m);
+          if (m.readings?.stage) low.add(m.id);
+        }
       }
-      const matches = [...accounts.values()].filter(a => a.oauth && (!s.scope || a.groupIds.includes(s.scope)) &&
+      const matches = [...accounts.values()].filter(a => a.oauth && inScope(a, selected) &&
         (s.platform === 'all' || a.platform === s.platform) &&
         (a.name + ' #' + a.id).toLowerCase().includes(s.search.trim().toLowerCase()) &&
-        (s.accountFilter === 'all' || s.accountFilter === 'low' && lookup.get(a.id)?.readings?.stage ||
+        (s.accountFilter === 'all' || s.accountFilter === 'low' && low.has(a.id) ||
           s.accountFilter === 'revoked' && a.revoked || s.accountFilter === 'standby' && !a.schedulable));
+      return { matches, lookup };
+    }
+
+    function accountCount(projection = accountProjection()) {
+      return projection.matches.length;
+    }
+
+    function accountTable(projection = accountProjection()) {
+      const { matches, lookup } = projection;
       const qualityCell = (value, kind) => {
         if (!value) return badge('未检测','amber');
         const passed = kind === 'pelican' ? value.verdict === 'normal' : value.pass;
@@ -370,7 +393,7 @@ window.PoolGuardUi = (() => {
         ${heading('订阅默认提醒线')}${quotaFields()}
         ${heading('变更与巡检授权')}
         <div class="pg-line">${check('frozen','全站冻结')}${check('execute','允许真实调度',false,!t.writer && !g.execute)}
-          ${badge(t.writer?'条件写已配置':'条件写未授权',t.writer?'green':'')}
+          ${badge(t.writer ? (t.writerOAuthAll ? 'OAuth 全量授权已配置' : '条件写已配置') : '条件写未授权',t.writer?'green':'')}
           ${check('probe','允许质量巡检',false,!t.detector && !g.probe)}${badge(t.detector?'定向服务已配置':'定向服务未授权',t.detector?'green':'')}</div>
         <div class="pg-fields">${field('maxChanges','每分钟变更上限',1,30)}${field('maxDailyChanges','24 小时变更上限',1,500)}
           ${field('maxAffectedGroups','同时异常暂停扩容 ≥ 组',1,1000)}${field('probeBudget','巡检日请求预算',1,5000)}</div>
@@ -416,7 +439,8 @@ window.PoolGuardUi = (() => {
 
     function audit() {
       const stats = data.status.stats;
-      const list = data.events.filter(e => (!s.scope || s.scope===e.groupId || e.affected?.includes(s.scope)) &&
+      const selected = scopeSet();
+      const list = data.events.filter(e => eventInScope(e, selected) &&
         (!s.topic || e.category===s.topic || s.topic==='failed' && e.deliveries.some(d=>['failed','uncertain','skipped'].includes(d.status))));
       return demoHead('消息审计','查看 OAuth 额度、重置、401 与调度建议的投递状态；渠道沿用运营中心现有配置。',channelLink()) +
         demoPanel('提醒渠道与事件','P1 OAuth 401 每次单独保留；P2 额度和质量事件按分时渠道规则投递。',`<div class="pg-demo-form-block"><div class="pg-filters">${allGroups()}${select('topic','事件类别',[['','全部类别'],...Object.entries(categories),
@@ -461,8 +485,16 @@ window.PoolGuardUi = (() => {
       discard();
       if (tab==='global' && s.tab!=='global') s.back=s.tab;
       s.tab=tab;
-      if (id && groups.has(id)) { s.group=id; s.selectedGroups=[id]; }
-      s.scope=['accounts','audit'].includes(tab) ? id : '';
+      if (id && groups.has(id)) {
+        s.group=id; s.selectedGroups=[id];
+      }
+      if (['accounts','audit'].includes(tab)) {
+        s.selectedScopes = id && groups.has(id) ? [id] : [];
+        s.scope = id && groups.has(id) ? id : '';
+      } else {
+        s.selectedScopes = [];
+        s.scope = '';
+      }
       s.topic='';
       s.page=0;
       render();
@@ -488,8 +520,11 @@ window.PoolGuardUi = (() => {
       const request = ++sequence;
       const directory = !silent || !data || Date.now()-s.tick>60000;
       if (!data) root.innerHTML=empty('正在读取分组与账号…');
+      requestController?.abort();
+      const controller = new AbortController();
+      requestController = controller;
       try {
-        const value=await api('/api/pool-guard' + (directory?'?directory=1':''));
+        const value=await api('/api/pool-guard' + (directory?'?directory=1':''), { signal: controller.signal });
         if (!isActive() || sequence!==request || s.dirty) return;
         if (data && data.scope!==value.scope) { s=initial(); data=null; }
         if (directory) s.tick=Date.now();
@@ -498,12 +533,19 @@ window.PoolGuardUi = (() => {
         groups=new Map(data.reports.map(row=>[row.id,row]));
         if (!active()) s.group=data.reports[0]?.id || '';
         if (!s.selectedGroups.length && s.group) s.selectedGroups=[s.group];
+        s.selectedGroups=[...new Set(s.selectedGroups.filter(id=>groups.has(id)))];
+        s.selectedScopes=[...new Set(s.selectedScopes.filter(id=>groups.has(id)))];
         if (s.scope && !groups.has(s.scope)) s.scope='';
+        if (!s.selectedScopes.length && s.scope && groups.has(s.scope)) s.selectedScopes=[s.scope];
         render();
       } catch(error) {
+        if (error.name === 'AbortError') return;
         if (request===sequence && !data) root.innerHTML=empty(error.message);
         throw error;
-      } finally { if (sequence===request) startTimer(); }
+      } finally {
+        if (requestController === controller) requestController = null;
+        if (sequence===request) startTimer();
+      }
     }
 
     async function post(endpoint, payload, method='POST') {
@@ -577,9 +619,11 @@ window.PoolGuardUi = (() => {
       if (key==='tab' || key==='jump') return changeView(tab,id);
       if (key==='platform') {
         s.platform = b.dataset.platform || 'all';
-        if (s.group && s.platform !== 'all' && groups.get(s.group)?.platform !== s.platform) {
-          s.group = data.reports.find(r => r.platform === s.platform)?.id || '';
-        }
+        const valid = new Set(data.reports.filter(r => s.platform === 'all' || r.platform === s.platform).map(r => r.id));
+        s.selectedGroups = s.selectedGroups.filter(id => valid.has(id));
+        if (s.group && !valid.has(s.group)) s.group = s.selectedGroups[0] || data.reports.find(r => valid.has(r.id))?.id || '';
+        s.selectedScopes = s.selectedScopes.filter(id => valid.has(id));
+        s.scope = s.selectedScopes.length === 1 ? s.selectedScopes[0] : '';
         s.page = 0; render(); return;
       }
       if (key==='group-all' || key==='group-none') {
@@ -627,11 +671,7 @@ window.PoolGuardUi = (() => {
         return;
       }
       if (target.dataset.pg === 'select-visible') {
-        const visible = [...accounts.values()].filter(a => a.oauth && (!s.scope || a.groupIds.includes(s.scope)) &&
-          (s.platform === 'all' || a.platform === s.platform) &&
-          (a.name + ' #' + a.id).toLowerCase().includes(s.search.trim().toLowerCase()) &&
-          (s.accountFilter === 'all' || s.accountFilter === 'low' && [...data.reports].some(r => r.members.some(m => m.id === a.id && m.readings?.stage)) ||
-            s.accountFilter === 'revoked' && a.revoked || s.accountFilter === 'standby' && !a.schedulable));
+        const visible = accountProjection().matches;
         const selected = new Set(s.selectedAccounts);
         visible.forEach(a => target.checked ? selected.add(a.id) : selected.delete(a.id));
         s.selectedAccounts = [...selected];
@@ -642,13 +682,18 @@ window.PoolGuardUi = (() => {
         if (!allowLeave()) { render(); return; }
         discard();
         if (target.dataset.groupChoice === 'group') {
-          const selected = new Set(s.selectedGroups.length ? s.selectedGroups : (s.group ? [s.group] : []));
+          const selected = new Set(selectedGroupIds());
           if (target.checked) selected.add(target.value); else selected.delete(target.value);
           s.selectedGroups = [...selected];
-          if (!s.selectedGroups.length && s.group) s.selectedGroups = [s.group];
           if (target.checked) s.group = target.value;
-          else if (!s.selectedGroups.includes(s.group)) s.group = s.selectedGroups[0] || '';
-        } else if (target.checked) s.scope = target.value;
+          else if (target.value === s.group) s.group = s.selectedGroups[0] || '';
+        } else {
+          const selected = new Set(selectedScopeIds());
+          if (!target.value) selected.clear();
+          else if (target.checked) selected.add(target.value); else selected.delete(target.value);
+          s.selectedScopes = [...selected];
+          s.scope = s.selectedScopes.length === 1 ? s.selectedScopes[0] : '';
+        }
         s.page = 0;
         render();
         return;
@@ -700,11 +745,11 @@ window.PoolGuardUi = (() => {
     window.addEventListener('beforeunload',e=>{ if (isActive() && s.dirty) { e.preventDefault(); e.returnValue=''; } });
     function leave() {
       if (!allowLeave()) return false;
-      sequence++; clearTimeout(timer); discard();
+      sequence++; requestController?.abort(); requestController=null; clearTimeout(timer); discard();
       return true;
     }
     function reset() {
-      sequence++; clearTimeout(timer); data=null; accounts.clear(); groups.clear(); s=initial(); root.replaceChildren();
+      sequence++; requestController?.abort(); requestController=null; clearTimeout(timer); data=null; accounts.clear(); groups.clear(); s=initial(); root.replaceChildren();
     }
     return { load, leave, reset };
   }

@@ -36,6 +36,9 @@ test('pool maintenance keeps the operations shell and uses the demo interaction 
   assert.match(poolUi, /鹈鹕检测/);
   assert.match(poolUi, /指纹检测/);
   assert.match(poolUi, /成本 \/ 用户扣费 \/ 利润 \/ 利润率/);
+  assert.match(poolUi, /selectedScopes/);
+  assert.match(poolUi, /new AbortController\(\)/);
+  assert.match(poolUi, /eventInScope/);
   assert.match(poolStyles, /\.pg-demo-account-table/);
   assert.match(poolStyles, /@media \(max-width: 540px\)/);
 });

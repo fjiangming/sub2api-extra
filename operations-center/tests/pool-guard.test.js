@@ -75,6 +75,10 @@ test('defaults cannot spend, notify, or mutate; permissions and thresholds are s
   assert.throws(()=>guardOptions({POOL_GUARD_DETECTOR_URL:'http://remote.example',POOL_GUARD_DETECTOR_TOKEN:'a'.repeat(32),POOL_GUARD_SITE:'dev'}));
   assert.equal(guardOptions({POOL_GUARD_ALLOW_INTERNAL_HTTP:'true',POOL_GUARD_DETECTOR_URL:'http://degradation-detector:9873',
     POOL_GUARD_DETECTOR_TOKEN:'a'.repeat(32),POOL_GUARD_SITE:'dev'}).detectorUrl,'http://degradation-detector:9873');
+  const oauthAll = guardOptions({POOL_GUARD_SITE:'dev',POOL_GUARD_WRITER_URL:'https://sub2api.invalid',
+    POOL_GUARD_WRITER_KEY:'writer-only',POOL_GUARD_WRITER_OAUTH_ALL:'true'});
+  assert.equal(oauthAll.oauthAll, true);
+  assert.deepEqual(oauthAll.grants, []);
   assert.throws(()=>guardOptions({POOL_GUARD_ALLOW_INTERNAL_HTTP:'true',POOL_GUARD_DETECTOR_URL:'http://public.example',
     POOL_GUARD_DETECTOR_TOKEN:'a'.repeat(32),POOL_GUARD_SITE:'dev'}));
   assert.throws(()=>guardOptions({POOL_GUARD_DETECTOR_URL:'https://user:pass@remote.example',POOL_GUARD_DETECTOR_TOKEN:'a'.repeat(32),POOL_GUARD_SITE:'dev'}));
@@ -520,6 +524,24 @@ test('detector client signs a scoped request without account secrets; writer pin
   await assert.rejects(writer.change({...action,kind:'tune'},account,'gpt-test'));
   assert.equal(await writer.change(action,account,'gpt-test'),'2026-12-30T01:31:00.123000Z');
   assert.equal(calls,1);
+});
+
+test('OAuth-only writer mode covers every independent OAuth account without granting Key accounts', () => {
+  const config = {
+    poolGuard: {
+      site: 'test', writerUrl: 'https://admin.invalid', writerKey: 'scoped-admin', grants: [], oauthAll: true
+    },
+    sub2apiBaseUrl: 'https://admin.invalid'
+  };
+  const writer = new ConditionalWriter(config);
+  const oauth = { id: '553', type: 'oauth', shadow: false, groupIds: ['2'] };
+  assert.equal(writer.configured(), true);
+  assert.equal(writer.allowed('2', '553', 'gpt-test', 'enable', oauth), true);
+  assert.equal(writer.allowed('2', '553', 'gpt-test', 'tune', oauth), true);
+  assert.equal(writer.allowed('3', '553', 'gpt-test', 'enable', oauth), false);
+  assert.equal(writer.allowed('2', '553', 'gpt-test', 'enable', { ...oauth, type: 'apikey' }), false);
+  assert.equal(writer.allowed('2', '553', 'gpt-test', 'enable', { ...oauth, shadow: true }), false);
+  assert.equal(writer.allowed('2', '553', 'gpt-test', 'enable', { ...oauth, shared: true }), false);
 });
 
 test('detector client preserves the safe OAuth revoked code without exposing probe details', async () => {

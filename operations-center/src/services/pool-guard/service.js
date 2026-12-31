@@ -282,6 +282,7 @@ class PoolGuardService {
         this.lastAt != null && now - this.lastAt <= (cfg.global.pollSeconds * 2 + 5) * 1000,
       channels, status: {
         integration: Boolean(this.provider?.integrationToken), writer: this.writer.configured(),
+        writerOAuthAll: Boolean(this.config.poolGuard?.oauthAll),
         detector: this.detector.configured(), telemetry: Boolean(this.telemetry?.db && !this.telemetry.lastError),
         lastTerminal: this.signals.lastAt, wallets: this.wallets?.available ?? null,
         verified: globalChannels.length > 0 && globalChannels.every(id => this.store.channelConfirmed(site, id)),

@@ -108,6 +108,7 @@ function parse(schema, body) {
 
 function guardOptions(env) {
   const allowInternalHttp = ['1', 'true', 'yes', 'on'].includes(String(env.POOL_GUARD_ALLOW_INTERNAL_HTTP || '').toLowerCase());
+  const oauthAll = ['1', 'true', 'yes', 'on'].includes(String(env.POOL_GUARD_WRITER_OAUTH_ALL || '').toLowerCase());
   const internalHost = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
   const base = raw => {
     if (!raw?.trim()) return null;
@@ -130,10 +131,11 @@ function guardOptions(env) {
     const exclude = ids.parse(String(env.POOL_GUARD_EXCLUDE_API_KEY_IDS || '').split(',').map(s => s.trim()).filter(Boolean));
     if (site && !/^[\w-]{1,64}$/.test(site) || new Set(grants.map(g => g.accountId)).size !== grants.length ||
       (detectorUrl || detectorToken) && (!site || !detectorUrl || detectorToken.length < 32 || detectorToken.length > 512) ||
-      (writerUrl || writerKey || grants.length) && (!site || !writerUrl || !writerKey || !grants.length || writerKey === detectorToken)) {
+      (writerUrl || writerKey || grants.length || oauthAll) &&
+        (!site || !writerUrl || !writerKey || (!grants.length && !oauthAll) || writerKey === detectorToken)) {
       throw new Error();
     }
-    return { detectorUrl, detectorToken, writerUrl, writerKey, site, grants, exclude, allowInternalHttp };
+    return { detectorUrl, detectorToken, writerUrl, writerKey, site, grants, oauthAll, exclude, allowInternalHttp };
   } catch { throw new Error('号池维护服务地址、站点标识、独立授权或排除的 Key ID 无效'); }
 }
 

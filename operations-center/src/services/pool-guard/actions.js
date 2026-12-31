@@ -16,16 +16,21 @@ class ConditionalWriter {
 
   configured() {
     const o = this.config.poolGuard;
-    return Boolean(o?.writerUrl && o.writerUrl === this.config.sub2apiBaseUrl && o.writerKey && o.grants.length);
+    return Boolean(o?.writerUrl && o.writerUrl === this.config.sub2apiBaseUrl && o.writerKey &&
+      (o.grants.length || o.oauthAll));
   }
 
-  allowed(gid, aid, model, kind) {
-    return this.configured() && this.config.poolGuard.grants.some(g => g.groupId === gid && g.accountId === aid &&
+  allowed(gid, aid, model, kind, account = null) {
+    if (!this.configured()) return false;
+    if (!['enable', 'restore', 'tune', 'revert'].includes(kind)) return false;
+    const o = this.config.poolGuard;
+    if (o.oauthAll && account?.type === 'oauth' && !account.shadow && !account.shared && account.groupIds?.includes(gid)) return true;
+    return o.grants.some(g => g.groupId === gid && g.accountId === aid &&
       g.model === model && g.fields.includes(field(kind)) && Date.parse(g.expires) > this.now() + 30000);
   }
 
   async change(action, account, model) {
-    if (!this.allowed(action.gid, action.aid, model, action.kind)) fail('未授予该账号的条件写权限');
+    if (!this.allowed(action.gid, action.aid, model, action.kind, account)) fail('未授予该账号的条件写权限');
     const { writerUrl, writerKey } = this.config.poolGuard;
     const request = {
       group_id: action.gid, platform: account.platform, type: account.type, model,
@@ -106,7 +111,8 @@ class GuardActions {
     if (global.frozen) report.gates.push('全站冻结');
     if (!global.execute || policy.mode === 'advice') report.gates.push('仅提供建议');
     if (common) report.gates.push('多组同时异常，暂停扩容');
-    if (!this.writer.allowed(gid, p.id, policy.model, p.kind)) report.gates.push('条件写未授权');
+    const candidate = frame.accounts.find(account => account.id === p.id);
+    if (!this.writer.allowed(gid, p.id, policy.model, p.kind, candidate)) report.gates.push('条件写未授权');
     if (!channelsOk) report.gates.push('变更渠道未在 24 小时内验证');
     if (!this.detector.configured()) report.gates.push('不能复核巡检版本');
     if (frame.leases[p.id] && frame.leases[p.id].model !== policy.model) report.gates.push('原托管模型已变更');

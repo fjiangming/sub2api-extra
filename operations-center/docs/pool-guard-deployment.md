@@ -25,6 +25,7 @@ POOL_GUARD_DETECTOR_TOKEN=
 POOL_GUARD_WRITER_URL=
 POOL_GUARD_WRITER_KEY=
 POOL_GUARD_WRITER_GRANTS=[]
+POOL_GUARD_WRITER_OAUTH_ALL=false
 POOL_GUARD_EXCLUDE_API_KEY_IDS=
 # Private compose DNS only; never use this for a public hostname.
 POOL_GUARD_ALLOW_INTERNAL_HTTP=true
@@ -59,10 +60,12 @@ POOL_GUARD_PROVIDER_MONITOR_TOKEN_FILE=/run/secrets/pool_guard_probe_token
 ```dotenv
 POOL_GUARD_WRITER_URL=https://sub2api.example.com
 POOL_GUARD_WRITER_KEY=<独立受限密钥>
-POOL_GUARD_WRITER_GRANTS=[{"accountId":"1104","groupId":"11","model":"gpt-test","fields":["schedulable","priority"],"expires":"2027-01-30T00:00:00Z"}]
+# 全量 OAuth 模式不需要逐账号授权；需要精确白名单时改回 JSON 数组
+POOL_GUARD_WRITER_GRANTS=[]
+POOL_GUARD_WRITER_OAUTH_ALL=true
 ```
 
-POOL_GUARD_WRITER_URL 必须与 SUB2API_BASE_URL 完全相同。授权列表只允许明确列出的账号和字段，不能使用通配符。
+POOL_GUARD_WRITER_URL 必须与 SUB2API_BASE_URL 完全相同。默认只允许授权列表中的账号和字段；设置 POOL_GUARD_WRITER_OAUTH_ALL=true 后，受限写入器可覆盖所有非影子 OAuth 账号，但仍只允许 schedulable/priority 两个字段，API Key 和其它类型永远不会被该模式放行。显式授权列表仍可同时使用。
 如果使用当前 Docker 网络中的 sub2api、provider-monitor 或 degradation-detector 服务名，可显式设置 POOL_GUARD_ALLOW_INTERNAL_HTTP=true；该开关只接受单段 Docker 服务名，不接受公网域名。公网部署应使用 HTTPS。
 
 ## 主站接入选择

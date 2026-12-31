@@ -28,11 +28,12 @@ POOL_GUARD_DETECTOR_URL=https://detector.example
 POOL_GUARD_DETECTOR_TOKEN=<至少32字节随机值>
 POOL_GUARD_WRITER_URL=https://sub2api.example
 POOL_GUARD_WRITER_KEY=<独立受限密钥>
-POOL_GUARD_WRITER_GRANTS=[{"accountId":"1104","groupId":"11","model":"gpt-test","fields":["schedulable","priority"],"expires":"2027-01-30T00:00:00Z"}]
+POOL_GUARD_WRITER_GRANTS=[]
+POOL_GUARD_WRITER_OAUTH_ALL=true
 POOL_GUARD_EXCLUDE_API_KEY_IDS=1,2
 ```
 
-定向条件写服务必须与 `SUB2API_BASE_URL` 完全相同，使用主站新增的 `POST /api/v1/admin/accounts/:id/conditional-update`。它只接受单账号、单分组、单字段、版本和 30 秒有效期断言，拒绝共享账号、非直连 Key、过期、模型不匹配和旧版本。
+定向条件写服务必须与 `SUB2API_BASE_URL` 完全相同，使用已部署的 `POST /api/v1/admin/accounts/:id/conditional-update`。`POOL_GUARD_WRITER_OAUTH_ALL=true` 只是运营中心侧的 OAuth-only 授权开关，不会新增或绕过主站接口；主站端点仍必须校验账号类型、分组、字段、版本和有效期。若当前主站没有该端点，实际写入会被拒绝并记为待核实，不会回退到普通管理员写入。
 
 ## 风险边界
 
