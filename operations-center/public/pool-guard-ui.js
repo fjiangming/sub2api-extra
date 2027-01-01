@@ -32,6 +32,27 @@ window.PoolGuardUi = (() => {
     const active = () => groups.get(s.group);
     const selectedGroupIds = () => [...new Set((s.selectedGroups.length ? s.selectedGroups : s.group ? [s.group] : [])
       .filter(id => groups.has(id)))];
+    const selectedReports = () => {
+      const selected = selectedGroupIds();
+      const ids = [s.group, ...selected.filter(id => id !== s.group)].filter(id => selected.includes(id));
+      return ids.map(id => groups.get(id)).filter(Boolean);
+    };
+    const selectedOAuthMembers = () => {
+      const members = new Map();
+      for (const report of selectedReports()) for (const member of report.members || []) {
+        const account = accounts.get(member.id);
+        if (!account?.oauth) continue;
+        const current = members.get(member.id);
+        if (!current) members.set(member.id, { ...member, groupIds:[report.id], groupNames:[report.name], sourceGroupId:report.id });
+        else {
+          current.groupIds = [...new Set([...current.groupIds, report.id])];
+          if (!current.groupNames.includes(report.name)) current.groupNames.push(report.name);
+        }
+      }
+      return [...members.values()];
+    };
+    const memberInEverySelectedGroup = member => selectedGroupIds().every(id => member.groupIds?.includes(id));
+    const memberGroups = member => member.groupNames?.join('、') || '当前分组';
     const selectedScopeIds = () => {
       const ids = s.selectedScopes.length ? s.selectedScopes : s.scope ? [s.scope] : [];
       return [...new Set(ids.filter(id => groups.has(id)))];
@@ -336,9 +357,9 @@ window.PoolGuardUi = (() => {
     const channelLink = () => btn('channels','管理渠道与分时提醒','settings-2');
     function quotaForm() {
       const p = draft(), r = active(), q = p.quota || data.global.quota;
-      const list = r.members.filter(m=>accounts.get(m.id).paid);
+      const list = selectedOAuthMembers().filter(m=>accounts.get(m.id).paid);
       const selected = list.filter(m=>p.quotaIds===null || p.quotaIds.includes(m.id));
-      return demoHead('额度提醒','批量选择分组后统一设置提醒线；每个 OAuth 账号独立判断 5h、7d、积分和重置时间。',btn('save','保存额度规则','save','primary',disabled(!hasPendingChanges()))) +
+      return demoHead('额度提醒','勾选多个分组时合并展示全部 OAuth 账号并自动去重；每个账号独立判断 5h、7d、积分和重置时间。',btn('save','保存额度规则','save','primary',disabled(!hasPendingChanges()))) +
         demoPanel('额度提醒规则','额度提醒只记录和通知，不直接启用冷备账号。',`<div class="pg-demo-form-block">${picker()}<div class="pg-filters">${check('quotaEnabled','本组额度提醒')}
         ${nullable('quota','提醒阈值','继承全站阈值','本组自定义')}
         ${nullable('quotaIds','OAuth 范围','本组全部 OAuth 账号','指定 OAuth 账号')}</div>
@@ -347,11 +368,11 @@ window.PoolGuardUi = (() => {
         <div class="pg-filters">${nullable('channelIds','本组路由','继承全站渠道','仅指定渠道')}
           ${badge(data.global.send && data.global.categories.includes('quota') && p.quotaEnabled && p.enabled ? '已允许投递' : '当前仅记录','blue')}</div>
         ${channels(p.channelIds,p.channelIds===null)}
-        ${heading('OAuth 账号',badge(`范围 ${selected.length} / ${list.length}`))}
+        ${heading('OAuth 账号',badge(`范围 ${selected.length} / ${list.length} · ${selectedGroupIds().length} 个分组`))}
         ${table(['监控范围','账号','当前状态','5h 剩余','7d 剩余','最近采样'],list.map(m=>{
-          const a = accounts.get(m.id);
-          return `<tr><td>${p.quotaIds===null ? badge('全部') : multi('quotaIds',a.id,'#' + a.id)}</td>
-            <td>${nameCell(a)}</td><td>${assigned(m,a)}</td><td>${meter(m.readings?.windows[0])}</td><td>${meter(m.readings?.windows[1])}</td>
+          const a = accounts.get(m.id), editable = memberInEverySelectedGroup(m);
+          return `<tr><td>${p.quotaIds===null ? badge('全部') : multi('quotaIds',a.id,'#' + a.id,!editable)}</td>
+            <td>${nameCell(a)}<small>分组：${esc(memberGroups(m))}${editable ? '' : ' · 仅该分组'}</small></td><td>${assigned(m,a)}</td><td>${meter(m.readings?.windows[0])}</td><td>${meter(m.readings?.windows[1])}</td>
             <td>${date(a.quota?.at)}</td></tr>`;
         }).join(''),'本组没有可识别的 OAuth 账号')}
         ${heading('消息预览',badge('不投递','blue'))}
@@ -368,7 +389,7 @@ window.PoolGuardUi = (() => {
       const unknown = warm.filter(m=>m.readings.windows.some(w=>w.left==null) && !m.readings.windows.some(w=>w.left!=null && w.left<=q['low'+w.key]));
       const urgent = low.some(w=>w.left<=q.urgent) || warm.length>unknown.length && safe.length+unknown.length<q.floor;
       const title = low.length ? (urgent ? 'P1' : 'P2') + ' · ' + low.map(w=>w.key+' 剩余 '+pct(w.left)).join(' / ') : '当前未触发低额';
-      return esc([`【号池维护 · ${title}】`,`${active().name} #${s.group} / ${accounts.get(first.id).name} #${first.id}`,
+      return esc([`【号池维护 · ${title}】`,`已选 ${selectedGroupIds().length} 个分组 / ${accounts.get(first.id).name} #${first.id}`,
         ...first.readings.windows.map(w=>w.key + ' 剩余 ' + pct(w.left) + ' · 重置 ' + date(w.resetAt)),
         `常开 OAuth 余量充足 ${safe.length}/${warm.length} · 保底 ${q.floor} · 额度提醒不直接启用冷备。`].join('\n'));
     }
@@ -391,20 +412,21 @@ window.PoolGuardUi = (() => {
 
     function policyForm() {
       const r = active(), p = draft();
-      return demoHead('调度策略','只维护 OAuth 账号；跨组 OAuth 的调度开关按账号级同步全部绑定分组，优先级调优仍按单组处理。',`${btn('trial','模拟当前策略','play')}${btn('save','保存策略','save','primary',disabled(!hasPendingChanges()))}`) +
+      const list = selectedOAuthMembers();
+      return demoHead('调度策略','勾选多个分组时合并展示全部 OAuth 账号并自动去重；跨组 OAuth 的调度开关按账号级同步全部绑定分组。',`${btn('trial','模拟当前策略','play')}${btn('save','保存策略','save','primary',disabled(!hasPendingChanges()))}`) +
         demoPanel('分组调度策略','配置范围、质量门槛、故障触发和恢复条件。',`<div class="pg-demo-form-block"><div class="pg-filters">${picker()}${model()}${select('mode','执行方式',Object.entries(modes),p.mode)}
         ${check('enabled','分组监控')}${btn('trial','试算当前策略','play')}</div>
         ${recommendation(r)}
         ${heading('账号授权',jump('quality',s.group,'质量巡检'))}
-        ${table(['账号','调度状态','优先级','质量','冷备启用','常开调优','人工锁定','当前准入 / 托管'],r.members.filter(m=>accounts.get(m.id).oauth).map(m=>{
-          const a=accounts.get(m.id), off=!a.direct || a.shadow || a.shared && !(a.type === 'oauth' && a.groupIds?.length > 1);
-          return `<tr><td>${nameCell(a)}</td><td>${assigned(m,a)}</td><td>${a.priority}</td><td>${quality(m.quality)}</td>
+        ${table(['账号','调度状态','优先级','质量','冷备启用','常开调优','人工锁定','当前准入 / 托管'],list.map(m=>{
+          const a=accounts.get(m.id), editable=memberInEverySelectedGroup(m), off=!editable || !a.direct || a.shadow || a.shared && !(a.type === 'oauth' && a.groupIds?.length > 1);
+          return `<tr><td>${nameCell(a)}<small>分组：${esc(memberGroups(m))}</small></td><td>${assigned(m,a)}</td><td>${a.priority}</td><td>${quality(m.quality)}</td>
             <td>${multi('reserveIds',m.id,'可启用',!p.reserveIds.includes(m.id) && (off || a.schedulable || p.tuneIds.includes(m.id)))}</td>
             <td>${multi('tuneIds',m.id,'可调优',!p.tuneIds.includes(m.id) && (off || !a.schedulable || p.reserveIds.includes(m.id)))}</td>
-            <td>${multi('lockedIds',m.id,'锁定')}</td>
+            <td>${multi('lockedIds',m.id,'锁定',!editable)}</td>
             <td>${m.lease ? badge(m.lease.conflict ? '待核实' : '已托管',m.lease.conflict?'red':'blue') + ' ' +
               btn('release','人工接管','lock-keyhole','secondary',`data-id="${m.id}" ${disabled(hasPendingChanges())}`) :
-              esc(m.reserved ? m.skip || '合格冷备' : m.tune ? m.tuneSkip || '可调优' : off ? a.shared ? '共享或影子' : '仅观测' : '未授权')}</td></tr>`;
+              esc(m.reserved ? m.skip || '合格冷备' : m.tune ? m.tuneSkip || '可调优' : off ? (editable ? a.shared ? '共享或影子' : '仅观测' : '仅该分组') : '未授权')}<small>分组：${esc(memberGroups(m))}</small></td></tr>`;
         }).join(''))}
         ${heading('故障触发与恢复')}${triggers()}
         ${heading('供应商与优先级')}
@@ -415,9 +437,10 @@ window.PoolGuardUi = (() => {
 
     function qualityForm() {
       const r = active(), p = draft(), q = p.probe;
+      const list = selectedOAuthMembers();
       const available = data.status.detector && data.global.probe && !data.global.frozen && data.current;
       const count = Number(q.pelican) + (q.fingerprint ? 3*q.rounds : 0);
-      return demoHead('质量巡检','按平台、分组和账号授权范围轮询；鹈鹕与指纹检测结果分别记录。',`${btn('probe','检测选中账号','play','primary',disabled(!available || !q.ids.length || hasPendingChanges()))}${btn('save','保存巡检计划','save','secondary',disabled(!hasPendingChanges()))}`) +
+      return demoHead('质量巡检','勾选多个分组时合并展示全部 OAuth 账号并自动去重；鹈鹕与指纹检测结果分别记录。',`${btn('probe','检测选中账号','play','primary',disabled(!available || !q.ids.length || hasPendingChanges()))}${btn('save','保存巡检计划','save','secondary',disabled(!hasPendingChanges()))}`) +
         demoPanel('质量巡检计划',data.global.autoDisableQuality
           ? '质量证据会影响调度准入；明确巡检不通过的已开启账号会按全站设置自动关闭调度。'
           : '质量证据会影响调度准入；默认只阻止后续调度，不自动关闭已开启账号。',`<div class="pg-demo-form-block"><div class="pg-filters">${picker()}${model()}${check('probe.enabled','定时轮询')}
@@ -437,15 +460,16 @@ window.PoolGuardUi = (() => {
         ${q.fingerprint ? field('probe.rounds','指纹轮数 · 每轮 3 次',1,10) : ''}
         <label>暂停开始 · 北京时间<input type="time" data-field="probe.quietStart" value="${esc(q.quietStart || '')}"></label>
         <label>暂停结束 · 北京时间<input type="time" data-field="probe.quietEnd" value="${esc(q.quietEnd || '')}"></label></div>
-        ${heading('定向巡检范围',badge('已选 ' + q.ids.length + ' 个'))}
-        ${table(['巡检授权','账号','业务请求 / 失败','鹈鹕 / 首字','指纹候选 / 轮数','质量准入','最近巡检'],r.members.filter(m=>accounts.get(m.id).oauth).map(m=>{
-          const a=accounts.get(m.id), v=m.quality, t=r.health.accounts[m.id], fp=v?.fingerprint;
-          return `<tr><td>${multi('probe.ids',a.id,'巡检',!q.ids.includes(a.id) && (!a.direct || a.shadow || a.shared && !(a.type === 'oauth' && a.groupIds?.length > 1) || m.locked))}</td>
-            <td>${nameCell(a)}</td><td>${t ? t.total+' / '+t.failed : '无样本'}</td>
+        ${heading('定向巡检范围',badge('已选 ' + q.ids.length + ' 个 · ' + selectedGroupIds().length + ' 个分组'))}
+        ${table(['巡检授权','账号','业务请求 / 失败','鹈鹕 / 首字','指纹候选 / 轮数','质量准入','最近巡检'],list.map(m=>{
+          const a=accounts.get(m.id), source=groups.get(m.sourceGroupId) || r, v=m.quality, t=source.health?.accounts?.[m.id], fp=v?.fingerprint;
+          const editable=memberInEverySelectedGroup(m);
+          return `<tr><td>${multi('probe.ids',a.id,'巡检',!editable || !q.ids.includes(a.id) && (!a.direct || a.shadow || a.shared && !(a.type === 'oauth' && a.groupIds?.length > 1) || m.locked))}</td>
+            <td>${nameCell(a)}<small>分组：${esc(memberGroups(m))}${editable ? '' : ' · 仅该分组'}</small></td><td>${t ? t.total+' / '+t.failed : '无样本'}</td>
             <td>${v?.pelican ? (v.pelican.verdict==='normal'?'通过':'异常')+' / '+ (v.pelican.firstMs ?? '未知')+' ms' : '未检测'}</td>
             <td>${fp ? badge(fp.pass?'候选相符':'未通过',fp.pass?'green':'red') + '<small>' +
               esc((fp.rounds.at(-1)?.candidate || '未知')+' · '+fp.rounds.length+' 轮') + '</small>' : '未检测'}</td>
-            <td>${a.shadow || !a.direct || a.shared && !(a.type === 'oauth' && a.groupIds?.length > 1)
+            <td>${!editable ? badge('仅展示') : a.shadow || !a.direct || a.shared && !(a.type === 'oauth' && a.groupIds?.length > 1)
               ? badge('仅观测') : quality(v)}</td><td>${date(v?.at)}<small>${esc(v?.source || '')}</small></td></tr>`;
         }).join(''))}
         ${heading('最近巡检')}
@@ -645,6 +669,22 @@ window.PoolGuardUi = (() => {
       s.results=result.results;
       render();
     }
+    function groupValueForSave(value, groupId) {
+      const memberIds = new Set((groups.get(groupId)?.members || []).map(member => member.id));
+      const next = structuredClone(value);
+      let filtered = false;
+      const restrict = (ids, setter) => {
+        const kept = ids.filter(id => memberIds.has(id));
+        if (kept.length !== ids.length) filtered = true;
+        setter(kept);
+      };
+      if (next.quotaIds !== null) restrict(next.quotaIds, kept => { next.quotaIds = kept; });
+      restrict(next.reserveIds, kept => { next.reserveIds = kept; });
+      restrict(next.tuneIds, kept => { next.tuneIds = kept; });
+      restrict(next.lockedIds, kept => { next.lockedIds = kept; });
+      restrict(next.probe.ids, kept => { next.probe.ids = kept; });
+      return { value:next, filtered };
+    }
     async function save() {
       if (!root.querySelector('form').reportValidity()) return;
       const global = s.tab==='global';
@@ -656,16 +696,21 @@ window.PoolGuardUi = (() => {
         (v.autoDisableQuality ? '\n明确巡检不通过的已开启账号会自动关闭调度；跨组 OAuth 会同步影响全部绑定分组。' : ''))) return;
       if (!global && (v.mode==='auto' || v.probe.enabled) &&
         !window.confirm('确认保存分组 #' + s.group + '？\n自动调度和 OAuth 质量轮询受全站开关、授权及预算限制。')) return;
+      let filtered = false;
       if (global) await post('settings',{ kind:'global', value:v },'PUT');
       else {
         const groupIds = (s.selectedGroups.length ? s.selectedGroups : [s.group]).filter(id => groups.has(id));
         for (const groupId of groupIds) {
-          const result = await post('settings',{ kind:'group', groupId, value:v },'PUT');
+          const scoped = groupValueForSave(v, groupId);
+          filtered ||= scoped.filtered;
+          const result = await post('settings',{ kind:'group', groupId, value:scoped.value },'PUT');
           if (data) data.revision = result.revision;
         }
+        if (filtered) toast('已按各分组账号范围保存，未属于对应分组的账号设置已忽略');
       }
       discard();
-      toast('号池维护配置已保存');
+      if (global) toast('号池维护配置已保存');
+      else if (!filtered) toast('号池维护配置已保存');
       await load();
     }
 
@@ -862,7 +907,7 @@ window.PoolGuardUi = (() => {
       }
       if (e.target.dataset.groupChoice || e.target.type==='checkbox' || e.target.tagName==='SELECT') update(e.target);
       else if (s.tab==='quota' && s.dirty && root.querySelector('form')?.checkValidity()) {
-        root.querySelector('.pg-preview').innerHTML=quotaPreview(active().members.filter(m=>accounts.get(m.id).paid &&
+        root.querySelector('.pg-preview').innerHTML=quotaPreview(selectedOAuthMembers().filter(m=>accounts.get(m.id).paid &&
           (draft().quotaIds===null || draft().quotaIds.includes(m.id))),draft().quota || data.global.quota);
       }
     });
