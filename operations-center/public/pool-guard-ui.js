@@ -663,8 +663,26 @@ window.PoolGuardUi = (() => {
     async function post(endpoint, payload, method='POST') {
       return api('/api/pool-guard/'+endpoint,{ method, body:JSON.stringify({ ...guard(), ...payload }) });
     }
+    // The action handler temporarily marks the module inert while a request is running.
+    // Unlock it for native constraint validation so an invalid field is focused and
+    // reported instead of making Save/Run appear to do nothing.
+    function validateForm() {
+      const form = root.querySelector('form');
+      if (!form) return true;
+      const wasInert = root.inert;
+      if (wasInert) root.inert = false;
+      const valid = form.reportValidity();
+      if (!valid) {
+        const invalid = form.querySelector(':invalid');
+        invalid?.focus();
+        toast(invalid?.validationMessage || '请检查必填字段和数值范围', 'error');
+      } else if (wasInert) {
+        root.inert = true;
+      }
+      return valid;
+    }
     async function run() {
-      if (!root.querySelector('form').reportValidity()) return;
+      if (!validateForm()) return;
       const result=await post('simulate',{ groupId:s.group,policy:draft(),scenario:s.scenario,requests:s.requests,errorPercent:s.failure });
       s.results=result.results;
       render();
@@ -686,7 +704,7 @@ window.PoolGuardUi = (() => {
       return { value:next, filtered };
     }
     async function save() {
-      if (!root.querySelector('form').reportValidity()) return;
+      if (!validateForm()) return;
       const global = s.tab==='global';
       const v = draft();
       if (global && (v.send || v.probe || v.execute || v.autoDisableQuality) && !window.confirm('确认全站设置？' +
@@ -801,7 +819,7 @@ window.PoolGuardUi = (() => {
       if (key==='discard') { discard(); render(); return; }
       if (key==='strategy') { s.tab='policy'; render(); return; }
       if (key==='trial') {
-        if (!root.querySelector('form').reportValidity()) return;
+        if (!validateForm()) return;
         s.tab='simulate'; s.scenario='current'; s.results=null; render();
       }
       s.busy=true;

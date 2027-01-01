@@ -48,6 +48,8 @@ test('pool maintenance keeps the operations shell and uses the demo interaction 
   assert.match(poolUi, /selectedOAuthMembers/);
   assert.match(poolUi, /memberInEverySelectedGroup/);
   assert.match(poolUi, /groupValueForSave/);
+  assert.match(poolUi, /function validateForm\(\)/);
+  assert.match(poolUi, /invalid\?\.focus\(\)/);
   assert.match(poolUi, /new AbortController\(\)/);
   assert.match(poolUi, /eventInScope/);
   assert.match(poolStyles, /\.pg-demo-account-table/);
