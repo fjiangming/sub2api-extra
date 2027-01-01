@@ -40,6 +40,21 @@ test('failed IQ and Fingerpoint results notify selected groups and deduplicate d
   db.close();
 });
 
+test('degraded Pelican results use the dedicated Pelican reminder subscription', async () => {
+  const { db, store, service } = setup();
+  store.saveSettings({ enabled: true, channelIds: ['c1'], cooldownMinutes: 0 });
+  store.saveRule({ groupId: 'pelican-group', groupName: '鹈鹕组', enabled: true, detectors: ['pelican'] });
+  const result = await service.notifyFailure({ detector: 'pelican', run: { id: 12, quality: 'degraded' }, groupId: 'pelican-group', groupName: '鹈鹕组', conclusion: 'failed', reason: '分类结果为降智特征' });
+  assert.equal(result.triggered, true);
+  assert.match(store.deliveries(result.eventId)[0].response_json, /delivered/);
+  const event = store.events()[0];
+  assert.equal(event.detector, 'pelican');
+  assert.equal(event.payload.reason, '分类结果为降智特征');
+  const notFailed = await service.notifyFailure({ detector: 'pelican', run: { id: 13, quality: 'normal' }, groupId: 'pelican-group', groupName: '鹈鹕组', conclusion: 'passed' });
+  assert.equal(notFailed.reason, 'not_failed');
+  db.close();
+});
+
 test('disabled groups, unsubscribed detectors and unavailable notifications remain auditable without throwing', async () => {
   const { db, store, service } = setup();
   store.saveSettings({ enabled: true, channelIds: ['c1'] });

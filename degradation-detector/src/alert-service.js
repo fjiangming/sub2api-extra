@@ -3,6 +3,7 @@
 const { resolveLevel } = require('./alert-store');
 
 const severityFor = level => level === 'critical' ? 'critical' : level === 'timeSensitive' ? 'error' : level === 'passive' ? 'info' : 'warning';
+const detectorLabels = { iq: '智商检测', fingerprint: '指纹检测', pelican: '鹈鹕检测' };
 
 class AlertService {
   constructor({ config, store, alertStore, notifications }) {
@@ -12,6 +13,7 @@ class AlertService {
   isFailure(detector, result = {}) {
     if (detector === 'iq') return result.quality === 'degraded' || result.manual_status === 'degraded';
     if (detector === 'fingerprint') return result.conclusion === 'candidate_differs';
+    if (detector === 'pelican') return result.quality === 'degraded';
     return false;
   }
 
@@ -35,10 +37,11 @@ class AlertService {
         this.alertStore.db.prepare('UPDATE alert_events SET status=?, suppressed_reason=? WHERE id=?').run('suppressed', 'no_channel', event.id);
         return { triggered: false, reason: 'no_channel', eventId: event.id };
       }
+      const detectorLabel = detectorLabels[detector] || detector;
       const payload = {
-        title: `${detector === 'fingerprint' ? '指纹检测' : '智商检测'}未通过 · ${groupName}`,
+        title: `${detectorLabel}未通过 · ${groupName}`,
         severity: severityFor(level),
-        message: `${groupName} 的${detector === 'fingerprint' ? '指纹检测' : '智商检测'}未通过${reason ? `：${reason}` : ''}`,
+        message: `${groupName} 的${detectorLabel}未通过${reason ? `：${reason}` : ''}`,
         details: { source: 'degradation-detector', detector, platformId: String(platformId || ''), groupId: String(groupId), runId: String(run?.id ?? ''), conclusion, reminderLevel: level }
       };
       let response;

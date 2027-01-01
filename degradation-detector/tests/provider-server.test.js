@@ -18,6 +18,7 @@ async function setup(t) {
     },
     providerDependencies: { resolve: async () => { throw new Error('No real network'); } }
   });
+  assert.equal(runtime.providerDetection.alertService, runtime.alertService);
   const http = await listen(app);
   t.after(async () => { await http.close(); await runtime.scheduler.close(); runtime.auth.close(); await runtime.groupMetrics.close(); runtime.store.close(); });
   const login = async token => (await fetch(http.baseUrl + '/api/auth/sso', { method: 'POST', headers: { authorization: `Bearer ${token}` } })).json();

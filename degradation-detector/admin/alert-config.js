@@ -4,7 +4,7 @@
   const $ = id => document.getElementById(id);
   const levels = ['passive', 'active', 'timeSensitive', 'critical'];
   const labels = { passive: '被动', active: '主动', timeSensitive: '时效', critical: '严重' };
-  const detectorLabels = { iq: '智商检测', fingerprint: 'Fingerpoint' };
+  const detectorLabels = { iq: '智商检测', pelican: '鹈鹕检测', fingerprint: 'Fingerpoint' };
   const channelLabels = { webhook: 'Webhook', telegram: 'Telegram', gotify: 'Gotify', bark: 'Bark', email: 'Email', wecom: '企业微信', serverchan: 'Server酱', dingtalk: '钉钉', feishu: '飞书' };
   let csrf = '';
   let data = { settings: {}, rules: [], platforms: [] };
@@ -188,6 +188,7 @@
           <div class="alert-group-identity"><strong>${esc(group.name)}</strong><small>#${esc(groupId)}</small></div>
           ${switchMarkup({ className: 'compact', checked: rule.enabled === true, label: '启用提醒', dataAttrs: ' data-role="group-enabled"' })}
           ${switchMarkup({ className: 'compact', checked: detectors.has('iq'), label: detectorLabels.iq, dataAttrs: ' data-role="detector" data-detector="iq"' })}
+           ${switchMarkup({ className: 'compact', checked: detectors.has('pelican'), label: detectorLabels.pelican, dataAttrs: ' data-role="detector" data-detector="pelican"' })}
           ${switchMarkup({ className: 'compact', checked: detectors.has('fingerprint'), label: detectorLabels.fingerprint, dataAttrs: ' data-role="detector" data-detector="fingerprint"' })}
         </div>`;
       }).join('');
@@ -284,7 +285,7 @@
       }));
       render();
       const events = await api('/api/admin/alerts/events?limit=20').catch(() => ({ items: [] }));
-      $('alert-events').innerHTML = (events.items || []).map(item => `<div class="alert-event"><span>${new Date(item.created_at).toLocaleString()}</span><span>${esc(item.platform_id || '')} · ${esc(item.group_name)} · ${esc(item.detector)} · ${esc(item.status)}</span><span>${esc(item.suppressed_reason || '')}</span></div>`).join('');
+      $('alert-events').innerHTML = (events.items || []).map(item => `<div class="alert-event"><span>${new Date(item.created_at).toLocaleString()}</span><span>${esc(item.platform_id || '')} · ${esc(item.group_name)} · ${esc(detectorLabels[item.detector] || item.detector)} · ${esc(item.status)}</span><span>${esc(item.suppressed_reason || '')}</span></div>`).join('');
     } catch (error) {
       $('alert-channel-status').textContent = error.message;
     }

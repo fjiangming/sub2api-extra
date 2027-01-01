@@ -51,11 +51,25 @@ function failure(error, stage, attempts = []) {
 }
 
 class ProviderDetection {
-  constructor({ config, providerStore, vault, request = requestReviewJson, events = waitForTestLLM, generate = generatePelican, resolve = resolveReviewAddress, pollMs = 3000, sleep = delay }) {
-    Object.assign(this, { config, providerStore, vault, request, events, generate, resolve, pollMs, sleep });
+  constructor({ config, providerStore, vault, request = requestReviewJson, events = waitForTestLLM, generate = generatePelican, resolve = resolveReviewAddress, pollMs = 3000, sleep = delay, alertService = null }) {
+    Object.assign(this, { config, providerStore, vault, request, events, generate, resolve, pollMs, sleep, alertService });
     this.active = new Map();
     this.timer = null;
     this.closed = false;
+  }
+  #notifyPelicanFailure(run, response) {
+    if (run.channel !== 'pelican' || response?.assessment?.quality !== 'degraded' || typeof this.alertService?.notifyFailure !== 'function') return;
+    const finished = this.providerStore.run(run.id);
+    const group = this.providerStore.group(run.group_id, run.channel);
+    void this.alertService.notifyFailure({
+      detector: 'pelican',
+      run: { id: run.id, quality: response.assessment.quality },
+      platformId: run.platform,
+      groupId: run.group_id,
+      groupName: group?.group_name || run.group_id,
+      conclusion: finished?.conclusion || 'failed',
+      reason: response.assessment.reason || ''
+    }).catch(() => {});
   }
   prepareConfiguration(body, discovered) {
     const parsed = configurationSchema.safeParse(body);
@@ -461,6 +475,7 @@ class ProviderDetection {
         await this.executePelican({ run, snapshot, key, signal, response, check, json, read, setStage: value => { stage = value; } });
         check();
         store.finish(run.id, 'completed');
+        this.#notifyPelicanFailure(run, response);
         return;
       }
       if (remoteArtwork) {
@@ -468,6 +483,7 @@ class ProviderDetection {
         await this.executeRemoteArtwork({ run, snapshot, key, signal, response, check, json, read, setStage: value => { stage = value; }, official });
         check();
         store.finish(run.id, 'completed');
+        this.#notifyPelicanFailure(run, response);
         return;
       }
       const modes = run.channel === 'testllm' ? ['iq', ...(snapshot.cache_test ? ['cache'] : []), ...(snapshot.thinking_test ? ['think'] : [])] : [run.channel];

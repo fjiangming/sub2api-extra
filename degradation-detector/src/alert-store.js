@@ -136,7 +136,7 @@ class AlertStore {
     if (platformId && !/^[a-z0-9][a-z0-9_-]{0,63}$/.test(platformId)) throw new Error('主站模型平台编号无效');
     const groupId = String(input.groupId ?? input.group_id ?? '').trim(); if (!/^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,99}$/.test(groupId)) throw new Error('分组编号无效');
     const submittedDetectors = Array.isArray(input.detectors) ? input.detectors : [];
-    if (submittedDetectors.some(value => !['iq', 'fingerprint'].includes(value))) throw new Error('检测类型无效');
+    if (submittedDetectors.some(value => !['iq', 'fingerprint', 'pelican'].includes(value))) throw new Error('检测类型无效');
     const detectors = [...new Set(submittedDetectors)];
     const channels = [...new Set((Array.isArray(input.channelIds) ? input.channelIds : Array.isArray(input.channel_ids) ? input.channel_ids : []).map(String).filter(Boolean))].slice(0, 100);
     const rawCooldown = input.cooldownMinutes ?? input.cooldown_minutes;

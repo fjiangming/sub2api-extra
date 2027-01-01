@@ -88,6 +88,31 @@ test('candy keeps direct generation and pelican submits locally saved HTML witho
   assert.equal(conclusion('candy', { candy: { status: 'error' } }), 'error');
 });
 
+test('degraded Pelican results invoke the dedicated reminder detector', async t => {
+  const alerts = [];
+  const { service, providers } = setup(t, {
+    alertService: { notifyFailure: async input => { alerts.push(input); return { triggered: true }; } },
+    request: async (_url, options) => ({
+      id: 'pelican-degraded', benchmark: options.body.benchmark, status: 'succeeded',
+      assessment: { quality: 'degraded', reason: '分类结果为降智特征' },
+      result: { html: '<html><body>degraded</body></html>' }
+    })
+  });
+  const run = service.enqueue('1', 'pelican');
+  await service.execute(providers.run(run.id));
+  assert.equal(providers.run(run.id).conclusion, 'failed');
+  assert.equal(alerts.length, 1);
+  assert.deepEqual(alerts[0], {
+    detector: 'pelican',
+    run: { id: run.id, quality: 'degraded' },
+    platformId: 'openai',
+    groupId: '1',
+    groupName: 'GPT first',
+    conclusion: 'failed',
+    reason: '分类结果为降智特征'
+  });
+});
+
 test('unreachable submissions do not interrupt other groups or replay a POST after restart', async t => {
   const posts = [];
   const { service, providers, store, generations } = setup(t, { request: async (_url, options) => {
