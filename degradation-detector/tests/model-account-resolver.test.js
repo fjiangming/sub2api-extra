@@ -2,7 +2,7 @@
 
 const assert = require('node:assert/strict');
 const test = require('node:test');
-const { ModelAccountResolver, targetMatchesSub2Api } = require('../src/model-account-resolver');
+const { ModelAccountResolver } = require('../src/model-account-resolver');
 const { testConfig } = require('./helpers');
 
 function run({ target_url = 'https://sub2api.example.test/v1', status = 'completed', age = 0 } = {}) {
@@ -44,7 +44,7 @@ test('model account resolver does not guess when multiple accounts are recorded'
   await resolver.close();
 });
 
-test('model account resolver reports waiting, unavailable and not-applicable states', async t => {
+test('model account resolver reports waiting, unavailable and not-found states', async t => {
   const config = testConfig(t);
   const pending = new ModelAccountResolver(config, { pool: { query: async () => ({ rows: [] }) } });
   assert.equal((await pending.resolveRun(run({ status: 'running' }))).status, 'waiting');
@@ -58,12 +58,7 @@ test('model account resolver reports waiting, unavailable and not-applicable sta
   assert.equal((await unavailable.resolveRun(run())).status, 'unavailable');
   await unavailable.close();
 
-  const external = new ModelAccountResolver(config, { pool: { query: async () => { throw new Error('should not query'); } } });
-  assert.equal((await external.resolveRun(run({ target_url: 'https://relay.example.com/v1' }))).status, 'not_applicable');
+  const external = new ModelAccountResolver(config, { pool: { query: async () => ({ rows: [] }) } });
+  assert.equal((await external.resolveRun(run({ target_url: 'https://relay.example.com/v1', age: 31_000 }))).status, 'not_found');
   await external.close();
-});
-
-test('target matching is origin-scoped', () => {
-  assert.equal(targetMatchesSub2Api('https://sub2api.example.test/v1/responses', 'https://sub2api.example.test'), true);
-  assert.equal(targetMatchesSub2Api('https://sub2api.example.test.evil/v1', 'https://sub2api.example.test'), false);
 });
