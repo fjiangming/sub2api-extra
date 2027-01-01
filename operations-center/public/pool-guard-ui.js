@@ -52,6 +52,9 @@ window.PoolGuardUi = (() => {
       return [...members.values()];
     };
     const memberInEverySelectedGroup = member => selectedGroupIds().every(id => member.groupIds?.includes(id));
+    // The account table is a union across selected groups. Per-group save filtering
+    // keeps an account scoped to the groups it actually belongs to.
+    const memberInSelectedGroup = member => selectedGroupIds().some(id => member.groupIds?.includes(id));
     const memberGroups = member => member.groupNames?.join('、') || '当前分组';
     const selectedScopeIds = () => {
       const ids = s.selectedScopes.length ? s.selectedScopes : s.scope ? [s.scope] : [];
@@ -465,7 +468,7 @@ window.PoolGuardUi = (() => {
         ${q.enabled && !q.ids.length ? note('已开启定时轮询，但尚未选择账号；请在下方勾选至少一个 OAuth 账号后再保存。','amber') : ''}
         ${table(['巡检授权','账号','业务请求 / 失败','鹈鹕 / 首字','指纹候选 / 轮数','质量准入','最近巡检'],list.map(m=>{
           const a=accounts.get(m.id), source=groups.get(m.sourceGroupId) || r, v=m.quality, t=source.health?.accounts?.[m.id], fp=v?.fingerprint;
-          const editable=memberInEverySelectedGroup(m);
+          const editable=memberInSelectedGroup(m);
           return `<tr><td>${multi('probe.ids',a.id,'巡检',!editable || !q.ids.includes(a.id) && (!a.direct || a.shadow || a.shared && !(a.type === 'oauth' && a.groupIds?.length > 1) || m.locked))}</td>
             <td>${nameCell(a)}<small>分组：${esc(memberGroups(m))}${editable ? '' : ' · 仅该分组'}</small></td><td>${t ? t.total+' / '+t.failed : '无样本'}</td>
             <td>${v?.pelican ? (v.pelican.verdict==='normal'?'通过':'异常')+' / '+ (v.pelican.firstMs ?? '未知')+' ms' : '未检测'}</td>

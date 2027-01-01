@@ -47,7 +47,13 @@ test('pool maintenance keeps the operations shell and uses the demo interaction 
   assert.match(poolUi, /hasPendingChanges/);
   assert.match(poolUi, /selectedOAuthMembers/);
   assert.match(poolUi, /memberInEverySelectedGroup/);
+  assert.match(poolUi, /const memberInSelectedGroup = member => selectedGroupIds\(\)\.some/);
   assert.match(poolUi, /groupValueForSave/);
+  const qualityStart = poolUi.indexOf('function qualityForm()');
+  const globalStart = poolUi.indexOf('function globalForm()');
+  const qualityUi = poolUi.slice(qualityStart, globalStart);
+  assert.match(qualityUi, /const editable=memberInSelectedGroup\(m\)/);
+  assert.doesNotMatch(qualityUi, /memberInEverySelectedGroup\(m\)/);
   assert.match(poolUi, /function validateForm\(\)/);
   assert.match(poolUi, /invalid\?\.focus\(\)/);
   assert.match(poolUi, /已取消全站与单组日请求预算限制/);
