@@ -1,5 +1,16 @@
 # 个性化功能维护台账
 
+## 2027-01-01 号池维护成本读取主站备注默认值
+
+OAuth 账号购买成本优先使用运营中心本地覆盖值；本地没有覆盖时自动解析主站账号备注中的金额，支持纯金额和“购买成本：金额”格式。清除本地成本后会恢复备注默认值，用户扣费、利润和利润率继续动态计算。
+
+- `operations-center/src/services/pool-guard/source.js`：只读采集主站账号备注并解析购买成本，不返回备注原文或账号凭据。
+- `operations-center/src/services/pool-guard/service.js`：区分手工成本与主站备注默认成本，清除手工覆盖后自动回退。
+- `operations-center/public/pool-guard-ui.js`、`operations-center/docs/pool-guard.md`：显示成本来源和回退提示。
+- `operations-center/tests/pool-guard.test.js`、`tests/pool-guard-fixture.js`：覆盖备注解析、利润计算、手工覆盖及清除回退。
+
+验证：`npm run check:pool-guard`、号池维护测试和前端布局测试通过；未连接或更新服务器。
+
 ## 2026-12-31 号池维护账号购买成本与历史利润
 
 号池维护账号列表新增 OAuth 账号购买成本人工录入。成本按账号和站点范围持久化，支持留空清除；用户扣费改为读取 `usage_logs` 的全历史记录并排除系统管理员 `user_id=1`，不再使用近 24 小时窗口或上游成本字段。利润 = 用户扣费 - 购买成本，利润率 = 利润 / 用户扣费，录入成本或新增请求后随下一轮采集动态更新。

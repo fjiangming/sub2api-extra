@@ -30,8 +30,9 @@ function validateMembers(value, existing, frame) {
   }
 }
 
-function purchaseFinance(finance, cost) {
-  const value = { ...(finance || {}), cost: cost == null ? null : cost, costSource: 'manual' };
+function purchaseFinance(finance, cost, costSource = null) {
+  const value = { ...(finance || {}), cost: cost == null ? null : cost,
+    costSource: cost == null ? null : costSource || 'manual' };
   const charge = Number(value.charge);
   if (!Number.isFinite(charge) || cost == null) {
     value.profit = null;
@@ -159,7 +160,9 @@ class PoolGuardService {
     }
     const purchaseCosts = this.store.accountCosts(site);
     for (const account of inventory.accounts) {
-      account.finance = purchaseFinance(account.finance, purchaseCosts.has(account.id) ? purchaseCosts.get(account.id) : null);
+      const manual = purchaseCosts.has(account.id);
+      const cost = manual ? purchaseCosts.get(account.id) : account.finance?.cost;
+      account.finance = purchaseFinance(account.finance, cost, manual ? 'manual' : account.finance?.costSource);
     }
     if (this.stopping || this.source.scope() !== site || this.store.config(site).revision !== cfg.revision ||
       !this.store.acquire(site)) return;

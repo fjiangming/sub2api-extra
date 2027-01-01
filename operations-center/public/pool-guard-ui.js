@@ -486,6 +486,8 @@ window.PoolGuardUi = (() => {
           const charge = f.charge == null ? '待采集' : money(f.charge);
           const profit = f.profit == null ? '待录入成本' : money(f.profit);
           const margin = f.margin == null ? '待计算' : f.margin + '%';
+          const costHint = f.costSource === 'account_notes' ? '默认取主站账号备注；修改后覆盖' :
+            f.costSource === 'manual' ? '运营中心手工成本；留空恢复备注默认值' : '主站备注未提供有效成本';
           return `<tr>${accountCell('select', '选择', `<input type="checkbox" data-account-toggle="${esc(a.id)}" ${s.selectedAccounts.includes(a.id) ? 'checked' : ''} aria-label="选择 ${esc(a.name)}">`)}
           ${accountCell('name', '完整账号名称', `${nameCell(a)}<small>${a.shared && a.groupIds.length ? '共享或影子' : ''}</small>`)}
           ${accountCell('platform', '平台 / 分组', `${esc(platformName(a.platform || ''))}<small>${a.groupIds.filter(id => groups.has(id)).map(id=>jump('policy',id,groups.get(id).name)).join('<br>') || '未绑定'}`)}
@@ -494,7 +496,7 @@ window.PoolGuardUi = (() => {
           ${accountCell('pelican', '鹈鹕检测', qualityCell(quality?.pelican, 'pelican'))}${accountCell('fingerprint', '指纹检测', qualityCell(quality?.fingerprint, 'fingerprint'))}
           ${accountCell('priority', '优先级', `<strong>${a.priority ?? '未知'}</strong><small>${quality?.score != null ? '质量分 ' + quality.score : '待质量评分'}</small>`)}
           ${accountCell('finance', '购买成本 / 用户扣费 / 利润 / 利润率', `<div class="pg-finance-cell">
-            <label class="pg-cost-editor"><span>购买成本</span><input type="number" min="0" max="1000000000000" step="0.0001" inputmode="decimal" data-cost-input="${esc(a.id)}" value="${esc(inputValue)}" aria-label="${esc(a.name)}购买成本"><small>留空可清除</small></label>
+            <label class="pg-cost-editor"><span>购买成本</span><input type="number" min="0" max="1000000000000" step="0.0001" inputmode="decimal" data-cost-input="${esc(a.id)}" value="${esc(inputValue)}" aria-label="${esc(a.name)}购买成本"><small>${esc(costHint)}</small></label>
             <small>用户扣费 ${charge}<br>利润 ${profit}<br>利润率 ${margin}</small>
           </div>`)}</tr>`;
         }).join('');

@@ -11,6 +11,14 @@ function numeric(raw) {
   const n = Number(raw);
   return Number.isFinite(n) ? n : null;
 }
+function purchaseCostFromNotes(raw) {
+  const text = String(raw ?? '').trim().replace(/[,，]/g, '');
+  if (!text) return null;
+  const exact = text.match(/^(?:[$¥￥€£]\s*)?(\d+(?:\.\d+)?)\s*(?:元|人民币|rmb|cny|usd|美元)?$/i);
+  const labeled = text.match(/(?:购买成本|购入成本|成本|cost|price)\s*[:：=]?\s*(?:[$¥￥€£]\s*)?(\d+(?:\.\d+)?)/i);
+  const value = numeric((exact || labeled)?.[1]);
+  return value != null && value >= 0 ? value : null;
+}
 function timestamp(raw) {
   if (raw == null || raw === '') return null;
   const seconds = numeric(raw);
@@ -49,6 +57,7 @@ function accountRow(row, memberships, parents) {
     models: modelKeys.slice(0, 100).filter(key => /^[\w./:*-]{1,100}$/.test(key)),
     unknownModels: row.broken_models || modelKeys.length > 100,
     direct: Boolean(row.direct || oauth),
+    noteCost: purchaseCostFromNotes(row.notes),
     quota: oauth && !row.parent_id ? {
       at, '5h': windowValue(row, '5h', at), '7d': windowValue(row, '7d', at),
       credits: row.unlimited === 'true' ? null : numeric(row.credits), unlimited: row.unlimited === 'true',
@@ -57,13 +66,14 @@ function accountRow(row, memberships, parents) {
   };
 }
 
-// Project only the metadata needed to make decisions. Never select a credential document,
-// a supplier URL, a token, or an upstream error body into this process.
+// Project only the metadata needed to make decisions. Never return a credential document,
+// a supplier URL, a token, or an upstream error body from this process.
 const accountSql = `SELECT a.id::text AS id,a.name,a.platform,a.type,a.status,a.schedulable,a.concurrency,
   a.priority,a.rate_multiplier::text AS rate,a.expires_at,a.last_used_at,
   to_char(a.updated_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS version,
   a.parent_account_id::text AS parent_id,a.rate_limit_reset_at AS rate_until,a.overload_until,
   a.temp_unschedulable_until AS temp_until,
+  to_jsonb(a)->>'notes' AS notes,
   a.status='error' AND a.error_message LIKE 'Token revoked (401):%' AS revoked,
   a.credentials->>'plan_type' AS plan,
   a.proxy_id IS NULL AND a.proxy_fallback_origin_id IS NULL AND length(trim(a.credentials->>'api_key'))>0
@@ -140,9 +150,13 @@ class PoolGuardSource extends GroupMonitorSource {
             costSource: 'manual' }];
         }));
       }
-      for (const account of accounts) account.finance = finance.get(account.id) ||
-        { history: financeReady, charge: financeReady ? 0 : null, cost: null,
-          profit: null, margin: null, costSource: 'manual' };
+      for (const account of accounts) {
+        const base = finance.get(account.id) ||
+          { history: financeReady, charge: financeReady ? 0 : null };
+        account.finance = { ...base, cost: account.noteCost, profit: null, margin: null,
+          costSource: account.noteCost == null ? null : 'account_notes' };
+        delete account.noteCost;
+      }
       const byId = new Map(accounts.map(account => [account.id, account]));
       for (const account of accounts) {
         if (!account.shadow) continue;
@@ -187,4 +201,4 @@ async function readWallets(provider, now) {
   return result;
 }
 
-module.exports = { PoolGuardSource, readWallets, accountRow, label, timestamp };
+module.exports = { PoolGuardSource, readWallets, accountRow, label, timestamp, purchaseCostFromNotes };

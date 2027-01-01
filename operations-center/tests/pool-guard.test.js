@@ -10,7 +10,7 @@ const { PoolGuardStore } = require('../src/pool-guard-store');
 const { PoolGuardService } = require('../src/services/pool-guard/service');
 const { groupSchema, globalSchema, guardOptions } = require('../src/services/pool-guard/settings');
 const { PoolGuardSignals } = require('../src/services/pool-guard/signals');
-const { readWallets } = require('../src/services/pool-guard/source');
+const { readWallets, purchaseCostFromNotes } = require('../src/services/pool-guard/source');
 const { quiet, score, DetectorClient } = require('../src/services/pool-guard/quality');
 const { ConditionalWriter, GuardActions, readLeases, scopeFor } = require('../src/services/pool-guard/actions');
 const { evaluate, readings } = require('../src/services/pool-guard/policy');
@@ -196,14 +196,17 @@ test('OAuth account purchase cost is editable and lifetime user billing excludes
   await f.service.scan();
   let account = (await f.service.report()).accounts.find(row => row.id === '1101');
   assert.equal(account.finance.charge, 7);
-  assert.equal(account.finance.cost, null);
-  assert.equal(account.finance.profit, null);
+  assert.equal(account.finance.cost, 5);
+  assert.equal(account.finance.costSource, 'account_notes');
+  assert.equal(account.finance.profit, 2);
+  assert.equal(account.finance.margin, 28.57);
 
-  const changed = await f.service.setAccountCost({ ...f.guard(), accountId: '1101', cost: 5 }, 'tester');
-  assert.equal(changed.finance.cost, 5);
+  const changed = await f.service.setAccountCost({ ...f.guard(), accountId: '1101', cost: 4 }, 'tester');
+  assert.equal(changed.finance.cost, 4);
+  assert.equal(changed.finance.costSource, 'manual');
   assert.equal(changed.finance.charge, 7);
-  assert.equal(changed.finance.profit, 2);
-  assert.equal(changed.finance.margin, 28.57);
+  assert.equal(changed.finance.profit, 3);
+  assert.equal(changed.finance.margin, 42.86);
   account = (await f.service.report()).accounts.find(row => row.id === '1101');
   assert.deepEqual(account.finance, changed.finance);
 
@@ -213,8 +216,16 @@ test('OAuth account purchase cost is editable and lifetime user billing excludes
   assert.equal(account.finance.charge, 7);
 
   const cleared = await f.service.setAccountCost({ ...f.guard(), accountId: '1101', cost: null }, 'tester');
-  assert.equal(cleared.finance.cost, null);
-  assert.equal(cleared.finance.profit, null);
+  assert.equal(cleared.finance.cost, 5);
+  assert.equal(cleared.finance.costSource, 'account_notes');
+  assert.equal(cleared.finance.profit, 2);
+});
+
+test('purchase cost notes accept a plain amount or an explicit cost label', () => {
+  assert.equal(purchaseCostFromNotes('12.50'), 12.5);
+  assert.equal(purchaseCostFromNotes('购买成本：¥8'), 8);
+  assert.equal(purchaseCostFromNotes('cost = 6.25 USD'), 6.25);
+  assert.equal(purchaseCostFromNotes('账号批次 2026-12'), null);
 });
 
 test('paid windows alert independently per group, escalate immediately, rearm after recovery and confirm fresh resets', async t=>{

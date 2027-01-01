@@ -20,7 +20,7 @@ async function fixture({ realTime = false, withWrites = false, sharedOAuth = fal
     SUB2API_BASE_URL: 'https://test.invalid', SUB2API_DATABASE_URL: 'postgresql://example@localhost/guard-test',
     OPERATIONS_CENTER_DATA_DIR: directory });
   await db.exec(`CREATE TABLE groups(id bigint PRIMARY KEY,name text,platform text DEFAULT 'openai',status text DEFAULT 'active',deleted_at timestamptz);
-    CREATE TABLE accounts(id bigint PRIMARY KEY,name text,platform text DEFAULT 'openai',type text DEFAULT 'apikey',
+    CREATE TABLE accounts(id bigint PRIMARY KEY,name text,notes text,platform text DEFAULT 'openai',type text DEFAULT 'apikey',
       status text DEFAULT 'active',schedulable boolean DEFAULT true,credentials jsonb DEFAULT '{}',extra jsonb DEFAULT '{}',
       priority int DEFAULT 20,concurrency int DEFAULT 5,rate_multiplier numeric DEFAULT 1,expires_at timestamptz,
       updated_at timestamptz DEFAULT now(),last_used_at timestamptz,parent_account_id bigint,rate_limit_reset_at timestamptz,
@@ -35,6 +35,7 @@ async function fixture({ realTime = false, withWrites = false, sharedOAuth = fal
       (1201,'华北 05','oauth','error',false),(1202,'上游接力','apikey','active',true),
       (1301,'直连北区','apikey','active',true),(1302,'直连南区','apikey','active',true),
       (1303,'海外备用','apikey','active',false),(1501,'独立未绑定','oauth','inactive',false);
+    UPDATE accounts SET notes='购买成本：5' WHERE id=1101;
     INSERT INTO account_groups VALUES(11,1101),(11,1102),(11,1103),(11,1104),(11,1105),(11,1106),
       (12,1106),(12,1201),(12,1202),(13,1301),(13,1302),(13,1303);
     UPDATE accounts SET credentials='{"plan_type":" Plus ","access_token":"not-public-secret"}' WHERE type='oauth';
