@@ -14,6 +14,7 @@ const { readWallets } = require('../src/services/pool-guard/source');
 const { quiet, score, DetectorClient } = require('../src/services/pool-guard/quality');
 const { ConditionalWriter, GuardActions, readLeases, scopeFor } = require('../src/services/pool-guard/actions');
 const { evaluate, readings } = require('../src/services/pool-guard/policy');
+const { scanAlerts } = require('../src/services/pool-guard/alerts');
 const { LatencyTelemetryStore } = require('../src/latency-telemetry-store');
 const { describe } = require('../public/notification-channel-ui');
 
@@ -83,6 +84,27 @@ test('defaults cannot spend, notify, or mutate; permissions and thresholds are s
   assert.throws(()=>guardOptions({POOL_GUARD_ALLOW_INTERNAL_HTTP:'true',POOL_GUARD_DETECTOR_URL:'http://public.example',
     POOL_GUARD_DETECTOR_TOKEN:'a'.repeat(32),POOL_GUARD_SITE:'dev'}));
   assert.throws(()=>guardOptions({POOL_GUARD_DETECTOR_URL:'https://user:pass@remote.example',POOL_GUARD_DETECTOR_TOKEN:'a'.repeat(32),POOL_GUARD_SITE:'dev'}));
+});
+
+test('simultaneous abnormal groups pause expansion and notify configured channels once', () => {
+  const global = globalSchema.parse({ enabled: true, send: true, channelIds: ['a'], maxAffectedGroups: 2 });
+  const policy = groupSchema.parse({});
+  const groups = [{ id: '11', name: 'Codex 主力' }, { id: '12', name: 'GPT 标准' }];
+  const report = id => ({ id, enabled: true, cause: '服务故障', plan: null, gates: [], ready: 0, warmKeys: 0,
+    coverage: { safe: 0, total: 0, unknown: 0, floor: 1 }, health: { failed: 1, total: 1, consecutive: 1 }, members: [] });
+  const reports = groups.map(group => report(group.id));
+  const first = scanAlerts({ groups, accounts: [], reports, global,
+    policies: { '11': policy, '12': policy }, now: Date.now(), previous: {} });
+  const alert = first.events.find(item => item.title === '同时异常，已暂停扩容');
+  assert.ok(alert);
+  assert.deepEqual(alert.channelIds, ['a']);
+  assert.match(alert.message, /Codex 主力 #11/);
+  const repeated = scanAlerts({ groups, accounts: [], reports, global,
+    policies: { '11': policy, '12': policy }, now: Date.now() + 1000, previous: first.next });
+  assert.equal(repeated.events.some(item => item.title === '同时异常，已暂停扩容'), false);
+  const recovered = scanAlerts({ groups, accounts: [], reports: [reports[0]], global,
+    policies: { '11': policy }, now: Date.now() + 2000, previous: first.next });
+  assert.ok(recovered.events.some(item => item.title === '同时异常解除，恢复扩容评估'));
 });
 
 test('each monitored OAuth 401 creates an independent reminder, while non-OAuth and out-of-scope accounts are ignored', async t => {
@@ -442,9 +464,9 @@ test('model-vetted quality uses strict fingerprint samples and times, exact budg
   assert.equal(score(rows,setting,null,now+86400001).valid,false);
 });
 
-test('quality rotation reserves only explicitly selected accounts; freeze, budget, and changed prompts invalidate evidence',async t=>{
+test('quality rotation reserves only explicitly selected accounts; freeze and changed prompts invalidate evidence',async t=>{
   const f=await setup(t,{withWrites:true});
-  await f.save({frozen:false,probe:true,probeBudget:20});
+  await f.save({frozen:false,probe:true});
   await f.save({model:'gpt-test',probe:{enabled:true,ids:['1104','1105'],minPelican:1,intervalMinutes:5}},'11');
   await f.service.scan(true);await f.settle();
   assert.deepEqual(f.state.probes.map(p=>p.aid),['1104']);
@@ -456,14 +478,34 @@ test('quality rotation reserves only explicitly selected accounts; freeze, budge
   assert.equal(v.status.spent,20);
   assert.equal(report(v).members.find(m=>m.id==='1104').quality.valid,true);
   assert.equal(report(v).qualified,0);
-  f.advance(300001);
-  await f.service.scan();
-  await assert.rejects(f.command('probe',{groupId:'11'}),/预算/);
   await f.save({prompt:'这是已变更的全局检测题目'});
   assert.equal(report(await tap(f)).members.find(m=>m.id==='1104').quality,null);
   await f.command('freeze');await f.service.scan(true);await f.settle();
   assert.equal(f.state.probes.length,2);
   assert.deepEqual(f.state.edits,[]);
+});
+
+test('quality rotation ignores deprecated per-group and global budgets', async t => {
+  const f = await setup(t, { withWrites: true });
+  await f.save({ frozen: false, probe: true, probeBudget: 1 });
+  await f.save({ model: 'gpt-test', probe: { enabled: true, ids: ['1101', '1102'], minPelican: 1,
+    dailyBudget: 1, intervalMinutes: 5 } }, '11');
+  await f.service.scan(true); await f.settle();
+  f.advance(300001);
+  await f.service.scan(true); await f.settle();
+  assert.equal(f.state.probes.length, 2);
+  assert.equal((await tap(f)).status.spent, 20);
+});
+
+test('change actions ignore deprecated minute and daily caps but keep group cooldown', async t => {
+  const f = await setup(t);
+  await f.save({ cooldownSeconds: 30 }, '11');
+  const site = f.source.scope(), at = f.now() - 40000;
+  for (let index = 0; index < 40; index++) {
+    f.store.db.prepare('INSERT INTO pg_action VALUES(?,?,?,?,?,\'applied\',?)')
+      .run(`old-action-${index}`, site, '11', String(9000 + index), at, '{}');
+  }
+  assert.equal(f.store.actionGate(site, f.cfg(), '11', { kind: 'enable', id: '1104' }), null);
 });
 
 test('failed quality evidence blocks admission but does not automatically close an already schedulable account', async t => {

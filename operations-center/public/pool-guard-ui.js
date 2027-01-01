@@ -189,7 +189,7 @@ window.PoolGuardUi = (() => {
         <div class="sidebar-foot"><strong>${global.frozen ? '变更冻结' : '安全模式'}</strong>
           <span>${global.execute && !global.frozen ? '允许受限调度变更' : '只读建议，未连接主站'}</span>
           <span>${global.send ? '通知走现有运营渠道' : '通知仅记录'}</span>
-          <span>${global.probe && !global.frozen ? '巡检预算 ' + data.status.spent + '/' + global.probeBudget : '主动巡检暂停'}</span></div>
+          <span>${global.probe && !global.frozen ? '今日巡检已用 ' + data.status.spent + ' 次目标请求 · 不限额' : '主动巡检暂停'}</span></div>
       </aside>`;
     }
 
@@ -452,15 +452,17 @@ window.PoolGuardUi = (() => {
           : '未配置降智检测定向授权。Key 与 OAuth 账号都不会发起主动检测；OAuth 账号还需要 Provider Monitor 代理 Secret。',
           data.status.detector ? 'blue' : 'amber')}
         <div class="pg-line">${check('probe.pelican','鹈鹕检测',true)}${check('probe.fingerprint','指纹检测',true)}
-        ${badge('单号预留 ' + count + ' 次目标请求','blue')}${badge('全站今日 ' + data.status.spent + ' / ' + data.global.probeBudget)}</div>
+        ${badge('单号预留 ' + count + ' 次目标请求','blue')}${badge('今日已用 ' + data.status.spent + ' 次目标请求 · 不限额','blue')}</div>
+        ${note('已取消全站与单组日请求预算限制；质量巡检只受账号范围、间隔、暂停时段和服务可用性约束。','blue')}
         <div class="pg-fields">${field('probe.intervalMinutes','轮询间隔 · 分钟',5,1440)}
-        ${field('probe.dailyBudget','本组日请求预算',1,5000)}${field('probe.timeoutSeconds','任务超时 · 秒',15,300)}
+        ${field('probe.timeoutSeconds','任务超时 · 秒',15,300)}
         ${field('probe.maxAgeHours','证据时效 · 小时',1,168)}
         ${q.pelican ? field('probe.minPelican','最低鹈鹕样本',1,5) : ''}
         ${q.fingerprint ? field('probe.rounds','指纹轮数 · 每轮 3 次',1,10) : ''}
         <label>暂停开始 · 北京时间<input type="time" data-field="probe.quietStart" value="${esc(q.quietStart || '')}"></label>
         <label>暂停结束 · 北京时间<input type="time" data-field="probe.quietEnd" value="${esc(q.quietEnd || '')}"></label></div>
         ${heading('定向巡检范围',badge('已选 ' + q.ids.length + ' 个 · ' + selectedGroupIds().length + ' 个分组'))}
+        ${q.enabled && !q.ids.length ? note('已开启定时轮询，但尚未选择账号；请在下方勾选至少一个 OAuth 账号后再保存。','amber') : ''}
         ${table(['巡检授权','账号','业务请求 / 失败','鹈鹕 / 首字','指纹候选 / 轮数','质量准入','最近巡检'],list.map(m=>{
           const a=accounts.get(m.id), source=groups.get(m.sourceGroupId) || r, v=m.quality, t=source.health?.accounts?.[m.id], fp=v?.fingerprint;
           const editable=memberInEverySelectedGroup(m);
@@ -501,8 +503,8 @@ window.PoolGuardUi = (() => {
           ${badge(t.writer ? (t.writerOAuthAll ? 'OAuth 全量授权已配置' : '条件写已配置') : '条件写未授权',t.writer?'green':'')}
           ${check('autoDisableQuality','巡检不通过自动关闭调度',false,!t.writer && !g.autoDisableQuality)}
           ${check('probe','允许质量巡检',false,!t.detector && !g.probe)}${badge(t.detector?'定向服务已配置':'定向服务未授权',t.detector?'green':'')}</div>
-        <div class="pg-fields">${field('maxChanges','每分钟变更上限',1,30)}${field('maxDailyChanges','24 小时变更上限',1,500)}
-          ${field('maxAffectedGroups','同时异常暂停扩容 ≥ 组',1,1000)}${field('probeBudget','巡检日请求预算',1,5000)}</div>
+        <div class="pg-fields">${field('maxAffectedGroups','同时异常暂停扩容 ≥ 组',1,1000)}</div>
+        ${note('已取消每分钟变更上限、24 小时变更上限和巡检日请求预算；达到同时异常组数阈值时仍暂停扩容并发送提醒。','blue')}
         <label>全局鹈鹕提示词<textarea data-field="prompt" rows="4" required minlength="5" maxlength="4000">${esc(g.prompt)}</textarea></label>`;
     }
 
@@ -576,7 +578,7 @@ window.PoolGuardUi = (() => {
         <div class="pg-demo-status-strip">${badge(global.enabled ? '监控 · ' + global.pollSeconds + ' 秒' : '监控暂停',data.current ? 'green':'amber')}
         ${badge(global.send ? '全站渠道 ' + global.channelIds.length : '通知关闭',global.send && !global.channelIds.length ? 'amber':'')}
         ${badge(global.execute && !global.frozen ? '允许真实变更' : '只读调度',global.execute && !global.frozen ? 'amber':'')}
-        ${badge(global.probe && !global.frozen ? '巡检预算 ' + data.status.spent + '/' + global.probeBudget : '主动巡检暂停')}
+        ${badge(global.probe && !global.frozen ? '今日巡检已用 ' + data.status.spent + ' 次目标请求 · 不限额' : '主动巡检暂停')}
         <span>${data.at ? '采样 ' + date(data.at) : '尚无采样'} · 北京时间 · v${data.revision}</span></div></div>
         ${data.error ? note(data.error,'red') : !data.current && global.enabled ? note('当前快照不可用，已阻止依赖该快照的变更。','amber') : ''}
         ${!global.enabled ? note('全站采集已暂停，账号数据为上次快照。','amber') : ''}`;
@@ -713,7 +715,7 @@ window.PoolGuardUi = (() => {
         (!v.frozen && v.execute ? '\n自动组可按名单修改主站账号。' : '') +
         (v.autoDisableQuality ? '\n明确巡检不通过的已开启账号会自动关闭调度；跨组 OAuth 会同步影响全部绑定分组。' : ''))) return;
       if (!global && (v.mode==='auto' || v.probe.enabled) &&
-        !window.confirm('确认保存分组 #' + s.group + '？\n自动调度和 OAuth 质量轮询受全站开关、授权及预算限制。')) return;
+        !window.confirm('确认保存分组 #' + s.group + '？\n自动调度和 OAuth 质量轮询受全站开关、授权、账号范围和并发状态限制。')) return;
       let filtered = false;
       if (global) await post('settings',{ kind:'global', value:v },'PUT');
       else {

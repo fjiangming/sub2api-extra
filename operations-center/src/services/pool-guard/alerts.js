@@ -131,6 +131,24 @@ function scanAlerts({ groups, accounts, reports, global, policies, now, previous
     if (c.short && !floor.on && !raised) push(event('quota', 'P1', '余量充足订阅低于保底', name + '\n' + cover, r.id), p);
     if (c.short || c.safe >= c.floor) floor.on = c.short;
   }
+  const abnormal = reports.filter(r => r.enabled && r.cause);
+  const common = abnormal.length >= global.maxAffectedGroups;
+  const commonState = state('global:common-abnormal');
+  if (common && !commonState.on) {
+    const names = abnormal.map(r => {
+      const group = groupMap.get(r.id);
+      return group ? group.name + ' #' + group.id : '#' + r.id;
+    }).slice(0, 50).join('、');
+    push(event('service', 'P1', '同时异常，已暂停扩容',
+      `当前 ${abnormal.length} 个分组同时异常，已达到阈值 ${global.maxAffectedGroups} 个。\n` +
+      `受影响分组：${names}${abnormal.length > 50 ? ' 等' : ''}\n` +
+      '已暂停启用冷备和优先级调优，监控、告警和必要的恢复动作继续。'));
+  } else if (!common && commonState.on) {
+    push(event('service', '恢复', '同时异常解除，恢复扩容评估',
+      `当前异常分组 ${abnormal.length} 个，低于阈值 ${global.maxAffectedGroups} 个。\n` +
+      '号池已恢复扩容评估，实际变更仍需通过现有授权、渠道和冷却检查。'));
+  }
+  commonState.on = common;
   return { events, next };
 }
 

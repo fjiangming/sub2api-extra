@@ -252,11 +252,6 @@ class PoolGuardStore {
   startJob(site, cfg, { id, gid, aid, at, cost, profile }) {
     this.atomic(() => {
       this.config(site, cfg);
-      const p = cfg.groups[gid];
-      const day = Math.floor((at + 28800000) / 86400000) * 86400000 - 28800000;
-      const usage = this.db.prepare(`SELECT COALESCE(sum(cost),0) AS total,
-        COALESCE(sum(CASE WHEN gid=? THEN cost ELSE 0 END),0) AS used FROM pg_job WHERE site=? AND at>=?`).get(gid, site, day);
-      if (usage.total + cost > cfg.global.probeBudget || usage.used + cost > p.probe.dailyBudget) fail('今日巡检请求预算不足');
       const active = this.db.prepare('SELECT 1 FROM pg_job WHERE site=? AND result IS NULL AND at>?').get(site, at - 330000);
       if (active) fail('已有巡检任务正在执行');
       this.db.prepare('INSERT INTO pg_job VALUES(?,?,?,?,?,?,?,NULL)').run(id, site, gid, aid, at, cost, profile);
@@ -279,10 +274,8 @@ class PoolGuardStore {
 
   actionGate(site, cfg, gid, plan, jobId) {
     const at = this.now();
-    const usage = this.db.prepare(`SELECT count(*) AS total,COUNT(CASE WHEN at>? THEN 1 END) AS recent,
-      max(CASE WHEN gid=? THEN at END) AS lastChange FROM pg_action WHERE site=? AND at>?`)
-      .get(at - 60000, gid, site, at - 86400000);
-    if (usage.recent >= cfg.global.maxChanges || usage.total >= cfg.global.maxDailyChanges) return '已达到全站变更预算';
+    const usage = this.db.prepare('SELECT max(at) AS lastChange FROM pg_action WHERE site=? AND gid=?')
+      .get(site, gid);
     if (usage.lastChange && at - usage.lastChange < cfg.groups[gid].cooldownSeconds * 1000) return '分组变更冷却中';
     if (plan.kind === 'tune' && jobId && this.db.prepare(`SELECT 1 FROM pg_action
       WHERE site=? AND gid=? AND aid=? AND json_extract(data,'$.jobId')=? AND json_extract(data,'$.kind')='tune' LIMIT 1`)

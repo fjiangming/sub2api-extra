@@ -198,7 +198,7 @@ class PoolGuardService {
     const { events, next } = scanAlerts({ ...inventory, global, policies, reports, now, previous: runtime.latches });
     if (runtime.sourceDown) events.push({ ...event('source', '恢复', '主站快照已恢复', '已重新取得一致的账号与分组快照。'),
       channelIds: routes(global, null, 'source') });
-    const common = reports.filter(r => r.cause).length >= global.maxAffectedGroups;
+    const common = reports.filter(r => r.enabled && r.cause).length >= global.maxAffectedGroups;
     const ids = routes(global, null, 'action');
     const channelsOk = Boolean(this.provider?.integrationToken && ids.length && ids.every(id => this.store.channelConfirmed(site, id)));
     const current = new Map();

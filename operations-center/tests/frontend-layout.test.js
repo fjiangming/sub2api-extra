@@ -50,6 +50,12 @@ test('pool maintenance keeps the operations shell and uses the demo interaction 
   assert.match(poolUi, /groupValueForSave/);
   assert.match(poolUi, /function validateForm\(\)/);
   assert.match(poolUi, /invalid\?\.focus\(\)/);
+  assert.match(poolUi, /已取消全站与单组日请求预算限制/);
+  assert.match(poolUi, /已取消每分钟变更上限、24 小时变更上限/);
+  assert.doesNotMatch(poolUi, /field\('probe\.dailyBudget'/);
+  assert.doesNotMatch(poolUi, /field\('maxChanges'/);
+  assert.doesNotMatch(poolUi, /field\('maxDailyChanges'/);
+  assert.doesNotMatch(poolUi, /field\('probeBudget'/);
   assert.match(poolUi, /new AbortController\(\)/);
   assert.match(poolUi, /eventInScope/);
   assert.match(poolStyles, /\.pg-demo-account-table/);

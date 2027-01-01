@@ -26,9 +26,12 @@ const globalSchema = z.object({
   repeatMinutes: integer(0, 1440, 60),
   quota: quota.prefault({}), maxAgeMinutes: integer(5, 1440, 60),
   creditsLow: amount(5), expiryHours: integer(0, 720, 24),
+  // Retained for backwards-compatible config parsing; runtime no longer caps change counts.
   maxChanges: integer(1, 30, 6), maxDailyChanges: integer(1, 500, 30),
   maxAffectedGroups: integer(1, 1000, 3),
-  probe: z.boolean().default(false), probeBudget: integer(1, 5000, 120),
+  probe: z.boolean().default(false),
+  // Retained for backwards-compatible config parsing; runtime no longer caps daily probe cost.
+  probeBudget: integer(1, 5000, 120),
   prompt: z.string().trim().min(5).max(4000).default('请用独立的 HTML 和内联 SVG 画一只正在骑自行车的鹈鹕，直接返回完整 HTML。')
 }).strict().superRefine((v, ctx) => {
   if (v.execute && (!v.send || !v.channelIds.length || !v.categories.includes('action'))) {
@@ -39,6 +42,7 @@ const probeSchema = z.object({
   ids: ids.default([]), enabled: z.boolean().default(false),
   pelican: z.boolean().default(true), fingerprint: z.boolean().default(true),
   rounds: integer(1, 10, 3), intervalMinutes: integer(5, 1440, 30),
+  // Retained for backwards-compatible config parsing; runtime no longer caps daily probe cost.
   dailyBudget: integer(1, 5000, 60), maxAgeHours: integer(1, 168, 24),
   minPelican: integer(1, 5, 3), timeoutSeconds: integer(15, 300, 120),
   quietStart: z.string().regex(/^(?:[01]\d|2[0-3]):[0-5]\d$/).nullable().default(null),
