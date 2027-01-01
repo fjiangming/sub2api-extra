@@ -86,6 +86,26 @@ test('defaults cannot spend, notify, or mutate; permissions and thresholds are s
   assert.throws(()=>guardOptions({POOL_GUARD_DETECTOR_URL:'https://user:pass@remote.example',POOL_GUARD_DETECTOR_TOKEN:'a'.repeat(32),POOL_GUARD_SITE:'dev'}));
 });
 
+test('quality timeout is not capped at 300 seconds and evidence age is entered in minutes', () => {
+  const probe = groupSchema.parse({ probe: { timeoutSeconds: 301, maxAgeMinutes: 0 } }).probe;
+  assert.equal(probe.timeoutSeconds, 301);
+  assert.equal(probe.maxAgeMinutes, 0);
+  assert.equal(Object.hasOwn(probe, 'maxAgeHours'), false);
+});
+
+test('legacy quality evidence age is migrated from hours to minutes', async t => {
+  const f = await setup(t);
+  const cfg = f.cfg();
+  const legacy = structuredClone(cfg.groups['11'] || groupSchema.parse({}));
+  delete legacy.probe.maxAgeMinutes;
+  legacy.probe.maxAgeHours = 2;
+  f.store.db.prepare('UPDATE pg_settings SET config=? WHERE site=?')
+    .run(JSON.stringify({ global:cfg.global, groups:{ '11':legacy } }), f.source.scope());
+  const migrated = f.store.config(f.source.scope());
+  assert.equal(migrated.groups['11'].probe.maxAgeMinutes, 120);
+  assert.equal(Object.hasOwn(migrated.groups['11'].probe, 'maxAgeHours'), false);
+});
+
 test('simultaneous abnormal groups pause expansion and notify configured channels once', () => {
   const global = globalSchema.parse({ enabled: true, send: true, channelIds: ['a'], maxAffectedGroups: 2 });
   const policy = groupSchema.parse({});
@@ -462,6 +482,12 @@ test('model-vetted quality uses strict fingerprint samples and times, exact budg
   rows[0].result.fingerprint.rounds[0].valid=false;
   assert.equal(score(rows,setting,null,now).failed,true);
   assert.equal(score(rows,setting,null,now+86400001).valid,false);
+  const minuteSetting = groupSchema.parse({ probe:{ maxAgeMinutes:2, minPelican:1 } }).probe;
+  const evidence = { id:'minute-age', at:now-2*60000,
+    result:{stamp:'minute-stamp',fingerprint:{pass:true,rounds:[{valid:true,verdict:'candidate_match'}]},
+      pelican:{verdict:'normal',firstMs:1000,outputTokens:200,duration:3000}} };
+  assert.notEqual(score([evidence],minuteSetting,null,now).reason,'质量证据过期');
+  assert.equal(score([{...evidence,at:now-2*60000-1}],minuteSetting,null,now).reason,'质量证据过期');
 });
 
 test('quality rotation reserves only explicitly selected accounts; freeze and changed prompts invalidate evidence',async t=>{

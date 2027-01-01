@@ -12,6 +12,18 @@ const fail = (message = '配置或主站已变更，请刷新后重试') => {
   throw new AppError('POOL_GUARD_CONFLICT', message, { status: 409 });
 };
 
+function migrateQualityAge(data) {
+  for (const group of Object.values(data.groups || {})) {
+    const probe = group?.probe;
+    if (!probe || typeof probe !== 'object') continue;
+    if (!Object.hasOwn(probe, 'maxAgeMinutes') && Object.hasOwn(probe, 'maxAgeHours')) {
+      const hours = Number(probe.maxAgeHours);
+      probe.maxAgeMinutes = Number.isFinite(hours) ? hours * 60 : 1440;
+    }
+    delete probe.maxAgeHours;
+  }
+}
+
 class PoolGuardStore {
   constructor(directory, { now = Date.now } = {}) {
     this.directory = directory;
@@ -65,6 +77,7 @@ class PoolGuardStore {
     }
     if (guard && (guard.scope !== row.scope || guard.revision !== row.revision)) fail();
     const data = JSON.parse(row.config);
+    migrateQualityAge(data);
     // Older installations predate per-request OAuth 401 alerts. Keep their
     // existing policy while making the new default explicit on read.
     data.global = { ...globalSchema.parse({}), ...data.global };

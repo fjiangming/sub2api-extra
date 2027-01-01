@@ -43,8 +43,8 @@ const probeSchema = z.object({
   pelican: z.boolean().default(true), fingerprint: z.boolean().default(true),
   rounds: integer(1, 10, 3), intervalMinutes: integer(5, 1440, 30),
   // Retained for backwards-compatible config parsing; runtime no longer caps daily probe cost.
-  dailyBudget: integer(1, 5000, 60), maxAgeHours: integer(1, 168, 24),
-  minPelican: integer(1, 5, 3), timeoutSeconds: integer(15, 300, 120),
+  dailyBudget: integer(1, 5000, 60), maxAgeMinutes: integer(0, 10080, 1440),
+  minPelican: integer(1, 5, 3), timeoutSeconds: z.number().int().min(15).default(120),
   quietStart: z.string().regex(/^(?:[01]\d|2[0-3]):[0-5]\d$/).nullable().default(null),
   quietEnd: z.string().regex(/^(?:[01]\d|2[0-3]):[0-5]\d$/).nullable().default(null)
 }).strict().superRefine((v, ctx) => {

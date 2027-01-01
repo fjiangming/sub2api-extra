@@ -76,7 +76,7 @@ function score(history, setting, traffic, now) {
   const base = { at: latest.at, valid: false, jobId: latest.id, verified: Boolean(result?.stamp), score: null,
     pelican: result?.pelican || null, fingerprint: result?.fingerprint || null, library: result?.library || null };
   if (!result) return { ...base, reason: '巡检中或等待核对' };
-  if (!fresh(latest.at, now, setting.maxAgeHours * 3600000)) return { ...base, reason: '质量证据过期' };
+  if (!fresh(latest.at, now, setting.maxAgeMinutes * 60000)) return { ...base, reason: '质量证据过期' };
   if (result.failed) return { ...base, failed: true, reason: result.reason };
   if (setting.fingerprint && (!result.fingerprint?.pass ||
     !result.fingerprint.rounds.every(r => r.valid && r.verdict === 'candidate_match'))) {
@@ -84,7 +84,7 @@ function score(history, setting, traffic, now) {
   }
   if (setting.pelican && result.pelican?.verdict !== 'normal') return { ...base, failed: true, reason: '鹈鹕未通过' };
   const samples = history.filter(row => row.result?.stamp === result.stamp && !row.result.failed &&
-    fresh(row.at, now, setting.maxAgeHours * 3600000)).slice(0, 5);
+    fresh(row.at, now, setting.maxAgeMinutes * 60000)).slice(0, 5);
   if (setting.pelican && samples.length < setting.minPelican) {
     return { ...base, reason: `鹈鹕样本 ${samples.length}/${setting.minPelican}` };
   }
@@ -127,7 +127,7 @@ function qualityView(jobs, groupId, global, policy, health, now, sharedIds = new
       const value = byId[aid] && score(byId[aid], policy.probe, health.accounts[aid], now);
       const latest = byId[aid]?.[0];
       const explicitFailure = latest && failedResult(latest.result) &&
-        fresh(latest.at, now, policy.probe.maxAgeHours * 3600000);
+        fresh(latest.at, now, policy.probe.maxAgeMinutes * 60000);
       if (value && shared.has(aid) && explicitFailure && !value.failed) {
         result[aid] = { ...value, valid: false, failed: true, reason: value.reason || '其它分组巡检未通过' };
       } else if (value?.failed) result[aid] = value;
@@ -138,7 +138,7 @@ function qualityView(jobs, groupId, global, policy, health, now, sharedIds = new
     const value = score(byId[aid] || [], policy.probe, health.accounts[aid], now);
     const latest = byId[aid]?.[0];
     const explicitFailure = latest && failedResult(latest.result) &&
-      fresh(latest.at, now, policy.probe.maxAgeHours * 3600000);
+      fresh(latest.at, now, policy.probe.maxAgeMinutes * 60000);
     result[aid] = value && shared.has(aid) && explicitFailure && !value.failed
       ? { ...value, valid: false, failed: true, reason: value.reason || '其它分组巡检未通过' }
       : value;

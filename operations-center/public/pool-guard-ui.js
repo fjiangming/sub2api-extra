@@ -26,7 +26,11 @@ window.PoolGuardUi = (() => {
   function create({ api, icon, escapeHtml: esc, refreshIcons, toast, setPageMeta, setConnection, isActive, openChannels }) {
     const root = document.getElementById('pg-root');
     const initial = () => ({ tab:'overview', filter:'all', group:'', selectedGroups:[], selectedAccounts:[], scope:'', selectedScopes:[], platform:'all', accountFilter:'all', search:'', topic:'', scenario:'current',
-      requests:100, failure:30, results:null, draft:null, dirty:false, selectionDirty:false, busy:false, tick:0, page:0, accountHiddenColumns:[] });
+      requests:100, failure:30, results:null, draft:null, dirty:false, selectionDirty:false, busy:false, tick:0, page:0, accountHiddenColumns:[],
+      listPage:{ accounts:0, quota:0, policy:0, quality:0 },
+      listSize:{ accounts:50, quota:50, policy:50, quality:50 },
+      listSort:{ accounts:{ key:'name', dir:'asc' }, quota:{ key:'name', dir:'asc' },
+        policy:{ key:'name', dir:'asc' }, quality:{ key:'name', dir:'asc' } } });
     let s = initial(), data = null, timer = 0, sequence = 0, requestController = null, accounts = new Map(), groups = new Map();
     const hasPendingChanges = () => s.dirty || s.selectionDirty;
     const active = () => groups.get(s.group);
@@ -96,8 +100,11 @@ window.PoolGuardUi = (() => {
       `<option value="${esc(id)}"${value === id ? ' selected' : ''}>${esc(name)}</option>`).join('');
     const select = (key, name, items, value, filter = false) =>
       `<label class="field">${esc(name)}<select ${filter ? 'data-filter' : 'data-field'}="${key}">${options(items,value)}</select></label>`;
-    const field = (key, name, min, max, step = 1) =>
-      `<label class="field">${esc(name)}<input type="number" data-field="${key}" min="${min}" max="${max}" step="${step}" value="${esc(read(draft(),key) ?? '')}" required></label>`;
+    const field = (key, name, min, max, step = 1) => {
+      const constraints = [min == null ? '' : `min="${min}"`, max == null ? '' : `max="${max}"`]
+        .filter(Boolean).join(' ');
+      return `<label class="field">${esc(name)}<input type="number" data-field="${key}"${constraints ? ' ' + constraints : ''} step="${step}" value="${esc(read(draft(),key) ?? '')}" required></label>`;
+    };
     const check = (key, name, reflow = false, off = false) =>
       `<label class="checkline pg-check"><input type="checkbox" data-field="${key}"${checked(read(draft(),key))}${disabled(off)}${reflow ? ' data-reflow' : ''}>${esc(name)}</label>`;
     const multi = (key, id, label, off = false) =>
@@ -120,13 +127,143 @@ window.PoolGuardUi = (() => {
     const accountCell = (key, label, content) => `<td data-account-column="${key}"${accountColumnVisible(key) ? '' : ' hidden'} data-label="${esc(label)}">${content}</td>`;
     const accountHeader = column => {
       const attrs = `data-account-column="${column.key}"${accountColumnVisible(column.key) ? '' : ' hidden'}`;
-      if (!column.hideable) return `<th ${attrs}>${column.head}</th>`;
-      return `<th ${attrs}><button type="button" class="pg-account-column-head" data-pg="account-hide-column" data-column="${column.key}" title="隐藏${esc(column.label)}" aria-label="隐藏${esc(column.label)}"><span>${column.head}</span>${icon('eye-off')}</button></th>`;
+      if (column.key === 'select') return `<th ${attrs}>${column.head}</th>`;
+      const sort = `<button type="button" class="pg-sort-button" data-pg="list-sort" data-list-tab="accounts" data-sort-key="${column.key}" title="按${esc(column.label)}排序">${column.head}${listSortIcon('accounts',column.key)}</button>`;
+      const hide = column.hideable ? `<button type="button" class="pg-account-column-head" data-pg="account-hide-column" data-column="${column.key}" title="隐藏${esc(column.label)}" aria-label="隐藏${esc(column.label)}">${icon('eye-off')}</button>` : '';
+      return `<th ${attrs}><div class="pg-list-head">${sort}${hide}</div></th>`;
     };
     const accountColumnMenu = () => `<div class="pg-account-column-control">${btn('account-columns','列设置','columns-3','secondary','aria-controls="pg-account-column-menu" aria-expanded="false"')}
       <div class="pg-account-column-menu" id="pg-account-column-menu" data-account-column-menu hidden><strong>显示列</strong>
         ${accountColumnDefs.filter(column => column.hideable).map(column => `<label class="checkline"><input type="checkbox" data-account-column-toggle="${column.key}"${checked(accountColumnVisible(column.key))}>${esc(column.label)}</label>`).join('')}
         <small>点击表头的隐藏图标可快速隐藏列</small></div></div>`;
+    const listPageSizes = [50, 100, 200, 500, 0];
+    const listNames = { accounts:'OAuth 账号', quota:'额度提醒', policy:'调度策略', quality:'质量巡检' };
+    const listSize = tab => Number(s.listSize?.[tab] ?? 50);
+    const listPage = tab => Number(s.listPage?.[tab] ?? 0);
+    const listPageCount = (tab, total) => {
+      const size = listSize(tab);
+      return size ? Math.max(1, Math.ceil(total / size)) : 1;
+    };
+    const listPageRows = (tab, rows) => {
+      const pages = listPageCount(tab, rows.length);
+      if (s.listPage[tab] >= pages) s.listPage[tab] = pages - 1;
+      const size = listSize(tab), page = listPage(tab);
+      return size ? rows.slice(page * size, page * size + size) : rows;
+    };
+    const compareListValues = (left, right) => {
+      const leftMissing = left == null || left === '';
+      const rightMissing = right == null || right === '';
+      if (leftMissing || rightMissing) return leftMissing === rightMissing ? 0 : leftMissing ? 1 : -1;
+      if (typeof left === 'number' || typeof right === 'number') {
+        const a = Number(left), b = Number(right);
+        if (Number.isFinite(a) && Number.isFinite(b)) return a - b;
+      }
+      return String(left).localeCompare(String(right), 'zh-Hans-CN', { numeric:true, sensitivity:'base' });
+    };
+    const listSortRows = (tab, rows, value) => {
+      const sort = s.listSort?.[tab] || { key:'name', dir:'asc' };
+      return rows.map((row, index) => ({ row, index })).sort((a, b) => {
+        const result = compareListValues(value(a.row, sort.key), value(b.row, sort.key));
+        return result ? (sort.dir === 'desc' ? -result : result) : a.index - b.index;
+      }).map(item => item.row);
+    };
+    const listSortIcon = (tab, key) => {
+      const sort = s.listSort?.[tab];
+      return sort?.key === key ? icon(sort.dir === 'asc' ? 'arrow-up' : 'arrow-down') : icon('arrow-up-down');
+    };
+    const listHeader = (tab, column) => {
+      const label = column.label || column.key;
+      const sort = column.sort === false ? '' : `<button type="button" class="pg-sort-button" data-pg="list-sort" data-list-tab="${tab}" data-sort-key="${column.key}" title="按${esc(label)}排序">${column.head || esc(label)}${listSortIcon(tab,column.key)}</button>`;
+      const bulk = column.bulk ? `<button type="button" class="pg-bulk-button" data-pg="list-bulk" data-list-tab="${tab}" data-list-key="${column.bulk}" title="批量设置${esc(label)}" aria-label="批量设置${esc(label)}">${icon('list-checks')}</button>` : '';
+      return `<th><div class="pg-list-head">${sort}${bulk}</div></th>`;
+    };
+    const listCell = (label, content) => `<td data-label="${esc(label)}">${content}</td>`;
+    const listPager = (tab, total) => {
+      const size = listSize(tab), page = listPage(tab), pages = listPageCount(tab,total);
+      const start = total && size ? page * size + 1 : total ? 1 : 0;
+      const end = total && size ? Math.min(total, (page + 1) * size) : total;
+      const range = size ? `显示 ${start}-${end} / 共 ${total} 条` : `单页全部 ${total} 条`;
+      return `<div class="pg-pager pg-list-pager"><span>${esc(range)} · 第 ${page + 1} / ${pages} 页</span>
+        <label>每页<select data-pg-list-size="${tab}" aria-label="${esc(listNames[tab])}每页条数">${listPageSizes.map(value => `<option value="${value}"${value === size ? ' selected' : ''}>${value || '全部'}</option>`).join('')}</select></label>
+        <div>${tool('list-prev','上一页','chevron-left',`data-list-tab="${tab}" ${disabled(!page)}`)}${tool('list-next','下一页','chevron-right',`data-list-tab="${tab}" ${disabled(page + 1 >= pages)}`)}</div></div>`;
+    };
+    const listTable = (tab, columns, rows, total, none = '暂无匹配记录') =>
+      `<div class="table-wrap pg-list-table"><table><thead><tr>${columns.map(column => listHeader(tab,column)).join('')}</tr></thead>
+        <tbody>${rows || `<tr><td colspan="${columns.length}" class="empty-row">${esc(none)}</td></tr>`}</tbody></table></div>${listPager(tab,total)}`;
+    const listBulkLabels = {
+      quota:{ quotaIds:'监控范围' }, policy:{ reserveIds:'冷备启用', tuneIds:'常开调优', lockedIds:'人工锁定' },
+      quality:{ 'probe.ids':'巡检授权' }
+    };
+    function bulkListCanApply(tab, row, key, checked) {
+      const a = row.account, m = row.member, p = row.policy, current = read(p,key) || [], selected = current.includes(row.id);
+      if (!a || !m) return false;
+      if (tab === 'quota') return memberInEverySelectedGroup(m);
+      if (tab === 'quality') {
+        if (selected) return true;
+        return memberInSelectedGroup(m) && a.direct && !a.shadow &&
+          (!a.shared || a.type === 'oauth' && a.groupIds?.length > 1) && !m.locked;
+      }
+      if (tab !== 'policy' || !memberInEverySelectedGroup(m)) return false;
+      if (key === 'lockedIds') return true;
+      if (selected) return true;
+      const off = !a.direct || a.shadow || a.shared && !(a.type === 'oauth' && a.groupIds?.length > 1);
+      if (off || !checked) return false;
+      if (key === 'reserveIds') return !a.schedulable && !p.tuneIds.includes(row.id);
+      if (key === 'tuneIds') return a.schedulable && !p.reserveIds.includes(row.id);
+      return false;
+    }
+    function applyBulkList(tab, key, scope, checked) {
+      if (!s.draft) s.draft = structuredClone(config());
+      const all = sortedListRows(tab), targets = scope === 'page' ? listPageRows(tab, all) : all;
+      let current = read(s.draft,key);
+      if (key === 'quotaIds' && current === null) {
+        if (checked) { toast('该范围当前已经是全部 OAuth 账号'); return; }
+        current = all.map(row => row.id);
+      }
+      const ids = targets.filter(row => bulkListCanApply(tab,row,key,checked)).map(row => row.id);
+      if (!ids.length) { toast('当前范围没有可修改的账号', 'error'); return; }
+      const values = new Set(current || []);
+      if (checked) ids.forEach(id => values.add(id)); else ids.forEach(id => values.delete(id));
+      const removeFrom = otherKey => {
+        const other = read(s.draft,otherKey);
+        if (Array.isArray(other)) write(s.draft,otherKey,other.filter(id => !ids.includes(id)));
+      };
+      if (checked && key === 'reserveIds') removeFrom('tuneIds');
+      if (checked && key === 'tuneIds') removeFrom('reserveIds');
+      write(s.draft,key,[...values]);
+      s.dirty=true; s.results=null; render();
+      toast(`已对${scope === 'page' ? '当前页' : '全部数据'}${checked ? '勾选' : '取消勾选'} ${ids.length} 个账号`);
+    }
+    function openBulkList(tab, key) {
+      const label = listBulkLabels[tab]?.[key] || key;
+      const all = sortedListRows(tab), pageRows = listPageRows(tab, all);
+      const dialog = document.createElement('dialog');
+      dialog.className = 'pg-bulk-dialog';
+      dialog.innerHTML = `<form method="dialog"><header><div><h2>批量设置${esc(label)}</h2><p>${esc(listNames[tab])} · 只处理当前已选分组中的账号</p></div><button type="button" class="icon-button" data-bulk-cancel title="关闭" aria-label="关闭">${icon('x')}</button></header>
+        <div class="pg-bulk-body"><p class="pg-bulk-note">全量数据指当前分组范围、筛选和账号类型下的全部 ${all.length} 条记录，不会修改列表之外的账号。</p>
+          <fieldset><legend>生效范围</legend><label><input type="radio" name="bulk-scope" value="page" checked>当前页（${pageRows.length} 条）</label><label><input type="radio" name="bulk-scope" value="all">全部数据（${all.length} 条）</label></fieldset>
+          <fieldset><legend>设置为</legend><label><input type="radio" name="bulk-value" value="on" checked>勾选</label><label><input type="radio" name="bulk-value" value="off">取消勾选</label></fieldset>
+          <p class="pg-bulk-count" data-bulk-count role="status"></p></div>
+          <footer><button type="button" class="button secondary" data-bulk-cancel>取消</button><button type="submit" class="button primary">${icon('check')}应用设置</button></footer></form>`;
+      const count = dialog.querySelector('[data-bulk-count]');
+      const updateCount = () => {
+        const scope = dialog.querySelector('[name="bulk-scope"]:checked').value;
+        const checked = dialog.querySelector('[name="bulk-value"]:checked').value === 'on';
+        const rows = scope === 'page' ? pageRows : all;
+        count.textContent = `当前选择可修改 ${rows.filter(row => bulkListCanApply(tab,row,key,checked)).length} 个账号`;
+      };
+      dialog.querySelectorAll('input').forEach(input => input.addEventListener('change',updateCount));
+      dialog.querySelectorAll('[data-bulk-cancel]').forEach(button => button.addEventListener('click',() => dialog.close()));
+      dialog.querySelector('form').addEventListener('submit',event => {
+        event.preventDefault();
+        applyBulkList(tab,key,dialog.querySelector('[name="bulk-scope"]:checked').value,
+          dialog.querySelector('[name="bulk-value"]:checked').value === 'on');
+        dialog.close();
+      });
+      dialog.addEventListener('click',event => { if (event.target === dialog) dialog.close(); });
+      dialog.addEventListener('close',() => dialog.remove(),{ once:true });
+      document.body.append(dialog); refreshIcons(); dialog.showModal(); updateCount();
+    }
     const groupOptions = () => data.reports.map(r => [r.id, r.name + ' #' + r.id]);
     const platformOptions = () => [...new Set((oauthOnlyTab() ? oauthGroups() : data.reports)
       .map(r => r.platform).filter(Boolean))].sort();
@@ -269,12 +406,73 @@ window.PoolGuardUi = (() => {
       return { matches, lookup };
     }
 
+    function listRowsFor(tab) {
+      if (tab === 'accounts') {
+        const projection = accountProjection();
+        return projection.matches.map(account => ({ id:account.id, account, member:projection.lookup.get(account.id) }));
+      }
+      if (tab === 'quota') {
+        const policyValue = draft();
+        return selectedOAuthMembers().filter(member => accounts.get(member.id)?.paid)
+          .map(member => ({ id:member.id, member, account:accounts.get(member.id), policy:policyValue }));
+      }
+      if (tab === 'policy') {
+        const policyValue = draft();
+        return selectedOAuthMembers().map(member => ({ id:member.id, member, account:accounts.get(member.id), policy:policyValue }));
+      }
+      if (tab === 'quality') {
+        const report = active(), policyValue = draft();
+        return selectedOAuthMembers().map(member => {
+          const source = groups.get(member.sourceGroupId) || report;
+          const qualityValue = member.quality, health = source?.health?.accounts?.[member.id];
+          return { id:member.id, member, account:accounts.get(member.id), policy:policyValue, quality:qualityValue,
+            health, fingerprint:qualityValue?.fingerprint };
+        });
+      }
+      return [];
+    }
+    function listSortValue(tab, row, key) {
+      const a = row.account, m = row.member, p = row.policy;
+      if (tab === 'accounts') {
+        const q = m?.readings, qualityValue = m?.quality, finance = a.finance || {};
+        return ({
+          name:a.name, platform:a.platform, status:a.revoked ? '已撤销' : a.status,
+          quota5h:q?.windows[0]?.left, quota7d:q?.windows[1]?.left,
+          pelican:qualityValue?.pelican?.firstMs, fingerprint:qualityValue?.fingerprint?.pass ? 1 : 0,
+          priority:a.priority, finance:finance.profit
+        })[key];
+      }
+      if (tab === 'quota') {
+        const q = m?.readings;
+        return ({ scope:p.quotaIds === null ? 1 : p.quotaIds.includes(a.id) ? 2 : 0, name:a.name,
+          status:a.revoked ? '已撤销' : a.status, quota5h:q?.windows[0]?.left, quota7d:q?.windows[1]?.left,
+          last:a.quota?.at })[key];
+      }
+      if (tab === 'policy') {
+        const qualityValue = m?.quality;
+        return ({ name:a.name, status:a.schedulable ? 1 : 0, priority:a.priority,
+          quality:qualityValue?.score, reserve:p.reserveIds.includes(a.id) ? 1 : 0,
+          tune:p.tuneIds.includes(a.id) ? 1 : 0, locked:p.lockedIds.includes(a.id) ? 1 : 0,
+          admission:m.lease ? 2 : m.reserved ? 1 : m.tune ? 0 : -1 })[key];
+      }
+      if (tab === 'quality') {
+        const q = row.quality;
+        return ({ probe:p.probe.ids.includes(a.id) ? 1 : 0, name:a.name,
+          requests:row.health?.failed ?? 0, pelican:q?.pelican?.firstMs,
+          fingerprint:row.fingerprint?.pass ? 1 : 0, quality:q?.score, last:q?.at })[key];
+      }
+      return null;
+    }
+    const sortedListRows = tab => listSortRows(tab, listRowsFor(tab), (row,key) => listSortValue(tab,row,key));
+
     function accountCount(projection = accountProjection()) {
       return projection.matches.length;
     }
 
     function accountTable(projection = accountProjection()) {
-      const { matches, lookup } = projection;
+      const rows = listSortRows('accounts', projection.matches.map(account => ({ id:account.id, account, member:projection.lookup.get(account.id) })),
+        (row,key) => listSortValue('accounts',row,key));
+      const visible = listPageRows('accounts', rows);
       const qualityCell = (value, kind) => {
         if (!value) return badge('未检测','amber');
         const passed = kind === 'pelican' ? value.verdict === 'normal' : value.pass;
@@ -282,8 +480,8 @@ window.PoolGuardUi = (() => {
           `<small>${esc(kind === 'pelican' ? ((value.firstMs ?? '未知') + ' ms') : (value.rounds?.at(-1)?.candidate || '未匹配'))}</small>`;
       };
       const money = value => value == null ? '待采集' : Number(value).toFixed(4);
-      const rows = matches.slice(s.page*50,s.page*50+50).map(a => {
-          const m = lookup.get(a.id), q = m?.readings, quality = m?.quality, f = a.finance || {};
+      const body = visible.map(row => {
+          const a = row.account, m = row.member, q = m?.readings, quality = m?.quality, f = a.finance || {};
           const inputValue = f.cost == null ? '' : String(f.cost);
           const charge = f.charge == null ? '待采集' : money(f.charge);
           const profit = f.profit == null ? '待录入成本' : money(f.profit);
@@ -300,8 +498,8 @@ window.PoolGuardUi = (() => {
             <small>用户扣费 ${charge}<br>利润 ${profit}<br>利润率 ${margin}</small>
           </div>`)}</tr>`;
         }).join('');
-      const body = rows || `<tr><td colspan="${accountColumnDefs.length}" class="empty-row">暂无匹配的 OAuth 账号</td></tr>`;
-      return `<div class="table-wrap account-table-wrap"><table class="account-table"><thead><tr>${accountColumnDefs.map(accountHeader).join('')}</tr></thead><tbody>${body}</tbody></table></div>` + pager(matches.length);
+      const html = body || `<tr><td colspan="${accountColumnDefs.length}" class="empty-row">暂无匹配的 OAuth 账号</td></tr>`;
+      return `<div class="table-wrap account-table-wrap"><table class="account-table"><thead><tr>${accountColumnDefs.map(accountHeader).join('')}</tr></thead><tbody>${html}</tbody></table></div>` + listPager('accounts', rows.length);
     }
 
     async function saveAccountCost(input) {
@@ -360,8 +558,19 @@ window.PoolGuardUi = (() => {
     const channelLink = () => btn('channels','管理渠道与分时提醒','settings-2');
     function quotaForm() {
       const p = draft(), r = active(), q = p.quota || data.global.quota;
-      const list = selectedOAuthMembers().filter(m=>accounts.get(m.id).paid);
-      const selected = list.filter(m=>p.quotaIds===null || p.quotaIds.includes(m.id));
+      const rows = sortedListRows('quota'), visible = listPageRows('quota', rows);
+      const selected = rows.filter(row=>p.quotaIds===null || p.quotaIds.includes(row.id));
+      const columns = [
+        { key:'scope', label:'监控范围', bulk:'quotaIds' }, { key:'name', label:'账号' },
+        { key:'status', label:'当前状态' }, { key:'quota5h', label:'5h 剩余' },
+        { key:'quota7d', label:'7d 剩余' }, { key:'last', label:'最近采样' }
+      ];
+      const body = visible.map(row => {
+        const a = row.account, m = row.member, editable = memberInEverySelectedGroup(m);
+        return `<tr>${listCell('监控范围',p.quotaIds===null ? badge('全部') : multi('quotaIds',a.id,'#' + a.id,!editable))}
+          ${listCell('账号',`${nameCell(a)}<small>分组：${esc(memberGroups(m))}${editable ? '' : ' · 仅该分组'}</small>`)}${listCell('当前状态',assigned(m,a))}
+          ${listCell('5h 剩余',meter(m.readings?.windows[0]))}${listCell('7d 剩余',meter(m.readings?.windows[1]))}${listCell('最近采样',date(a.quota?.at))}</tr>`;
+      }).join('');
       return demoHead('额度提醒','勾选多个分组时合并展示全部 OAuth 账号并自动去重；每个账号独立判断 5h、7d、积分和重置时间。',btn('save','保存额度规则','save','primary',disabled(!hasPendingChanges()))) +
         demoPanel('额度提醒规则','额度提醒只记录和通知，不直接启用冷备账号。',`<div class="pg-demo-form-block">${picker()}<div class="pg-filters">${check('quotaEnabled','本组额度提醒')}
         ${nullable('quota','提醒阈值','继承全站阈值','本组自定义')}
@@ -371,15 +580,10 @@ window.PoolGuardUi = (() => {
         <div class="pg-filters">${nullable('channelIds','本组路由','继承全站渠道','仅指定渠道')}
           ${badge(data.global.send && data.global.categories.includes('quota') && p.quotaEnabled && p.enabled ? '已允许投递' : '当前仅记录','blue')}</div>
         ${channels(p.channelIds,p.channelIds===null)}
-        ${heading('OAuth 账号',badge(`范围 ${selected.length} / ${list.length} · ${selectedGroupIds().length} 个分组`))}
-        ${table(['监控范围','账号','当前状态','5h 剩余','7d 剩余','最近采样'],list.map(m=>{
-          const a = accounts.get(m.id), editable = memberInEverySelectedGroup(m);
-          return `<tr><td>${p.quotaIds===null ? badge('全部') : multi('quotaIds',a.id,'#' + a.id,!editable)}</td>
-            <td>${nameCell(a)}<small>分组：${esc(memberGroups(m))}${editable ? '' : ' · 仅该分组'}</small></td><td>${assigned(m,a)}</td><td>${meter(m.readings?.windows[0])}</td><td>${meter(m.readings?.windows[1])}</td>
-            <td>${date(a.quota?.at)}</td></tr>`;
-        }).join(''),'本组没有可识别的 OAuth 账号')}
+        ${heading('OAuth 账号',badge(`范围 ${selected.length} / ${rows.length} · ${selectedGroupIds().length} 个分组`))}
+        ${listTable('quota',columns,body,rows.length,'本组没有可识别的 OAuth 账号')}
         ${heading('消息预览',badge('不投递','blue'))}
-        <div class="pg-preview">${quotaPreview(selected,q)}</div></div>`);
+        <div class="pg-preview">${quotaPreview(selected.map(row => row.member),q)}</div></div>`);
     }
 
     function quotaPreview(list,q) {
@@ -415,22 +619,31 @@ window.PoolGuardUi = (() => {
 
     function policyForm() {
       const r = active(), p = draft();
-      const list = selectedOAuthMembers();
+      const rows = sortedListRows('policy'), visible = listPageRows('policy', rows);
+      const columns = [
+        { key:'name', label:'账号' }, { key:'status', label:'调度状态' }, { key:'priority', label:'优先级' },
+        { key:'quality', label:'质量' }, { key:'reserve', label:'冷备启用', bulk:'reserveIds' },
+        { key:'tune', label:'常开调优', bulk:'tuneIds' }, { key:'locked', label:'人工锁定', bulk:'lockedIds' },
+        { key:'admission', label:'当前准入 / 托管' }
+      ];
+      const body = visible.map(row => {
+        const m = row.member, a = row.account, editable = memberInEverySelectedGroup(m);
+        const off = !editable || !a.direct || a.shadow || a.shared && !(a.type === 'oauth' && a.groupIds?.length > 1);
+        return `<tr>${listCell('账号',`${nameCell(a)}<small>分组：${esc(memberGroups(m))}</small>`)}${listCell('调度状态',assigned(m,a))}
+          ${listCell('优先级',a.priority)}${listCell('质量',quality(m.quality))}
+          ${listCell('冷备启用',multi('reserveIds',m.id,'可启用',!p.reserveIds.includes(m.id) && (off || a.schedulable || p.tuneIds.includes(m.id))))}
+          ${listCell('常开调优',multi('tuneIds',m.id,'可调优',!p.tuneIds.includes(m.id) && (off || !a.schedulable || p.reserveIds.includes(m.id))))}
+          ${listCell('人工锁定',multi('lockedIds',m.id,'锁定',!editable))}
+          ${listCell('当前准入 / 托管',m.lease ? badge(m.lease.conflict ? '待核实' : '已托管',m.lease.conflict?'red':'blue') + ' ' +
+            btn('release','人工接管','lock-keyhole','secondary',`data-id="${m.id}" ${disabled(hasPendingChanges())}`) :
+            esc(m.reserved ? m.skip || '合格冷备' : m.tune ? m.tuneSkip || '可调优' : off ? (editable ? a.shared ? '共享或影子' : '仅观测' : '仅该分组') : '未授权') + `<small>分组：${esc(memberGroups(m))}</small>`)}</tr>`;
+      }).join('');
       return demoHead('调度策略','勾选多个分组时合并展示全部 OAuth 账号并自动去重；跨组 OAuth 的调度开关按账号级同步全部绑定分组。',`${btn('trial','模拟当前策略','play')}${btn('save','保存策略','save','primary',disabled(!hasPendingChanges()))}`) +
         demoPanel('分组调度策略','配置范围、质量门槛、故障触发和恢复条件。',`<div class="pg-demo-form-block"><div class="pg-filters">${picker()}${model()}${select('mode','执行方式',Object.entries(modes),p.mode)}
         ${check('enabled','分组监控')}${btn('trial','试算当前策略','play')}</div>
         ${recommendation(r)}
         ${heading('账号授权',jump('quality',s.group,'质量巡检'))}
-        ${table(['账号','调度状态','优先级','质量','冷备启用','常开调优','人工锁定','当前准入 / 托管'],list.map(m=>{
-          const a=accounts.get(m.id), editable=memberInEverySelectedGroup(m), off=!editable || !a.direct || a.shadow || a.shared && !(a.type === 'oauth' && a.groupIds?.length > 1);
-          return `<tr><td>${nameCell(a)}<small>分组：${esc(memberGroups(m))}</small></td><td>${assigned(m,a)}</td><td>${a.priority}</td><td>${quality(m.quality)}</td>
-            <td>${multi('reserveIds',m.id,'可启用',!p.reserveIds.includes(m.id) && (off || a.schedulable || p.tuneIds.includes(m.id)))}</td>
-            <td>${multi('tuneIds',m.id,'可调优',!p.tuneIds.includes(m.id) && (off || !a.schedulable || p.reserveIds.includes(m.id)))}</td>
-            <td>${multi('lockedIds',m.id,'锁定',!editable)}</td>
-            <td>${m.lease ? badge(m.lease.conflict ? '待核实' : '已托管',m.lease.conflict?'red':'blue') + ' ' +
-              btn('release','人工接管','lock-keyhole','secondary',`data-id="${m.id}" ${disabled(hasPendingChanges())}`) :
-              esc(m.reserved ? m.skip || '合格冷备' : m.tune ? m.tuneSkip || '可调优' : off ? (editable ? a.shared ? '共享或影子' : '仅观测' : '仅该分组') : '未授权')}<small>分组：${esc(memberGroups(m))}</small></td></tr>`;
-        }).join(''))}
+        ${listTable('policy',columns,body,rows.length,'本组没有可识别的 OAuth 账号')}
         ${heading('故障触发与恢复')}${triggers()}
         ${heading('供应商与优先级')}
         <div class="pg-fields">${select('currency','供应商币种',['USD','CNY','HKD','EUR','JPY'].map(k=>[k,k]),p.currency)}
@@ -440,9 +653,25 @@ window.PoolGuardUi = (() => {
 
     function qualityForm() {
       const r = active(), p = draft(), q = p.probe;
-      const list = selectedOAuthMembers();
+      const rows = sortedListRows('quality'), visible = listPageRows('quality', rows);
       const available = data.status.detector && data.global.probe && !data.global.frozen && data.current;
       const count = Number(q.pelican) + (q.fingerprint ? 3*q.rounds : 0);
+      const columns = [
+        { key:'probe', label:'巡检授权', bulk:'probe.ids' }, { key:'name', label:'账号' },
+        { key:'requests', label:'业务请求 / 失败' }, { key:'pelican', label:'鹈鹕 / 首字' },
+        { key:'fingerprint', label:'指纹候选 / 轮数' }, { key:'quality', label:'质量准入' },
+        { key:'last', label:'最近巡检' }
+      ];
+      const body = visible.map(row => {
+        const a = row.account, m = row.member, v = row.quality, fp = row.fingerprint, editable = memberInSelectedGroup(m);
+        return `<tr>${listCell('巡检授权',multi('probe.ids',a.id,'巡检',!editable || !q.ids.includes(a.id) && (!a.direct || a.shadow || a.shared && !(a.type === 'oauth' && a.groupIds?.length > 1) || m.locked)))}
+          ${listCell('账号',`${nameCell(a)}<small>分组：${esc(memberGroups(m))}${editable ? '' : ' · 仅该分组'}</small>`)}
+          ${listCell('业务请求 / 失败',row.health ? row.health.total+' / '+row.health.failed : '无样本')}
+          ${listCell('鹈鹕 / 首字',v?.pelican ? (v.pelican.verdict==='normal'?'通过':'异常')+' / '+ (v.pelican.firstMs ?? '未知')+' ms' : '未检测')}
+          ${listCell('指纹候选 / 轮数',fp ? badge(fp.pass?'候选相符':'未通过',fp.pass?'green':'red') + '<small>' + esc((fp.rounds.at(-1)?.candidate || '未知')+' · '+fp.rounds.length+' 轮') + '</small>' : '未检测')}
+          ${listCell('质量准入',!editable ? badge('仅展示') : a.shadow || !a.direct || a.shared && !(a.type === 'oauth' && a.groupIds?.length > 1) ? badge('仅观测') : quality(v))}
+          ${listCell('最近巡检',`${date(v?.at)}<small>${esc(v?.source || '')}</small>`)}</tr>`;
+      }).join('');
       return demoHead('质量巡检','勾选多个分组时合并展示全部 OAuth 账号并自动去重；鹈鹕与指纹检测结果分别记录。',`${btn('probe','检测选中账号','play','primary',disabled(!available || !q.ids.length || hasPendingChanges()))}${btn('save','保存巡检计划','save','secondary',disabled(!hasPendingChanges()))}`) +
         demoPanel('质量巡检计划',data.global.autoDisableQuality
           ? '质量证据会影响调度准入；明确巡检不通过的已开启账号会按全站设置自动关闭调度。'
@@ -458,25 +687,15 @@ window.PoolGuardUi = (() => {
         ${badge('单号预留 ' + count + ' 次目标请求','blue')}${badge('今日已用 ' + data.status.spent + ' 次目标请求 · 不限额','blue')}</div>
         ${note('已取消全站与单组日请求预算限制；质量巡检只受账号范围、间隔、暂停时段和服务可用性约束。','blue')}
         <div class="pg-fields">${field('probe.intervalMinutes','轮询间隔 · 分钟',5,1440)}
-        ${field('probe.timeoutSeconds','任务超时 · 秒',15,300)}
-        ${field('probe.maxAgeHours','证据时效 · 小时',1,168)}
+        ${field('probe.timeoutSeconds','任务超时 · 秒',15)}
+        ${field('probe.maxAgeMinutes','证据时效 · 分钟',0,10080)}
         ${q.pelican ? field('probe.minPelican','最低鹈鹕样本',1,5) : ''}
         ${q.fingerprint ? field('probe.rounds','指纹轮数 · 每轮 3 次',1,10) : ''}
         <label>暂停开始 · 北京时间<input type="time" data-field="probe.quietStart" value="${esc(q.quietStart || '')}"></label>
         <label>暂停结束 · 北京时间<input type="time" data-field="probe.quietEnd" value="${esc(q.quietEnd || '')}"></label></div>
         ${heading('定向巡检范围',badge('已选 ' + q.ids.length + ' 个 · ' + selectedGroupIds().length + ' 个分组'))}
         ${q.enabled && !q.ids.length ? note('已开启定时轮询，但尚未选择账号；请在下方勾选至少一个 OAuth 账号后再保存。','amber') : ''}
-        ${table(['巡检授权','账号','业务请求 / 失败','鹈鹕 / 首字','指纹候选 / 轮数','质量准入','最近巡检'],list.map(m=>{
-          const a=accounts.get(m.id), source=groups.get(m.sourceGroupId) || r, v=m.quality, t=source.health?.accounts?.[m.id], fp=v?.fingerprint;
-          const editable=memberInSelectedGroup(m);
-          return `<tr><td>${multi('probe.ids',a.id,'巡检',!editable || !q.ids.includes(a.id) && (!a.direct || a.shadow || a.shared && !(a.type === 'oauth' && a.groupIds?.length > 1) || m.locked))}</td>
-            <td>${nameCell(a)}<small>分组：${esc(memberGroups(m))}${editable ? '' : ' · 仅该分组'}</small></td><td>${t ? t.total+' / '+t.failed : '无样本'}</td>
-            <td>${v?.pelican ? (v.pelican.verdict==='normal'?'通过':'异常')+' / '+ (v.pelican.firstMs ?? '未知')+' ms' : '未检测'}</td>
-            <td>${fp ? badge(fp.pass?'候选相符':'未通过',fp.pass?'green':'red') + '<small>' +
-              esc((fp.rounds.at(-1)?.candidate || '未知')+' · '+fp.rounds.length+' 轮') + '</small>' : '未检测'}</td>
-            <td>${!editable ? badge('仅展示') : a.shadow || !a.direct || a.shared && !(a.type === 'oauth' && a.groupIds?.length > 1)
-              ? badge('仅观测') : quality(v)}</td><td>${date(v?.at)}<small>${esc(v?.source || '')}</small></td></tr>`;
-        }).join(''))}
+        ${listTable('quality',columns,body,rows.length,'本组没有可识别的 OAuth 账号')}
         ${heading('最近巡检')}
         ${table(['时间','账号','预留请求','指纹库 · SDK / 参考版本','结论'],data.jobs.filter(j=>j.gid===r.id).slice(0,10).map(j =>
             `<tr><td>${date(j.at)}</td><td>#${j.aid}</td><td>${j.cost}</td><td title="${esc(j.library || '')}">${esc(j.library?.slice(0,25) || '未使用')}</td>
@@ -613,6 +832,7 @@ window.PoolGuardUi = (() => {
       }
       s.topic='';
       s.page=0;
+      if (s.listPage[tab] != null) s.listPage[tab]=0;
       render();
       window.scrollTo({ top:0, behavior:'auto' });
     }
@@ -705,7 +925,17 @@ window.PoolGuardUi = (() => {
       restrict(next.reserveIds, kept => { next.reserveIds = kept; });
       restrict(next.tuneIds, kept => { next.tuneIds = kept; });
       restrict(next.lockedIds, kept => { next.lockedIds = kept; });
+      const probeIdsBefore = next.probe.ids.length;
       restrict(next.probe.ids, kept => { next.probe.ids = kept; });
+      // The table is a union across selected groups. If the active plan has
+      // accounts that do not exist in a target group, filtering can leave that
+      // group's probe range empty. Keep the server invariant (enabled polling
+      // must have at least one account) by disabling polling for that group;
+      // an actually empty user selection still fails validation as before.
+      if (next.probe.enabled && probeIdsBefore && !next.probe.ids.length) {
+        next.probe.enabled = false;
+        filtered = true;
+      }
       return { value:next, filtered };
     }
     async function save() {
@@ -729,7 +959,7 @@ window.PoolGuardUi = (() => {
           const result = await post('settings',{ kind:'group', groupId, value:scoped.value },'PUT');
           if (data) data.revision = result.revision;
         }
-        if (filtered) toast('已按各分组账号范围保存，未属于对应分组的账号设置已忽略');
+        if (filtered) toast('已按各分组账号范围保存；未属于对应分组的账号设置已忽略，没有巡检账号的分组已关闭定时轮询');
       }
       discard();
       if (global) toast('号池维护配置已保存');
@@ -781,7 +1011,7 @@ window.PoolGuardUi = (() => {
         if (s.group && !valid.has(s.group)) s.group = s.selectedGroups[0] || data.reports.find(r => valid.has(r.id))?.id || '';
         s.selectedScopes = s.selectedScopes.filter(id => valid.has(id));
         s.scope = s.selectedScopes.length === 1 ? s.selectedScopes[0] : '';
-        s.page = 0; render(); return;
+        s.page = 0; if (s.listPage[s.tab] != null) s.listPage[s.tab] = 0; render(); return;
       }
       if (key==='group-all' || key==='group-none') {
         if (!allowLeave()) return;
@@ -793,18 +1023,29 @@ window.PoolGuardUi = (() => {
           s.draft=structuredClone(policy(s.group));
           s.selectionDirty=true;
         }
-        s.page = 0; render(); return;
+        s.page = 0; if (s.listPage[s.tab] != null) s.listPage[s.tab] = 0; render(); return;
       }
       if (key==='account-bulk-enable' || key==='account-bulk-disable') {
         const targetGroup = [...s.selectedAccounts].map(accountId => accounts.get(accountId)?.groupIds || []).flat().find(groupId => groups.has(groupId)) || s.group;
         toast((key==='account-bulk-enable' ? '已载入启用调度审核' : '已载入关闭调度审核') + '，请在调度策略中确认后保存');
         return changeView('policy', targetGroup);
       }
+      if (key==='list-sort') {
+        const tab = b.dataset.listTab, sortKey = b.dataset.sortKey, current = s.listSort[tab] || { key:sortKey, dir:'asc' };
+        s.listSort[tab] = current.key === sortKey ? { key:sortKey, dir:current.dir === 'asc' ? 'desc' : 'asc' } : { key:sortKey, dir:'asc' };
+        s.listPage[tab]=0; render(); return;
+      }
+      if (key==='list-bulk') { openBulkList(b.dataset.listTab,b.dataset.listKey); return; }
+      if (key==='list-prev' || key==='list-next') {
+        const tab = b.dataset.listTab, pages = listPageCount(tab,sortedListRows(tab).length);
+        s.listPage[tab] = Math.max(0,Math.min(pages - 1,listPage(tab) + (key === 'list-prev' ? -1 : 1)));
+        render(); return;
+      }
       if (key==='global') return changeView('global');
       if (key==='back') return changeView(s.back || 'overview');
       if (key==='channels') return openChannels();
       if (key==='filter') { s.filter=s.filter===b.dataset.key?'all':b.dataset.key; render(); return; }
-      if (key==='account-filter') { s.accountFilter=b.dataset.filter || 'all'; s.page=0; render(); return; }
+      if (key==='account-filter') { s.accountFilter=b.dataset.filter || 'all'; s.listPage.accounts=0; render(); return; }
       if (key==='account-columns') {
         const menu=root.querySelector('[data-account-column-menu]');
         if (menu) {
@@ -842,6 +1083,13 @@ window.PoolGuardUi = (() => {
     });
 
     function update(target) {
+      if (target.dataset.pgListSize) {
+        const tab = target.dataset.pgListSize;
+        s.listSize[tab] = Number(target.value);
+        s.listPage[tab] = 0;
+        render();
+        return;
+      }
       if (target.dataset.accountToggle) {
         const id = target.dataset.accountToggle;
         s.selectedAccounts = target.checked ? [...new Set([...s.selectedAccounts, id])] : s.selectedAccounts.filter(item => item !== id);
@@ -881,7 +1129,7 @@ window.PoolGuardUi = (() => {
         return;
       }
       if (target.hasAttribute('data-search')) {
-        s.search=target.value; s.page=0;
+        s.search=target.value; s.page=0; s.listPage.accounts=0;
         root.querySelector('[data-account-table]').innerHTML=accountTable(); refreshIcons(); return;
       }
       const { field, list, nullable:modeKey, filter, sim }=target.dataset;
@@ -890,7 +1138,7 @@ window.PoolGuardUi = (() => {
           if (!allowLeave()) { target.value=s.group; return; }
           discard();
         }
-        s[filter]=target.value; s.page=0; s.results=null; render(); return;
+        s[filter]=target.value; s.page=0; if (s.listPage[s.tab] != null) s.listPage[s.tab]=0; s.results=null; render(); return;
       }
       if (sim) { s[sim]=Number(target.value); s.results=null; return; }
       if (!field && !list && !modeKey) return;

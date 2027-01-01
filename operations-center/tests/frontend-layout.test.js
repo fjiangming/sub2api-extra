@@ -52,8 +52,17 @@ test('pool maintenance keeps the operations shell and uses the demo interaction 
   const qualityStart = poolUi.indexOf('function qualityForm()');
   const globalStart = poolUi.indexOf('function globalForm()');
   const qualityUi = poolUi.slice(qualityStart, globalStart);
-  assert.match(qualityUi, /const editable=memberInSelectedGroup\(m\)/);
+  assert.match(qualityUi, /editable\s*=\s*memberInSelectedGroup\(m\)/);
   assert.doesNotMatch(qualityUi, /memberInEverySelectedGroup\(m\)/);
+  assert.match(poolUi, /listPageSizes = \[50, 100, 200, 500, 0\]/);
+  assert.match(poolUi, /data-pg-list-size/);
+  assert.match(poolUi, /data-pg="list-sort"/);
+  assert.match(poolUi, /data-pg="list-bulk"/);
+  assert.match(poolUi, /function openBulkList\(tab, key\)/);
+  assert.match(poolUi, /if \(next\.probe\.enabled && probeIdsBefore && !next\.probe\.ids\.length\)/);
+  assert.match(poolUi, /field\('probe\.timeoutSeconds','任务超时 · 秒',15\)/);
+  assert.match(poolUi, /field\('probe\.maxAgeMinutes','证据时效 · 分钟',0,10080\)/);
+  assert.doesNotMatch(poolUi, /probe\.maxAgeHours|证据时效 · 小时/);
   assert.match(poolUi, /function validateForm\(\)/);
   assert.match(poolUi, /invalid\?\.focus\(\)/);
   assert.match(poolUi, /已取消全站与单组日请求预算限制/);

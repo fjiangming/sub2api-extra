@@ -18,7 +18,7 @@ const jobSchema = z.object({
   platform: z.string().trim().regex(/^[a-zA-Z0-9_.:-]{1,40}$/).default('openai'),
   version: z.string().datetime({ offset: true }), pelican: z.boolean(), fingerprint: z.boolean(),
   prompt: z.string().trim().min(5).max(4000), rounds: z.number().int().min(1).max(10),
-  timeoutSeconds: z.number().int().min(15).max(300)
+  timeoutSeconds: z.number().int().min(15)
 }).strict().refine(v => v.pelican || v.fingerprint);
 const mac = (secret, values) => crypto.createHmac('sha256', secret).update(JSON.stringify(values)).digest('hex');
 const normalize = value => reviewUrl(value).href.replace(/\/+$/, '');

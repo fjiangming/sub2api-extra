@@ -5,7 +5,7 @@ const assert = require('node:assert/strict');
 const { randomUUID } = require('node:crypto');
 const { EventEmitter } = require('node:events');
 const Database = require('better-sqlite3');
-const { AccountQuality, mac } = require('../src/account-quality');
+const { AccountQuality, mac, jobSchema } = require('../src/account-quality');
 const { accountQualityConfig } = require('../src/config');
 const { publicAddress } = require('../src/review-http');
 
@@ -81,6 +81,10 @@ test('account quality is absent by default; grants are exact, time limited, TLS 
     assert.throws(()=>accountQualityConfig({...env,POOL_GUARD_DETECTOR_GRANTS:JSON.stringify([{...rule,...patch}])}));
   }
   assert.equal(publicAddress('127.0.0.1'),false);
+});
+
+test('account quality accepts task timeouts longer than five minutes', () => {
+  assert.equal(jobSchema.safeParse(job({ timeoutSeconds: 301 })).success, true);
 });
 
 test('OAuth grants omit URLs and require a separate Provider Monitor token', () => {
