@@ -18,7 +18,7 @@ const jobSchema = z.object({
   platform: z.string().trim().regex(/^[a-zA-Z0-9_.:-]{1,40}$/).default('openai'),
   version: z.string().datetime({ offset: true }), pelican: z.boolean(), fingerprint: z.boolean(),
   prompt: z.string().trim().min(5).max(4000), rounds: z.number().int().min(1).max(10),
-  timeoutSeconds: z.number().int().min(15)
+  timeoutSeconds: z.number().int().min(15).max(86400)
 }).strict().refine(v => v.pelican || v.fingerprint);
 const mac = (secret, values) => crypto.createHmac('sha256', secret).update(JSON.stringify(values)).digest('hex');
 const normalize = value => reviewUrl(value).href.replace(/\/+$/, '');
@@ -46,7 +46,8 @@ const oauthAccountSql = `SELECT a.id::text AS id,
   FROM public.accounts a JOIN public.account_groups ag ON ag.account_id=a.id
   JOIN public.groups g ON g.id=ag.group_id
   WHERE a.id=$1::bigint AND ag.group_id=$2::bigint
-    AND a.updated_at=$3::timestamptz AND a.platform=$4
+    AND (a.updated_at=$3::timestamptz OR (a.updated_at>$3::timestamptz AND a.last_used_at IS NOT NULL AND a.last_used_at>=$3::timestamptz))
+    AND a.platform=$4
     AND a.type='oauth' AND a.status='active' AND a.deleted_at IS NULL
     AND a.concurrency>0 AND a.parent_account_id IS NULL
     AND g.deleted_at IS NULL AND g.status='active'
@@ -132,7 +133,11 @@ class AccountQuality {
       const used = this.db.prepare('SELECT sum(cost) AS n FROM account_quality_spend WHERE account_id=? AND at>=?')
         .get(job.accountId, day).n || 0;
       const cost = Number(job.pelican) + (job.fingerprint ? job.rounds * 3 : 0);
-      assert(used + cost <= grant.dailyBudget);
+      if (grant.dailyBudget > 0 && used + cost > grant.dailyBudget) {
+        const error = new Error('QUALITY_DAILY_BUDGET_EXCEEDED');
+        error.code = 'QUALITY_DAILY_BUDGET_EXCEEDED';
+        throw error;
+      }
       this.db.prepare('INSERT INTO account_quality_spend VALUES(?,?,?,?)').run(job.id, job.accountId, at, cost);
     }).immediate();
   }
@@ -141,11 +146,13 @@ class AccountQuality {
     const api = normalize(target.reviewer);
     await this.resolve(reviewUrl(api), signal);
     if (target.oauth) {
+      const stepTimeoutSeconds = job.timeoutSeconds > 120 ? Math.min(3600, job.timeoutSeconds) : null;
       const sampled = await this.oauthProbe.probe({
         requestId: crypto.randomUUID(), sessionId: job.id, accountId: job.accountId, groupId: job.groupId,
         platform: target.platform, model: job.model, version: target.version,
-        prompt: job.prompt, purpose: 'pelican'
-      }, signal);
+        prompt: job.prompt, purpose: 'pelican',
+        ...(stepTimeoutSeconds ? { timeoutSeconds: stepTimeoutSeconds } : {})
+      }, signal, { timeoutMs: Math.min(3600000, Math.max(120000, job.timeoutSeconds * 1000)) });
       assert(sampled.responseText && sampled.responseText.length <= 524288);
       const body = manxueHtmlBody(sampled.responseText);
       let data = await this.json(api, { signal, method: 'POST', body, taskKey: 'guard-' + job.id + '-classify' });
@@ -229,11 +236,13 @@ class AccountQuality {
         const challenges = sdk.generateChallenges(3);
         const outputs = [];
         for (const challenge of challenges) {
+          const stepTimeoutSeconds = job.timeoutSeconds > 120 ? Math.min(3600, job.timeoutSeconds) : null;
           const sampled = await this.oauthProbe.probe({
             requestId: crypto.randomUUID(), sessionId: job.id, accountId: job.accountId, groupId: job.groupId,
             platform: target.platform, model: job.model, version: target.version,
-            prompt: challenge.prompt, purpose: 'fingerprint'
-          }, signal);
+            prompt: challenge.prompt, purpose: 'fingerprint',
+            ...(stepTimeoutSeconds ? { timeoutSeconds: stepTimeoutSeconds } : {})
+          }, signal, { timeoutMs: Math.min(3600000, Math.max(120000, job.timeoutSeconds * 1000)) });
           assert(sampled.responseText && sampled.responseText.length <= 524288);
           outputs.push({ text: sampled.responseText, expected_count: challenge.expected_count });
         }
@@ -292,10 +301,13 @@ class AccountQuality {
         // the operations center must be able to distinguish a revoked OAuth
         // token from an ordinary failed quality run without receiving a URL,
         // response body, or credential.
-        const code = error?.code === 'OAUTH_TOKEN_REVOKED' ? error.code : 'QUALITY_UNVERIFIED';
+        const code = ['OAUTH_TOKEN_REVOKED', 'QUALITY_DAILY_BUDGET_EXCEEDED'].includes(error?.code)
+          ? error.code : 'QUALITY_UNVERIFIED';
         const message = code === 'OAUTH_TOKEN_REVOKED'
           ? 'OAuth 账号收到上游 401，Token 可能已撤销'
-          : '定向质量检测未验证';
+          : code === 'QUALITY_DAILY_BUDGET_EXCEEDED'
+            ? '降智检测端单号日预算已达上限'
+            : '定向质量检测未验证';
         res.status(409).json({ error: 'QUALITY_UNVERIFIED', code, message });
       }
     } finally {

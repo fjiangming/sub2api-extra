@@ -36,15 +36,16 @@ async function run() {
       const field=key=>root.locator(`[data-field="${key}"]`);
       const select=(key,value)=>root.locator(`[data-filter="${key}"]`).selectOption(value);
       const group=(id)=>root.locator(`[data-group-choice="group"][value="${id}"]`);
-      const save=async ()=>{
+      const save=async ({ confirm=false }={})=>{
         const pending=page.waitForResponse(r=>r.url().endsWith('/api/pool-guard/settings'));
         await button('save').click();
+        if (confirm) await page.locator('[data-pg-confirm-dialog] [data-confirm-ok]').click();
         const result=await pending;
         assert.equal(result.status(),200,await result.text());
-        await page.locator('#pg-root:not([inert]) [data-pg="save"]:disabled').waitFor();
+        await page.locator('#pg-root:not([inert]) [data-pg="save"]:disabled').first().waitFor();
       };
       await page.goto(origin+'/preview');
-      await root.locator('.pg-kpis').waitFor();
+      await root.locator('.metric-grid').waitFor();
       assert.equal(await page.locator('.module-tab').count(),18);
       await shot('overview');
       await tab('accounts');
@@ -91,8 +92,7 @@ async function run() {
       assert.ok(await root.locator('[data-list=channelIds][value=b]').isChecked());
       await tab('policy');
       await field('model').fill('gpt-test');
-      await root.locator('[data-list=reserveIds][value="1104"]').check();
-      assert.equal(await root.locator('[data-list=reserveIds][value="1106"]').isDisabled(),true);
+      await root.locator('[data-list=lockedIds][value="1101"]').check();
       await shot('policy');
       await button('trial').click();
       await root.getByText('试算结果').waitFor();
@@ -103,9 +103,21 @@ async function run() {
       await button('strategy').click();
       await save();
       await tab('quality');
-      await root.locator('[data-list="probe.ids"][value="1104"]').check();
-      await save();
+      await group('12').check();
+      await field('model').fill('gpt-test');
+      await root.locator('[data-field="probe.enabled"]').check();
+      await root.locator('[data-list="probe.ids"][value="1102"]').check();
+      await root.locator('[data-list="probe.ids"][value="1201"]').check();
+      await save({ confirm:true });
+      assert.equal(await root.locator('[data-list="probe.ids"][value="1102"]').isChecked(),true);
+      assert.equal(await root.locator('[data-list="probe.ids"][value="1201"]').isChecked(),true);
+      assert.equal(await root.locator('[data-field="probe.enabled"]').isChecked(),true);
+      await button('group-none').click();
+      await root.getByText('请先勾选至少一个维护分组').waitFor();
+      await group('11').check();
       await shot('quality');
+      await tab('quota');
+      assert.equal(await field('quota.low5h').inputValue(),'17');
       await tab('audit');
       await shot('audit');
       await button('global').click();
@@ -117,7 +129,8 @@ async function run() {
       console.log(width+'px passed');
       await page.close();
       const f=preview.fixture;
-      await f.save({channelIds:null,quota:null,reserveIds:[],probe:f.cfg().groups['11']?{...f.cfg().groups['11'].probe,ids:[]}:{}},'11');
+      await f.save({channelIds:null,quota:null,reserveIds:[],lockedIds:[],model:'',probe:f.cfg().groups['11']?{...f.cfg().groups['11'].probe,enabled:false,ids:[]}:{}},'11');
+      await f.save({channelIds:null,quota:null,reserveIds:[],lockedIds:[],model:'',probe:f.cfg().groups['12']?{...f.cfg().groups['12'].probe,enabled:false,ids:[]}:{}},'12');
       stateReset(f.state.channels.find(c=>c.id==='b'));
     }
   } catch(error) { console.error(errors); throw error; }

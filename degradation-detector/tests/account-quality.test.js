@@ -299,3 +299,51 @@ test('one missing sample, another candidate, unknown HTML verdict and echoed cre
   assert.equal((await call(job({fingerprint:false}))).code,409);
   assert.equal(state.calls.length,count);
 });
+
+test('OAuth daily budget can be disabled with 0, over-budget returns explicit code, and long timeout forwards timeoutSeconds', async t => {
+  const unlimited = accountQualityConfig({
+    ...env, POOL_GUARD_DETECTOR_GRANTS: '[]', POOL_GUARD_DETECTOR_OAUTH_ALL: 'true',
+    POOL_GUARD_DETECTOR_OAUTH_DAILY_BUDGET: '0', POOL_GUARD_PROVIDER_MONITOR_TOKEN: 'p'.repeat(48)
+  });
+  assert.equal(unlimited.oauthDailyBudget, 0);
+
+  const db = new Database(':memory:');
+  t.after(() => db.close());
+  const oauthRule = { accountId: '8', groupId: '10', model: 'gpt-test', type: 'oauth', platform: 'openai',
+    methods: ['pelican'], expires: '2026-12-31T00:00:00Z', dailyBudget: 1 };
+  const calls = [];
+  const runtime = {
+    store: { db },
+    config: { accountQuality: accountQualityConfig({ ...env,
+      POOL_GUARD_DETECTOR_GRANTS: JSON.stringify([oauthRule]),
+      POOL_GUARD_PROVIDER_MONITOR_TOKEN: 'p'.repeat(48) }) },
+    providerStore: { configuration: () => ({ providers: { manxue: { enabled: true, api_url: 'https://review.invalid/tasks' } } }),
+      throttled: () => false },
+    groupMetrics: { pool: { query: async () => ({ rows: [] }) } },
+    fingerprintData: { status: () => ({}) }
+  };
+  const runner = new AccountQuality(runtime, {
+    now: () => at, sleep: async () => {}, resolve: async () => {},
+    json: async () => ({ id: 'r1', status: 'succeeded', benchmark: 'html', assessment: { quality: 'normal' } }),
+    oauthProbe: { configured: () => true, probe: async (input, _signal, options) => {
+      calls.push({ input, options });
+      return { responseText: '<html>ok</html>', firstTokenMs: 10, durationMs: 20 };
+    } }
+  });
+  t.after(() => runner.close());
+
+  const first = job({ accountType: 'oauth', platform: 'openai', pelican: true, fingerprint: false,
+    version: '2026-12-30T00:00:00.000Z', timeoutSeconds: 600 });
+  const res1 = Object.assign(new EventEmitter(), { code: 200, set(){}, status(n){this.code=n;return this;}, json(d){this.data=d;} });
+  await runner.handle({ get: () => mac(env.POOL_GUARD_DETECTOR_TOKEN, first), body: first }, res1);
+  assert.equal(res1.code, 200);
+  assert.equal(calls[0].input.timeoutSeconds, 600);
+  assert.equal(calls[0].options.timeoutMs, 600000);
+
+  const second = job({ accountType: 'oauth', platform: 'openai', pelican: true, fingerprint: false,
+    version: '2026-12-30T00:00:00.000Z', timeoutSeconds: 60 });
+  const res2 = Object.assign(new EventEmitter(), { code: 200, set(){}, status(n){this.code=n;return this;}, json(d){this.data=d;} });
+  await runner.handle({ get: () => mac(env.POOL_GUARD_DETECTOR_TOKEN, second), body: second }, res2);
+  assert.equal(res2.code, 409);
+  assert.equal(res2.data.code, 'QUALITY_DAILY_BUDGET_EXCEEDED');
+});

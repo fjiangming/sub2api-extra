@@ -6,7 +6,7 @@ const { routes, event } = require('./alerts');
 
 const names = { enable: '启用冷备', tune: '优先级调优', restore: '回收冷备', revert: '撤回调优', disable: '关闭调度' };
 const field = kind => ['enable', 'restore', 'disable'].includes(kind) ? 'schedulable' : 'priority';
-const isSharedOAuth = account => Boolean(account?.type === 'oauth' && account.shared && !account.shadow &&
+const isSharedOAuth = account => Boolean(account?.type === 'oauth' && account.shared && !account.shadow && !account.hasChildren &&
   Array.isArray(account.groupIds) && account.groupIds.length > 1);
 const scopeFor = (account, kind) => isSharedOAuth(account) && ['enable', 'restore', 'disable'].includes(kind) ? 'account' : 'group';
 const fixed = value => String(value).replace(/\.(\d{1,6})Z$/, (_, digits) => '.' + digits.padEnd(6, '0') + 'Z')
@@ -28,7 +28,7 @@ class ConditionalWriter {
     if (!['enable', 'restore', 'tune', 'revert', 'disable'].includes(kind)) return false;
     const o = this.config.poolGuard;
     const accountScope = scope === 'account' && ['enable', 'restore', 'disable'].includes(kind);
-    if (o.oauthAll && account?.type === 'oauth' && !account.shadow && account.groupIds?.includes(gid) &&
+    if (o.oauthAll && account?.type === 'oauth' && !account.shadow && !account.hasChildren && account.groupIds?.includes(gid) &&
       (!account.shared || accountScope && account.groupIds.length > 1)) return true;
     // An explicit group grant cannot silently become an all-groups grant. Shared
     // OAuth accounts only enter the account-scoped path through oauthAll.
@@ -222,11 +222,14 @@ class GuardActions {
     const account = frame.accounts.find(a => a.id === plan.id);
     const score = frame.quality[plan.id];
     const parent = frame.leases[plan.id]?.actionId || null;
-    const expected = parent ? this.store.activeActions(site).find(a => a.actionId === parent)?.stamp :
-      this.store.jobs(site).find(j => j.id === score?.jobId)?.result?.stamp;
+    const parentAction = parent ? this.store.activeActions(site).find(a => a.actionId === parent) : null;
+    const sourceJob = !parent && score?.jobId ? this.store.jobs(site).find(j => j.id === score.jobId) : null;
+    const expected = parent ? parentAction?.stamp : sourceJob?.result?.stamp;
+    const originGroupId = parent ? parentAction?.gid : sourceJob?.gid;
+    const inspectGroupId = originGroupId && account.groupIds?.includes(originGroupId) ? originGroupId : gid;
     let validation;
     try {
-      validation = await this.detector.requestJob('inspect', randomUUID(), account, gid, cfg.global, frame.policy,
+      validation = await this.detector.requestJob('inspect', randomUUID(), account, inspectGroupId, cfg.global, frame.policy,
         AbortSignal.timeout(6000));
     } catch { fail('无法复核账号或指纹版本，未发起变更'); }
     check();

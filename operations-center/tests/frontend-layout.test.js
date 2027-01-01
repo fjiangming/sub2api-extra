@@ -49,6 +49,8 @@ test('pool maintenance keeps the operations shell and uses the demo interaction 
   assert.match(poolUi, /memberInEverySelectedGroup/);
   assert.match(poolUi, /const memberInSelectedGroup = member => selectedGroupIds\(\)\.some/);
   assert.match(poolUi, /groupValueForSave/);
+  assert.match(poolUi, /已将合并账号列表按所属分组分别保存/);
+  assert.doesNotMatch(poolUi, /未属于对应分组的账号设置已忽略/);
   const qualityStart = poolUi.indexOf('function qualityForm()');
   const globalStart = poolUi.indexOf('function globalForm()');
   const qualityUi = poolUi.slice(qualityStart, globalStart);
@@ -65,6 +67,13 @@ test('pool maintenance keeps the operations shell and uses the demo interaction 
   assert.doesNotMatch(poolUi, /probe\.maxAgeHours|证据时效 · 小时/);
   assert.match(poolUi, /function validateForm\(\)/);
   assert.match(poolUi, /invalid\?\.focus\(\)/);
+  assert.match(poolUi, /mergedGroupConfig/);
+  assert.match(poolUi, /confirmDialog/);
+  assert.match(poolUi, /kind:'groups'/);
+  assert.match(poolUi, /simDraft/);
+  assert.match(poolUi, /eventMatchesPlatform/);
+  assert.match(poolUi, /canTuneAccount/);
+  assert.match(html, /pool-guard-ui\.js\?v=20270102-pool-guard-fix-1/);
   assert.match(poolUi, /已取消全站与单组日请求预算限制/);
   assert.match(poolUi, /已取消每分钟变更上限、24 小时变更上限/);
   assert.doesNotMatch(poolUi, /field\('probe\.dailyBudget'/);

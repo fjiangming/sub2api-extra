@@ -18,7 +18,8 @@ const requestSchema = z.object({
   model,
   version: z.string().trim().min(1).max(100),
   prompt: z.string().trim().min(5).max(12000),
-  purpose: z.enum(['pelican', 'fingerprint'])
+  purpose: z.enum(['pelican', 'fingerprint']),
+  timeoutSeconds: z.number().int().min(15).max(3600).optional()
 }).strict().superRefine((value, context) => {
   if (!Number.isFinite(Date.parse(value.version))) {
     context.addIssue({ code: 'custom', path: ['version'], message: '账号版本无效' });
@@ -76,7 +77,7 @@ class PoolGuardOAuthProbeService {
     this.enabled = this.secret.length >= 32;
     this.maxConcurrency = Math.max(1, Math.min(20, Number(config.poolGuardProbeMaxConcurrency || 2)));
     this.cooldownMs = Math.max(0, Math.min(3600000, Number(config.poolGuardProbeCooldownMs || 15000)));
-    this.timeoutMs = Math.max(5000, Math.min(300000, Number(config.poolGuardProbeTimeoutMs || 120000)));
+    this.timeoutMs = Math.max(5000, Math.min(3600000, Number(config.poolGuardProbeTimeoutMs || 120000)));
     this.maxResponseChars = Math.max(1024, Math.min(524288, Number(config.poolGuardProbeMaxResponseChars || 262144)));
     this.clockSkewMs = Math.max(5000, Math.min(300000, Number(config.poolGuardProbeClockSkewMs || 30000)));
     this.active = 0;
@@ -162,7 +163,12 @@ class PoolGuardOAuthProbeService {
       throw new AppError('POOL_GUARD_GROUP_MISMATCH', '账号不属于目标分组', { status: 403 });
     }
     const actualVersion = metadata.updatedAt || row.last_seen_at;
-    if (!actualVersion || Date.parse(actualVersion) !== Date.parse(expectedVersion)) {
+    const actualTs = Date.parse(actualVersion);
+    const expectedTs = Date.parse(expectedVersion);
+    // Reject stale caller snapshots (expected < cached catalog version), while
+    // allowing fresher real-time database snapshots when Provider Monitor's
+    // periodic catalog sync lags behind recent account traffic.
+    if (!actualVersion || !Number.isFinite(actualTs) || !Number.isFinite(expectedTs) || expectedTs < actualTs) {
       throw new AppError('POOL_GUARD_ACCOUNT_CHANGED', '账号目录已变化，请重新读取后再检测', { status: 409 });
     }
     return {
@@ -183,10 +189,13 @@ class PoolGuardOAuthProbeService {
     let errorCode = null;
     let errorMessage = null;
     let upstreamStatus = null;
+    const timeoutMs = request.timeoutSeconds
+      ? Math.max(5000, Math.min(3600000, request.timeoutSeconds * 1000))
+      : this.timeoutMs;
     try {
       await this.sub2api.sse(`/api/v1/admin/accounts/${encodeURIComponent(request.accountId)}/test`, {
         method: 'POST',
-        timeoutMs: this.timeoutMs,
+        timeoutMs,
         body: { model_id: request.model, prompt: request.prompt, mode: '' },
         onEvent: event => {
           if (event?.type === 'test_start' && event.model) remoteModel = String(event.model).slice(0, 200);

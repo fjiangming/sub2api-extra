@@ -31,7 +31,7 @@ class PoolGuardOAuthProbeClient {
   constructor(options = {}, { fetchImpl = globalThis.fetch, now = Date.now, nonce = () => crypto.randomUUID() } = {}) {
     this.url = String(options.url || '').replace(/\/+$/, '');
     this.token = String(options.token || '').trim();
-    this.timeoutMs = Math.max(5000, Math.min(300000, Number(options.timeoutMs || 120000)));
+    this.timeoutMs = Math.max(5000, Math.min(3600000, Number(options.timeoutMs || 120000)));
     this.fetch = fetchImpl;
     this.now = now;
     this.nonce = nonce;
@@ -39,14 +39,15 @@ class PoolGuardOAuthProbeClient {
 
   configured() { return Boolean(this.url && this.token.length >= 32); }
 
-  async probe(input, signal) {
+  async probe(input, signal, options = {}) {
     if (!this.configured()) throw new AppError('POOL_GUARD_PROVIDER_NOT_CONFIGURED', 'OAuth 检测代理未配置', { status: 503 });
     const body = { ...input };
     const timestamp = this.now();
     const nonce = String(this.nonce()).replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 128);
     if (nonce.length < 16) throw new AppError('POOL_GUARD_PROVIDER_NONCE', 'OAuth 检测请求随机数无效', { status: 503 });
+    const timeoutMs = Math.max(5000, Math.min(3600000, Number(options.timeoutMs || this.timeoutMs)));
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), this.timeoutMs);
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
     const abort = () => controller.abort();
     signal?.addEventListener('abort', abort, { once: true });
     try {

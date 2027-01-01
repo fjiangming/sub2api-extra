@@ -20,8 +20,8 @@ function validateMembers(value, existing, frame) {
     const ids = name === 'probe' ? value.probe.ids : value[name];
     for (const id of ids) {
       const a = map.get(id);
-      const crossGroupOAuth = a?.type === 'oauth' && a.shared && a.groupIds?.length > 1;
-      if (!a || a.shadow || a.shared && (!crossGroupOAuth || name === 'tuneIds') || !a.direct) {
+      const crossGroupOAuth = a?.type === 'oauth' && a.shared && !a.hasChildren && a.groupIds?.length > 1;
+      if (!a || a.shadow || a.hasChildren || a.shared && (!crossGroupOAuth || name === 'tuneIds') || !a.direct) {
         fail('账号 #' + id + ' 不是可全局控制的 OAuth，或不是独立、可定向的本组 Key');
       }
       if (name === 'reserveIds' && a.schedulable && !existing.reserveIds.includes(id)) fail('仅可新增已关闭调度的冷备');
@@ -59,6 +59,7 @@ class PoolGuardService {
       notifications: this.notifications, now, isCurrent, latest: gid => this.current.get(gid), onFinish,
       probing: () => Boolean(this.quality?.pending) });
     this.pendingOAuth401 = [];
+    this.blockedGroups = new Map();
     this.changeSite();
   }
 
@@ -68,6 +69,7 @@ class PoolGuardService {
     this.quality.cancel();
     this.signals.reset();
     this.actions.tickets.clear();
+    this.blockedGroups?.clear();
     this.current = new Map();
     this.wallets = null;
     this.inventory = null;
@@ -182,7 +184,7 @@ class PoolGuardService {
       const policy = policies[group.id] = cfg.groups[group.id] || fallback;
       const health = traffic.group(group.id, policy);
       const groupAccounts = group.ids.map(id => accounts.get(id)).filter(Boolean);
-      const sharedIds = new Set(groupAccounts.filter(a => a.type === 'oauth' && a.shared && a.groupIds?.length > 1)
+      const sharedIds = new Set(groupAccounts.filter(a => a.type === 'oauth' && a.shared && !a.hasChildren && a.groupIds?.length > 1)
         .map(a => a.id));
       const quality = qualityView(jobs, group.id, global, policy, health, now, sharedIds);
       const frame = { group, now, policy, health, quality, revision: cfg.revision, leases: leases[group.id] || {},
@@ -239,8 +241,13 @@ class PoolGuardService {
       // verification gate. A newly queued alert is otherwise still `pending`
       // when an automatic action checks the most recent channel receipt.
       await this.notifications.drain(site);
-      const target = reports.find(r => r.proposal && policies[r.id].mode === 'auto' &&
+      const nowMs = this.now();
+      const candidates = reports.filter(r => r.proposal && policies[r.id].mode === 'auto' &&
         ['enable', 'tune', 'disable'].includes(r.plan?.kind));
+      const target = candidates.find(r => {
+        const blocked = this.blockedGroups.get(r.id);
+        return !blocked || nowMs - blocked.at >= 300000;
+      }) || candidates[0];
       if (target) this.actions.apply(site, cfg, target.id, target.proposal).catch(error => this.recordBlock(site, target, error));
     }
     if (!this.actions.pending) this.quality.next(site, cfg, frames);
@@ -281,8 +288,10 @@ class PoolGuardService {
     if (this.stopping || site !== this.source.scope()) return;
     const reason = error instanceof AppError ? error.message : '执行前检查未通过';
     const key = report.id + ':' + reason;
-    if (this.lastBlock?.key === key && this.now() - this.lastBlock.at < 300000) return;
-    this.lastBlock = { key, at: this.now() };
+    const now = this.now();
+    this.blockedGroups.set(report.id, { key, at: now });
+    if (this.lastBlock?.key === key && now - this.lastBlock.at < 300000) return;
+    this.lastBlock = { key, at: now };
     const cfg = this.store.config(site);
     this.store.atomic(() => this.store.append(site, { ...event('action', 'P2', '自动变更受阻', reason,
       report.id, report.plan.id), channelIds: routes(cfg.global, null, 'action') }));
@@ -332,13 +341,84 @@ class PoolGuardService {
       events: this.store.events(site) };
   }
 
+  async memberFrame(gid, cfg) {
+    const existing = this.current.get(gid)?.frame;
+    if (existing && existing.revision === cfg.revision && !this.lastError) return existing;
+    if (this.lastError) fail('未取得当前策略的新鲜快照，请刷新');
+    let inventory = this.inventory;
+    if (!inventory) {
+      try {
+        inventory = await this.source.snapshot();
+        if (this.source.scope() === this.site) this.inventory = inventory;
+      } catch {
+        fail('分组不在当前主站，或尚无有效采样');
+      }
+    }
+    const group = inventory.groups.find(row => row.id === gid);
+    if (!group) fail('分组不在当前主站，或尚无有效采样');
+    const byId = new Map(inventory.accounts.map(row => [row.id, row]));
+    return { group, accounts: group.ids.map(id => byId.get(id)).filter(Boolean) };
+  }
+
+  shouldCancelProbe(input, updated) {
+    const running = this.quality.currentJob;
+    if (!running) return false;
+    if (input.kind === 'global') {
+      const g = updated.global;
+      const p = updated.groups[running.gid] || groupSchema.parse({});
+      return g.frozen || !g.enabled || !g.probe || profile(g, p) !== running.profile;
+    }
+    const touched = input.kind === 'groups'
+      ? input.items.some(item => item.groupId === running.gid)
+      : input.groupId === running.gid;
+    if (!touched) return false;
+    const p = updated.groups[running.gid] || groupSchema.parse({});
+    return !p.enabled || !p.probe.ids.includes(running.aid) || profile(updated.global, p) !== running.profile;
+  }
+
   async save(body, actor) {
     const site = this.changeSite();
     const input = parse(saveSchema, body);
     const cfg = this.store.config(site, input);
+    if (input.kind === 'groups') {
+      const frames = new Map();
+      const newlySelectedChannels = new Set();
+      for (const item of input.items) {
+        const old = cfg.groups[item.groupId] || groupSchema.parse({});
+        const frame = await this.memberFrame(item.groupId, cfg);
+        validateMembers(item.value, old, frame);
+        frames.set(item.groupId, frame);
+        for (const id of item.value.channelIds || []) {
+          if (!old.channelIds?.includes(id)) newlySelectedChannels.add(id);
+        }
+      }
+      if (newlySelectedChannels.size) {
+        const directory = await this.notifications.channels();
+        if (!directory.available || [...newlySelectedChannels].some(id =>
+          !directory.items.some(row => row.id === id && row.enabled))) {
+          fail('新选择的渠道不可用，请刷新目录并检查集成授权');
+        }
+      }
+      if (this.stopping || this.source.scope() !== site) fail();
+      const versionsByGroup = new Map();
+      for (const item of input.items) {
+        const frame = frames.get(item.groupId);
+        versionsByGroup.set(item.groupId, new Map((frame?.accounts || [])
+          .filter(a => item.value.reserveIds.includes(a.id)).map(a => [a.id, a.version])));
+      }
+      const updated = this.store.saveGroups(site, input, label(actor), versionsByGroup);
+      this.actions.tickets.clear();
+      this.blockedGroups.clear();
+      if (this.shouldCancelProbe(input, updated)) this.quality.cancel();
+      if (this.pending) await this.pending;
+      if (updated.global.enabled) await this.scan();
+      this.schedule(updated.global.pollSeconds * 1000);
+      return { revision: updated.revision };
+    }
     const old = input.kind === 'global' ? cfg.global : cfg.groups[input.groupId] || groupSchema.parse({});
     const v = input.value;
-    if (input.kind === 'group') validateMembers(v, old, this.currentFrame(input.groupId, cfg));
+    const frame = input.kind === 'group' ? await this.memberFrame(input.groupId, cfg) : null;
+    if (input.kind === 'group') validateMembers(v, old, frame);
     if (input.kind === 'global' && v.oauth401AccountIds !== null) {
       const oauth = new Set((this.inventory?.accounts || []).filter(a => a.type === 'oauth' && !a.shadow).map(a => a.id));
       if (v.oauth401AccountIds.some(id => !oauth.has(id))) fail('OAuth 401提醒范围包含不存在或非 OAuth 账号');
@@ -353,13 +433,14 @@ class PoolGuardService {
         !directory.items.some(row => row.id === id && row.enabled))) fail('新选择的渠道不可用，请刷新目录并检查集成授权');
     }
     if (this.stopping || this.source.scope() !== site) fail();
-    const versions = input.kind === 'group' ? new Map((this.current.get(input.groupId)?.frame.accounts || [])
+    const versions = input.kind === 'group' ? new Map((frame?.accounts || [])
       .filter(a => v.reserveIds.includes(a.id)).map(a => [a.id, a.version])) : new Map();
     const updated = this.store.save(site, input, label(actor), versions);
     this.actions.tickets.clear();
-    this.quality.cancel();
+    this.blockedGroups.clear();
+    if (this.shouldCancelProbe(input, updated)) this.quality.cancel();
     if (this.pending) await this.pending;
-    await this.scan();
+    if (updated.global.enabled) await this.scan();
     this.schedule(updated.global.pollSeconds * 1000);
     return { revision: updated.revision };
   }
@@ -367,8 +448,14 @@ class PoolGuardService {
   async setAccountCost(body, actor) {
     const site = this.changeSite();
     const input = parse(accountCostSchema, body);
-    this.store.config(site, input);
-    if (!this.inventory) await this.scan();
+    const cfg = this.store.config(site, input);
+    if (!this.inventory) {
+      if (cfg.global.enabled) await this.scan();
+      else {
+        try { this.inventory = await this.source.snapshot(); }
+        catch { fail('尚未采集主站账号目录，无法录入购买成本'); }
+      }
+    }
     const account = this.inventory?.accounts.find(row => row.id === input.accountId);
     if (!account || account.type !== 'oauth') fail('仅支持已采集的 OAuth 账号录入购买成本');
     let cost;
@@ -380,7 +467,19 @@ class PoolGuardService {
           null, input.accountId), actor: label(actor)
       });
     });
-    await this.scan();
+    if (cfg.global.enabled) {
+      await this.scan();
+    } else {
+      let noteCost = null;
+      if (cost == null) {
+        const refreshed = await this.source.snapshot().catch(() => null);
+        const match = refreshed?.accounts.find(row => row.id === input.accountId);
+        if (match?.finance?.costSource === 'account_notes') noteCost = match.finance.cost;
+      }
+      const effectiveCost = cost == null ? noteCost : cost;
+      const source = cost == null ? (noteCost == null ? null : 'account_notes') : 'manual';
+      account.finance = purchaseFinance(account.finance, effectiveCost, source);
+    }
     const updated = this.inventory?.accounts.find(row => row.id === input.accountId);
     return { accountId: input.accountId, finance: updated?.finance || purchaseFinance(null, cost) };
   }

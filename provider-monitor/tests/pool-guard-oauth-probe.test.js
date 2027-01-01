@@ -140,3 +140,11 @@ test('the same Fingerpoint session may take multiple samples, other sessions res
   await assert.rejects(f.service.probe(input({ sessionId: randomUUID() })), { code: 'POOL_GUARD_PROBE_COOLDOWN' });
   assert.equal(f.calls.length, 3);
 });
+
+test('OAuth probe accepts fresher database snapshots than periodic catalog sync and honors per-request timeoutSeconds', async t => {
+  const f = fixture(t, { cooldownMs: 0 });
+  const fresher = '2026-12-29T23:59:30.000Z';
+  const result = await f.service.probe(input({ version: fresher, timeoutSeconds: 450 }));
+  assert.equal(result.status, 'succeeded');
+  assert.equal(f.calls[0].options.timeoutMs, 450000);
+});

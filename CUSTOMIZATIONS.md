@@ -1,5 +1,26 @@
 # 个性化功能维护台账
 
+## 2027-01-02 号池维护质量巡检保存与全链路异常修复
+
+全面评审并修复运营中心号池维护页面及跨服务质量探测链路的多项功能缺陷，根治质量巡检多分组保存失败、回显重置、跨页覆盖、CSP 内联样式拦截及跨服务探测失败问题。
+
+- `operations-center/src/services/pool-guard/{settings,service,source,quality,actions,policy}.js`、`src/pool-guard-store.js`：新增分组原子批量保存 `kind: 'groups'`，避免多组保存触发 30 次/分限流与重复扫表；旧分组配置读取补齐默认值；允许全站采集暂停时保存分组与更新购买成本；`maxAgeMinutes=0` 语义修正为不按时间过期；动态按任务超时判断在途巡检过期，不再在 330 秒强杀长任务；无关配置保存不再强杀在途巡检；跨组 OAuth `inspect` 按证据来源分组复核避免 `stamp` 误失效；修复自动执行队头阻塞、401 刷屏挤掉非 401 审计记录、含子号母号口径与 `usage_logs` 数值型 `user_id` 索引过滤。
+- `degradation-detector/src/{account-quality,pool-guard-oauth-client,config,server}.js`、`provider-monitor/src/services/pool-guard-oauth-probe.js`：放宽长超时 HTTP 与探测代理透传；允许活跃 OAuth 账号在正常业务流量推进 `last_used_at`/`updated_at` 或 Provider Monitor 周期同步滞后时继续完成质量探测（仍拒绝过期快照）；支持 `POOL_GUARD_DETECTOR_OAUTH_DAILY_BUDGET=0` 取消预算上限并透传明确的超限错误码 `QUALITY_DAILY_BUDGET_EXCEEDED`。
+- `operations-center/public/{pool-guard-ui.js,pool-guard.css,index.html}`：多选分组回显改用并集配置，保存改按当前页签作用域局部合并并走单次批量保存；新增内置 `<dialog>` 确认弹窗替换受限 iframe 下易静默失败的原生 `window.confirm`；补全目标模型必填联动、隐藏字段兜底、`<input type="time">` 监听、跨组 OAuth 禁止调优、清空分组防白屏死锁、切换平台清空草稿、模拟回放独立演练状态、总览/审计平台筛选、OAuth 账号分组筛选/搜索计数/批量载入策略/列设置菜单/跨组质量保留及窄屏布局修复；移除全部内联 `style` 消除严格 CSP 违规并递增静态资源版本号。
+- `operations-center/tests/{pool-guard,frontend-layout}.test.js`、`scripts/pool-guard-browser-check.cjs`、`degradation-detector/tests/account-quality.test.js`、`provider-monitor/tests/pool-guard-oauth-probe.test.js`、`operations-center/docs/pool-guard.md`：同步文档并补齐前后端、跨服务单元测试与四分辨率 Playwright 真实浏览器端到端回归检查。
+
+验证：`npm run check:pool-guard`、三端 64 项专项单元测试、`degradation-detector/tests/config.test.js` 与 1440/1060/390/320px Playwright 浏览器检查全部通过（零控制台错误、零 CSP 违规、零横向溢出）。
+
+## 2027-01-01 质量巡检多分组全选按归属拆分保存
+
+质量巡检页多选分组时，账号列表按所选分组展示 OAuth 账号并集；全选后保存会将每个账号自动写入其实际绑定的每个分组。正常的跨分组合并不再提示“账号被忽略”；只有某个分组过滤后没有可巡检账号时，才提示并关闭该分组定时轮询。
+
+- `operations-center/public/pool-guard-ui.js`：为多分组质量巡检保存增加按归属拆分的成功提示，并区分自动关闭定时轮询的分组。
+- `operations-center/docs/pool-guard.md`：补充多分组巡检范围的合并与拆分规则。
+- `operations-center/tests/frontend-layout.test.js`：校验新的保存提示并防止旧的误导文案回归。
+
+验证：前端布局测试和 `node --check public/pool-guard-ui.js` 通过；未更新服务器。
+
 ## 2027-01-01 号池维护成本读取主站备注默认值
 
 OAuth 账号购买成本优先使用运营中心本地覆盖值；本地没有覆盖时自动解析主站账号备注中的金额，支持纯金额和“购买成本：金额”格式。清除本地成本后会恢复备注默认值，用户扣费、利润和利润率继续动态计算。

@@ -24,6 +24,32 @@ function migrateQualityAge(data) {
   }
 }
 
+function normalizeGroupDefaults(data) {
+  const defaults = groupSchema.parse({});
+  for (const [gid, group] of Object.entries(data.groups || {})) {
+    if (!group || typeof group !== 'object') continue;
+    const probe = group.probe && typeof group.probe === 'object' ? group.probe : {};
+    data.groups[gid] = {
+      ...defaults,
+      ...group,
+      probe: { ...defaults.probe, ...probe }
+    };
+  }
+}
+
+function activeJobTimeoutMs(cfg, gid = null) {
+  if (gid) {
+    const seconds = Number(cfg?.groups?.[gid]?.probe?.timeoutSeconds);
+    return Math.max(330000, Number.isFinite(seconds) ? (seconds + 60) * 1000 : 330000);
+  }
+  let maxSeconds = 120;
+  for (const group of Object.values(cfg?.groups || {})) {
+    const seconds = Number(group?.probe?.timeoutSeconds);
+    if (Number.isFinite(seconds) && seconds > maxSeconds) maxSeconds = seconds;
+  }
+  return Math.max(330000, (maxSeconds + 60) * 1000);
+}
+
 class PoolGuardStore {
   constructor(directory, { now = Date.now } = {}) {
     this.directory = directory;
@@ -78,6 +104,7 @@ class PoolGuardStore {
     if (guard && (guard.scope !== row.scope || guard.revision !== row.revision)) fail();
     const data = JSON.parse(row.config);
     migrateQualityAge(data);
+    normalizeGroupDefaults(data);
     // Older installations predate per-request OAuth 401 alerts. Keep their
     // existing policy while making the new default explicit on read.
     data.global = { ...globalSchema.parse({}), ...data.global };
@@ -121,6 +148,44 @@ class PoolGuardStore {
         .run(JSON.stringify({ global: cfg.global, groups: cfg.groups }), site);
       this.append(site, { category: 'config', level: '记录', title: command.kind === 'freeze' ? '全站冻结' : '保障策略已更新',
         groupId: id || null, actor, message: `${id ? '分组 #' + id : '全站'} · v${cfg.revision + 1} · ${changed.join('、') || '参数未变'}` });
+      return this.config(site);
+    });
+  }
+
+  saveGroups(site, command, actor, versionsByGroup = new Map()) {
+    return this.atomic(() => {
+      const cfg = this.config(site, command);
+      const runtime = this.runtime(site);
+      const summary = [];
+      for (const item of command.items) {
+        const id = item.groupId;
+        const old = cfg.groups[id] || groupSchema.parse({});
+        const value = item.value;
+        const versions = versionsByGroup.get(id) || new Map();
+        cfg.groups[id] = value;
+        const newlySelected = value.reserveIds.filter(aid => !old.reserveIds.includes(aid));
+        for (const aid of old.reserveIds) if (!value.reserveIds.includes(aid)) {
+          this.db.prepare('DELETE FROM pg_reserve_consent WHERE site=? AND gid=? AND aid=?').run(site, id, aid);
+        }
+        for (const aid of newlySelected) {
+          if (!versions.get(aid)) fail('冷备账号版本未确认');
+          this.pinReserve(site, id, aid, versions.get(aid));
+        }
+        if ((!old.quotaEnabled && value.quotaEnabled) || (!old.enabled && value.enabled)) {
+          for (const key of Object.keys(runtime.latches || {})) if (key.startsWith('g:' + id + ':')) delete runtime.latches[key];
+        }
+        delete runtime.memory?.[id];
+        const changed = Object.keys(value).filter(k => JSON.stringify(old[k]) !== JSON.stringify(value[k]));
+        if (changed.length) summary.push(`#${id}(${changed.join('、')})`);
+      }
+      this.runtime(site, runtime);
+      this.db.prepare('UPDATE pg_settings SET revision=revision+1,config=? WHERE site=?')
+        .run(JSON.stringify({ global: cfg.global, groups: cfg.groups }), site);
+      this.append(site, {
+        category: 'config', level: '记录', title: '批量保障策略已更新',
+        groupId: command.items.length === 1 ? command.items[0].groupId : null, actor,
+        message: `${command.items.length} 个分组 · v${cfg.revision + 1} · ${summary.slice(0, 20).join('；') || '参数未变'}${summary.length > 20 ? ' 等' : ''}`
+      });
       return this.config(site);
     });
   }
@@ -185,8 +250,13 @@ class PoolGuardStore {
     });
   }
 
-  events(site, limit = 120) {
-    const events = this.db.prepare('SELECT * FROM pg_event WHERE site=? ORDER BY id DESC LIMIT ?').all(site, limit);
+  events(site, limit = 200) {
+    const recent = this.db.prepare('SELECT * FROM pg_event WHERE site=? ORDER BY id DESC LIMIT ?').all(site, limit);
+    const pinned = this.db.prepare(`SELECT * FROM pg_event WHERE site=?
+      AND COALESCE(json_extract(data,'$.perRequest'), 0) != 1 ORDER BY id DESC LIMIT 100`).all(site);
+    const byId = new Map();
+    for (const row of [...recent, ...pinned]) byId.set(row.id, row);
+    const events = [...byId.values()].sort((a, b) => b.id - a.id);
     if (!events.length) return [];
     const deliveries = this.db.prepare(`SELECT event_id,channel,name,status,attempts,reason,next_at AS nextAt
       FROM pg_delivery WHERE site=? AND event_id >= ? ORDER BY event_id DESC`).all(site, events.at(-1).id);
@@ -264,9 +334,9 @@ class PoolGuardStore {
 
   startJob(site, cfg, { id, gid, aid, at, cost, profile }) {
     this.atomic(() => {
-      this.config(site, cfg);
-      const active = this.db.prepare('SELECT 1 FROM pg_job WHERE site=? AND result IS NULL AND at>?').get(site, at - 330000);
-      if (active) fail('已有巡检任务正在执行');
+      const current = this.config(site, cfg);
+      const pending = this.db.prepare('SELECT gid,at FROM pg_job WHERE site=? AND result IS NULL').all(site);
+      if (pending.some(row => at - row.at < activeJobTimeoutMs(current, row.gid))) fail('已有巡检任务正在执行');
       this.db.prepare('INSERT INTO pg_job VALUES(?,?,?,?,?,?,?,NULL)').run(id, site, gid, aid, at, cost, profile);
     });
   }
@@ -325,10 +395,15 @@ class PoolGuardStore {
   prune(site) {
     const now = this.now();
     this.atomic(() => {
+      const current = this.config(site);
       this.db.prepare('DELETE FROM pg_frame WHERE site=? AND at<?').run(site, now - 86400000);
       this.db.prepare('DELETE FROM pg_frame WHERE id IN (SELECT id FROM pg_frame WHERE site=? ORDER BY at DESC LIMIT -1 OFFSET 3000)').run(site);
-      this.db.prepare("UPDATE pg_job SET result=? WHERE site=? AND result IS NULL AND at<?")
-        .run(JSON.stringify({ failed: true, reason: '任务中断，未自动重试' }), site, now - 330000);
+      const stale = this.db.prepare('SELECT id,gid,at FROM pg_job WHERE site=? AND result IS NULL').all(site);
+      const mark = this.db.prepare('UPDATE pg_job SET result=? WHERE site=? AND id=? AND result IS NULL');
+      const reason = JSON.stringify({ failed: true, reason: '任务中断，未自动重试' });
+      for (const row of stale) {
+        if (now - row.at >= activeJobTimeoutMs(current, row.gid)) mark.run(reason, site, row.id);
+      }
       this.db.prepare('DELETE FROM pg_job WHERE site=? AND at<?').run(site, now - 30 * 86400000);
       this.db.prepare("DELETE FROM pg_action WHERE site=? AND status IN ('released','failed') AND at<?").run(site, now - 90 * 86400000);
       this.db.prepare('DELETE FROM pg_event WHERE site=? AND at<?').run(site, now - 90 * 86400000);

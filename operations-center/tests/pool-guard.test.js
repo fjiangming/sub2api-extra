@@ -855,3 +855,99 @@ test('detector client preserves the safe OAuth revoked code without exposing pro
     error => error.code === 'OAUTH_TOKEN_REVOKED' && /OAuth 账号/.test(error.message)
   );
 });
+
+test('batch group save updates multiple groups atomically, works when polling is paused, and preserves unrelated settings', async t => {
+  const f = await setup(t);
+  await f.save({ quota: { low5h: 19, low7d: 18, urgent: 6, floor: 2, leadMinutes: 20, reset: true }, channelIds: ['b'] }, '11');
+  const beforeRev = f.cfg().revision;
+  const g11 = { ...f.cfg().groups['11'], model: 'gpt-test', probe: { ...f.cfg().groups['11'].probe, enabled: true, ids: ['1101'], maxAgeMinutes: 0, timeoutSeconds: 600 } };
+  const g12 = { ...(f.cfg().groups['12'] || groupSchema.parse({})), model: 'gpt-test', probe: { ...groupSchema.parse({}).probe, enabled: true, ids: ['1201'], maxAgeMinutes: 0, timeoutSeconds: 600 } };
+  const saved = await f.service.save({ ...f.guard(), kind: 'groups', items: [
+    { groupId: '11', value: g11 },
+    { groupId: '12', value: g12 }
+  ] }, 'tester');
+  assert.equal(saved.revision, beforeRev + 1);
+  assert.equal(f.cfg().groups['11'].quota.low5h, 19);
+  assert.deepEqual(f.cfg().groups['11'].channelIds, ['b']);
+  assert.deepEqual(f.cfg().groups['11'].probe.ids, ['1101']);
+  assert.deepEqual(f.cfg().groups['12'].probe.ids, ['1201']);
+
+  // Pausing global collection still allows saving group settings and updating OAuth purchase cost.
+  await f.save({ enabled: false });
+  const updated11 = { ...f.cfg().groups['11'], probe: { ...f.cfg().groups['11'].probe, intervalMinutes: 15 } };
+  await f.service.save({ ...f.guard(), kind: 'group', groupId: '11', value: updated11 }, 'tester');
+  assert.equal(f.cfg().groups['11'].probe.intervalMinutes, 15);
+  const cost = await f.service.setAccountCost({ ...f.guard(), accountId: '1101', cost: 9.5 }, 'tester');
+  assert.equal(cost.finance.cost, 9.5);
+  assert.equal(cost.finance.costSource, 'manual');
+  const cleared = await f.service.setAccountCost({ ...f.guard(), accountId: '1101', cost: null }, 'tester');
+  assert.equal(cleared.finance.cost, 5);
+  assert.equal(cleared.finance.costSource, 'account_notes');
+});
+
+test('maxAgeMinutes=0 disables time expiration and long timeoutSeconds jobs survive 330s prune', async t => {
+  const now = Date.parse('2026-12-30T01:00:00+08:00');
+  const noExpiry = groupSchema.parse({ probe: { maxAgeMinutes: 0, minPelican: 1 } }).probe;
+  const oldEvidence = {
+    id: 'old-ok', at: now - 10 * 86400000,
+    result: { stamp: 's', fingerprint: { pass: true, rounds: [{ valid: true, verdict: 'candidate_match' }] },
+      pelican: { verdict: 'normal', firstMs: 900, outputTokens: 200, duration: 2000 } }
+  };
+  assert.equal(score([oldEvidence], noExpiry, null, now).valid, true);
+
+  const f = await setup(t, { withWrites: true });
+  await f.save({ model: 'gpt-test', probe: { ids: ['1101'], timeoutSeconds: 600 } }, '11');
+  const site = f.source.scope();
+  f.store.startJob(site, f.cfg(), { id: randomUUID(), gid: '11', aid: '1101', at: f.now(), cost: 10, profile: 'p' });
+  f.advance(400000);
+  f.store.prune(site);
+  assert.equal(f.store.jobs(site)[0].result, null, '600s job must not be killed by 330s stale threshold');
+  f.advance(300000);
+  f.store.prune(site);
+  assert.equal(f.store.jobs(site)[0].result.failed, true);
+});
+
+test('cross-group OAuth inspect uses the evidence origin group so group-bound stamps verify', async t => {
+  const f = await setup(t, { withWrites: true, sharedOAuth: true });
+  await f.db.query('UPDATE accounts SET schedulable=true WHERE id=1601');
+  await f.service.scan();
+  await f.settle();
+  const seenInspectGroups = [];
+  f.detector.requestJob = async (kind, id, account, gid, _global, p) => {
+    if (kind === 'inspect') seenInspectGroups.push(gid);
+    const stamp = require('node:crypto').createHash('sha256').update(`${gid}:${account.id}`).digest('hex');
+    const result = { id, accountId: account.id, version: account.version, stamp, library: 'fixture-library' };
+    if (kind === 'run') {
+      if (p.probe.fingerprint) result.fingerprint = { pass: false, rounds: [{ valid: true, verdict: 'candidate_differs', candidate: 'other' }] };
+      if (p.probe.pelican) result.pelican = { verdict: 'normal', inputTokens: 50, outputTokens: 1800, duration: 8000, firstMs: 440 };
+    }
+    return result;
+  };
+  await f.save({ send: true, channelIds: ['a'], probe: true, frozen: false, execute: true, autoDisableQuality: true, maxAffectedGroups: 10 });
+  const probe = { enabled: true, ids: ['1601'], minPelican: 1, intervalMinutes: 5 };
+  // Group 11 is advice-only while Group 12 is auto; Group 11 probes 1601 and Group 12 projects & disables it.
+  await f.save({ mode: 'advice', model: 'gpt-test', minQuality: 1, probe }, '11');
+  await f.save({ mode: 'auto', model: 'gpt-test', minQuality: 1, probe }, '12');
+  await f.command('confirmChannels');
+  await f.settle();
+  await f.command('probe', { groupId: '11' });
+  await f.settle();
+  await f.service.scan(true);
+  await f.settle();
+  assert.deepEqual(seenInspectGroups, ['11']);
+  assert.equal(f.state.edits.length, 1);
+  assert.equal(f.state.edits[0].kind, 'disable');
+  assert.deepEqual((await f.db.query('SELECT schedulable FROM accounts WHERE id=1601')).rows, [{ schedulable: false }]);
+});
+
+test('high-volume per-request 401 alerts cannot push non-401 audit events out of the event view', async t => {
+  const f = await setup(t);
+  await f.save({ send: false, creditsLow: 12 });
+  const site = f.source.scope();
+  for (let index = 0; index < 260; index++) {
+    f.store.append(site, { category: 'revoked', level: 'P1', title: 'OAuth 账号发生 401',
+      message: 'burst ' + index, perRequest: true, requestId: 'req-' + index });
+  }
+  const list = f.store.events(site);
+  assert.ok(list.some(item => item.category === 'config' && item.title === '保障策略已更新'));
+});

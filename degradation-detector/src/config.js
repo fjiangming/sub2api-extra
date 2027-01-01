@@ -14,7 +14,7 @@ function accountQualityConfig(env) {
   const grants = String(env.POOL_GUARD_DETECTOR_GRANTS || '').trim();
   const site = String(env.POOL_GUARD_SITE || '').trim();
   const oauthAll = parseBoolean(env.POOL_GUARD_DETECTOR_OAUTH_ALL, false);
-  const oauthDailyBudget = parseInteger(env.POOL_GUARD_DETECTOR_OAUTH_DAILY_BUDGET, 60, 1, 5000);
+  const oauthDailyBudget = parseInteger(env.POOL_GUARD_DETECTOR_OAUTH_DAILY_BUDGET, 60, 0, 100000);
   if (!grants && !token) return null;
   try {
     const id = z.string().regex(/^[1-9]\d{0,18}$/);

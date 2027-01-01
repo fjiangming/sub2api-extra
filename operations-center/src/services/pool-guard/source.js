@@ -49,7 +49,7 @@ function accountRow(row, memberships, parents) {
     id: row.id, name: label(row.name), type: row.type, oauth, platform: row.platform,
     status: row.status, schedulable: row.schedulable, version: row.version,
     owner: row.parent_id || row.id, shared: groups.length !== 1 || parents.has(row.id) || Boolean(row.parent_id),
-    shadow: Boolean(row.parent_id), groupIds: groups,
+    shadow: Boolean(row.parent_id), hasChildren: parents.has(row.id), groupIds: groups,
     plan: /^[a-z0-9_-]{1,32}$/.test(plan) ? plan : null, paid, revoked: Boolean(oauth && row.revoked),
     concurrency: row.concurrency, priority: row.priority, rate: numeric(row.rate),
     blockedUntil: Math.max(...[row.rate_until, row.overload_until, row.temp_until].map(timestamp)) || null,
@@ -130,19 +130,22 @@ class PoolGuardSource extends GroupMonitorSource {
       // Financial figures are optional because older installations may not have
       // the newer usage log columns. Returning a null marker keeps monitoring
       // available while making the UI explicit that figures are not collected.
-      const columns = (await client.query(`SELECT column_name FROM information_schema.columns
-        WHERE table_schema='public' AND table_name='usage_logs'`)).rows.map(row => row.column_name);
-      const has = name => columns.includes(name);
+      const columnRows = (await client.query(`SELECT column_name, data_type FROM information_schema.columns
+        WHERE table_schema='public' AND table_name='usage_logs'`)).rows;
+      const columnTypes = new Map(columnRows.map(row => [row.column_name, String(row.data_type || '').toLowerCase()]));
+      const has = name => columnTypes.has(name);
       let finance = new Map(), financeReady = false;
       // User billing is the complete historical request charge for the account.
       // System administrator requests (user_id = 1) are deliberately excluded;
       // there is no rolling 24-hour window here because the operator-entered
       // purchase cost is compared with the account's lifetime user revenue.
       if (has('account_id') && has('actual_cost') && has('user_id')) {
+        const numericUserId = ['smallint', 'integer', 'bigint', 'numeric', 'decimal'].includes(columnTypes.get('user_id'));
+        const userFilter = numericUserId ? '(user_id IS NULL OR user_id <> 1)' : "user_id::text IS DISTINCT FROM '1'";
         const result = await client.query(`SELECT account_id::text AS id,
           COALESCE(SUM(actual_cost),0)::text AS charge
           FROM public.usage_logs WHERE account_id IS NOT NULL
-            AND user_id::text IS DISTINCT FROM '1' GROUP BY account_id`);
+            AND ${userFilter} GROUP BY account_id`);
         financeReady = true;
         finance = new Map(result.rows.map(row => {
           const charge = numeric(row.charge) ?? 0;

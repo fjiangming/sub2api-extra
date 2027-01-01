@@ -39,7 +39,7 @@ function unavailable(a, model, now) {
 
 function admission(account, member, p, now) {
   if (member.locked) return '人工锁定';
-  const crossGroupOAuth = account.type === 'oauth' && account.shared && account.groupIds?.length > 1;
+  const crossGroupOAuth = account.type === 'oauth' && account.shared && !account.hasChildren && account.groupIds?.length > 1;
   if (account.shadow || account.shared && !crossGroupOAuth) return '共享或影子账号';
   if (crossGroupOAuth && member.tune) return '跨组 OAuth 账号不能按单组调优';
   if (member.problem) return member.problem;

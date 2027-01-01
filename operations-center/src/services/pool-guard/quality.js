@@ -5,6 +5,12 @@ const { z } = require('zod');
 const { fail } = require('../../pool-guard-store');
 const { unavailable, fresh } = require('./policy');
 const { routes, event } = require('./alerts');
+const { groupSchema } = require('./settings');
+
+function evidenceFresh(at, now, maxAgeMinutes) {
+  if (maxAgeMinutes === 0) return Boolean(at && at <= now);
+  return fresh(at, now, maxAgeMinutes * 60000);
+}
 
 function profile(global, policy) {
   const q = policy.probe;
@@ -50,7 +56,7 @@ class DetectorClient {
     const signature = createHmac('sha256', detectorToken).update(body).digest('hex');
     const result = await this.request(detectorUrl + '/api/integrations/account-quality', {
       method: 'POST', body, redirect: 'error', headers: { 'content-type': 'application/json', 'x-pool-guard-signature': signature },
-      signal: AbortSignal.any([signal, AbortSignal.timeout(kind === 'inspect' ? 5000 : timeoutSeconds * 1000 + 3000)])
+      signal: AbortSignal.any([signal, AbortSignal.timeout(kind === 'inspect' ? 5000 : Math.min(2147480000, timeoutSeconds * 1000 + 3000))])
     });
     if (!result.ok) {
       let payload = null;
@@ -76,7 +82,7 @@ function score(history, setting, traffic, now) {
   const base = { at: latest.at, valid: false, jobId: latest.id, verified: Boolean(result?.stamp), score: null,
     pelican: result?.pelican || null, fingerprint: result?.fingerprint || null, library: result?.library || null };
   if (!result) return { ...base, reason: '巡检中或等待核对' };
-  if (!fresh(latest.at, now, setting.maxAgeMinutes * 60000)) return { ...base, reason: '质量证据过期' };
+  if (!evidenceFresh(latest.at, now, setting.maxAgeMinutes)) return { ...base, reason: '质量证据过期' };
   if (result.failed) return { ...base, failed: true, reason: result.reason };
   if (setting.fingerprint && (!result.fingerprint?.pass ||
     !result.fingerprint.rounds.every(r => r.valid && r.verdict === 'candidate_match'))) {
@@ -84,7 +90,7 @@ function score(history, setting, traffic, now) {
   }
   if (setting.pelican && result.pelican?.verdict !== 'normal') return { ...base, failed: true, reason: '鹈鹕未通过' };
   const samples = history.filter(row => row.result?.stamp === result.stamp && !row.result.failed &&
-    fresh(row.at, now, setting.maxAgeMinutes * 60000)).slice(0, 5);
+    evidenceFresh(row.at, now, setting.maxAgeMinutes)).slice(0, 5);
   if (setting.pelican && samples.length < setting.minPelican) {
     return { ...base, reason: `鹈鹕样本 ${samples.length}/${setting.minPelican}` };
   }
@@ -127,7 +133,7 @@ function qualityView(jobs, groupId, global, policy, health, now, sharedIds = new
       const value = byId[aid] && score(byId[aid], policy.probe, health.accounts[aid], now);
       const latest = byId[aid]?.[0];
       const explicitFailure = latest && failedResult(latest.result) &&
-        fresh(latest.at, now, policy.probe.maxAgeMinutes * 60000);
+        evidenceFresh(latest.at, now, policy.probe.maxAgeMinutes);
       if (value && shared.has(aid) && explicitFailure && !value.failed) {
         result[aid] = { ...value, valid: false, failed: true, reason: value.reason || '其它分组巡检未通过' };
       } else if (value?.failed) result[aid] = value;
@@ -138,7 +144,7 @@ function qualityView(jobs, groupId, global, policy, health, now, sharedIds = new
     const value = score(byId[aid] || [], policy.probe, health.accounts[aid], now);
     const latest = byId[aid]?.[0];
     const explicitFailure = latest && failedResult(latest.result) &&
-      fresh(latest.at, now, policy.probe.maxAgeMinutes * 60000);
+      evidenceFresh(latest.at, now, policy.probe.maxAgeMinutes);
     result[aid] = value && shared.has(aid) && explicitFailure && !value.failed
       ? { ...value, valid: false, failed: true, reason: value.reason || '其它分组巡检未通过' }
       : value;
@@ -167,16 +173,19 @@ class GuardQuality {
       const q = p.probe;
       if (!p.enabled || !p.model || !q.ids.length || group.status !== 'active' ||
         (manual ? group.id !== manual : !q.enabled) || quiet(q, now)) continue;
-      const sharedIds = new Set(accounts.filter(a => a.type === 'oauth' && a.shared && a.groupIds?.length > 1)
+      const sharedIds = new Set(accounts.filter(a => a.type === 'oauth' && a.shared && !a.hasChildren && a.groupIds?.length > 1)
         .map(a => a.id));
-      const last = jobs.find(job => job.gid === group.id || sharedIds.has(job.aid));
+      const tag = profile(cfg.global, p);
+      const last = jobs.find(job => job.gid === group.id);
       if (last && now - last.at < (manual ? 30 : q.intervalMinutes * 60) * 1000) continue;
+      const accountRecent = a => jobs.find(j => j.aid === a.id &&
+        (j.gid === group.id || sharedIds.has(a.id) && j.profile === tag))?.at || 0;
       const choices = accounts.filter(a => q.ids.includes(a.id) && !p.lockedIds.includes(a.id) &&
-        !a.shadow && (!a.shared || a.type === 'oauth' && a.groupIds?.length > 1) && a.direct &&
-        !unavailable(a, p.model, now));
+        !a.shadow && !a.hasChildren && (!a.shared || a.type === 'oauth' && a.groupIds?.length > 1) && a.direct &&
+        !unavailable(a, p.model, now) &&
+        (manual || !sharedIds.has(a.id) || now - accountRecent(a) >= q.intervalMinutes * 60 * 1000));
       if (!choices.length) continue;
-      const age = a => jobs.find(j => j.gid === group.id && j.aid === a.id)?.at || 0;
-      choices.sort((a, b) => age(a) - age(b));
+      choices.sort((a, b) => accountRecent(a) - accountRecent(b));
       eligible.push({ frame, account: choices[0], last: last?.at || 0 });
     }
     eligible.sort((a, b) => a.last - b.last);
@@ -187,8 +196,9 @@ class GuardQuality {
       try { this.store.startJob(site, cfg, job); }
       catch (error) { if (manual || error.code !== 'POOL_GUARD_CONFLICT') throw error; continue; }
       this.controller = new AbortController();
+      this.currentJob = { gid: job.gid, aid: job.aid, profile: job.profile };
       this.pending = this.run(site, cfg, job, account, p, actor).catch(() => {}).finally(() => {
-        this.pending = this.controller = null;
+        this.pending = this.controller = this.currentJob = null;
         if (this.isCurrent(site)) this.onFinish?.();
       });
       return job.id;
@@ -200,18 +210,26 @@ class GuardQuality {
     let result;
     try {
       result = await this.detector.requestJob('run', job.id, account, job.gid, cfg.global, policy, this.controller.signal);
-      if (!this.isCurrent(site) || this.store.config(site).revision !== cfg.revision || this.controller.signal.aborted) {
+      const latestCfg = this.store.config(site);
+      const latestPolicy = latestCfg.groups[job.gid] || groupSchema.parse({});
+      const stillValid = !latestCfg.global.frozen && latestCfg.global.enabled && latestCfg.global.probe &&
+        latestPolicy.enabled && latestPolicy.probe.ids.includes(job.aid) &&
+        profile(latestCfg.global, latestPolicy) === job.profile;
+      if (!this.isCurrent(site) || !stillValid || this.controller.signal.aborted) {
         throw new Error('obsolete');
       }
     } catch (error) {
       const code = String(error?.code || '').trim();
       const revoked = code === 'OAUTH_TOKEN_REVOKED';
+      const budget = code === 'QUALITY_DAILY_BUDGET_EXCEEDED';
       result = {
         failed: true,
         code: code || null,
         reason: this.controller.signal.aborted
           ? '巡检已中止'
-          : revoked ? 'OAuth 401 · Token 已撤销' : '定向授权、版本或检测结果未验证'
+          : revoked ? 'OAuth 401 · Token 已撤销'
+            : budget ? '降智检测端单号日预算已达上限'
+              : '定向授权、版本或检测结果未验证'
       };
     }
     this.store.atomic(() => {

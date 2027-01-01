@@ -5,7 +5,7 @@ const { AppError } = require('../../errors');
 
 const id = z.string().regex(/^[1-9]\d{0,18}$/);
 const unique = (type, limit) => z.array(type).max(limit).refine(values => new Set(values).size === values.length, '不可重复选择');
-const ids = unique(id, 500);
+const ids = unique(id, 5000);
 const channels = unique(z.string().regex(/^[A-Za-z0-9_:.-]{1,100}$/), 100);
 const integer = (min, max, initial) => z.number().int().min(min).max(max).default(initial);
 const amount = (initial, max = 10000000) => z.number().finite().min(0).max(max).default(initial);
@@ -44,7 +44,7 @@ const probeSchema = z.object({
   rounds: integer(1, 10, 3), intervalMinutes: integer(5, 1440, 30),
   // Retained for backwards-compatible config parsing; runtime no longer caps daily probe cost.
   dailyBudget: integer(1, 5000, 60), maxAgeMinutes: integer(0, 10080, 1440),
-  minPelican: integer(1, 5, 3), timeoutSeconds: z.number().int().min(15).default(120),
+  minPelican: integer(1, 5, 3), timeoutSeconds: z.number().int().min(15).max(86400).default(120),
   quietStart: z.string().regex(/^(?:[01]\d|2[0-3]):[0-5]\d$/).nullable().default(null),
   quietEnd: z.string().regex(/^(?:[01]\d|2[0-3]):[0-5]\d$/).nullable().default(null)
 }).strict().superRefine((v, ctx) => {
@@ -88,7 +88,13 @@ const accountCostSchema = z.object({
 }).strict();
 const saveSchema = z.discriminatedUnion('kind', [
   z.object({ ...guardVersion, kind: z.literal('global'), value: globalSchema }).strict(),
-  z.object({ ...guardVersion, kind: z.literal('group'), groupId: id, value: groupSchema }).strict()
+  z.object({ ...guardVersion, kind: z.literal('group'), groupId: id, value: groupSchema }).strict(),
+  z.object({
+    ...guardVersion,
+    kind: z.literal('groups'),
+    items: z.array(z.object({ groupId: id, value: groupSchema }).strict()).min(1).max(500)
+      .refine(items => new Set(items.map(item => item.groupId)).size === items.length, '不可重复选择分组')
+  }).strict()
 ]);
 const commandSchema = z.discriminatedUnion('kind', [
   ...['ack', 'retry'].map(kind => z.object({ ...guardVersion, kind: z.literal(kind), event: id }).strict()),

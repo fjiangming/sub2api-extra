@@ -1200,6 +1200,7 @@ async function main() {
       platforms: runtime.store.listPlatformConfigs(true).map((platform) => platform.platform)
     }));
   });
+  server.requestTimeout = Math.max(300000, Number(config.requestTimeoutMs || 1800000));
   let closing = false;
   const shutdown = async () => {
     if (closing) return;
