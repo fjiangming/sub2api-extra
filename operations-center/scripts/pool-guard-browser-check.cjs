@@ -103,8 +103,11 @@ async function run() {
       await button('strategy').click();
       await save();
       await tab('quality');
+      await root.locator('[data-probe-diagnostics]').waitFor();
       await group('12').check();
       await field('model').fill('gpt-test');
+      await field('probe.intervalMinutes').fill('15');
+      await field('probe.timeoutSeconds').fill('600');
       await root.locator('[data-field="probe.enabled"]').check();
       await root.locator('[data-list="probe.ids"][value="1102"]').check();
       await root.locator('[data-list="probe.ids"][value="1201"]').check();
@@ -112,11 +115,50 @@ async function run() {
       assert.equal(await root.locator('[data-list="probe.ids"][value="1102"]').isChecked(),true);
       assert.equal(await root.locator('[data-list="probe.ids"][value="1201"]').isChecked(),true);
       assert.equal(await root.locator('[data-field="probe.enabled"]').isChecked(),true);
+      assert.equal(await field('probe.intervalMinutes').inputValue(),'15');
+      assert.equal(await field('probe.timeoutSeconds').inputValue(),'600');
       await button('group-none').click();
       await root.getByText('请先勾选至少一个维护分组').waitFor();
       await group('11').check();
       await shot('quality');
+      // Reload with localStorage preserved and verify quality, quota, and policy each restore their saved state independently.
+      await page.reload();
+      await root.locator('.metric-grid').waitFor();
+      await tab('quality');
+      assert.equal(await group('11').isChecked(),true);
+      assert.equal(await group('12').isChecked(),true);
+      assert.equal(await field('model').inputValue(),'gpt-test');
+      assert.equal(await field('probe.intervalMinutes').inputValue(),'15');
+      assert.equal(await field('probe.timeoutSeconds').inputValue(),'600');
+      assert.equal(await root.locator('[data-field="probe.enabled"]').isChecked(),true);
+      assert.equal(await root.locator('[data-list="probe.ids"][value="1102"]').isChecked(),true);
+      assert.equal(await root.locator('[data-list="probe.ids"][value="1201"]').isChecked(),true);
       await tab('quota');
+      assert.equal(await group('11').isChecked(),true);
+      assert.equal(await group('12').isChecked(),false);
+      assert.equal(await field('quota.low5h').inputValue(),'17');
+      assert.equal(await root.locator('[data-list=channelIds][value=b]').isChecked(),true);
+      // Checking an unconfigured group must keep the configured group's quota template intact.
+      await group('12').check();
+      assert.equal(await field('quota.low5h').inputValue(),'17');
+      await tab('policy');
+      assert.equal(await group('11').isChecked(),true);
+      assert.equal(await field('model').inputValue(),'gpt-test');
+      assert.equal(await root.locator('[data-list=lockedIds][value="1101"]').isChecked(),true);
+      // Clearing localStorage simulates reopening on a fresh browser/device: server state must still auto-restore.
+      await page.evaluate(()=>localStorage.clear());
+      await page.reload();
+      await root.locator('.metric-grid').waitFor();
+      await tab('quality');
+      assert.equal(await group('11').isChecked(),true);
+      assert.equal(await group('12').isChecked(),true);
+      assert.equal(await field('probe.intervalMinutes').inputValue(),'15');
+      assert.equal(await field('probe.timeoutSeconds').inputValue(),'600');
+      assert.equal(await root.locator('[data-field="probe.enabled"]').isChecked(),true);
+      assert.equal(await root.locator('[data-list="probe.ids"][value="1102"]').isChecked(),true);
+      assert.equal(await root.locator('[data-list="probe.ids"][value="1201"]').isChecked(),true);
+      await tab('quota');
+      assert.equal(await group('11').isChecked(),true);
       assert.equal(await field('quota.low5h').inputValue(),'17');
       await tab('audit');
       await shot('audit');
@@ -127,10 +169,11 @@ async function run() {
       assert.equal(preview.fixture.state.probes.length,0);
       assert.deepEqual(errors,[]);
       console.log(width+'px passed');
+      await page.evaluate(()=>localStorage.clear());
       await page.close();
       const f=preview.fixture;
-      await f.save({channelIds:null,quota:null,reserveIds:[],lockedIds:[],model:'',probe:f.cfg().groups['11']?{...f.cfg().groups['11'].probe,enabled:false,ids:[]}:{}},'11');
-      await f.save({channelIds:null,quota:null,reserveIds:[],lockedIds:[],model:'',probe:f.cfg().groups['12']?{...f.cfg().groups['12'].probe,enabled:false,ids:[]}:{}},'12');
+      await f.save({channelIds:null,quota:null,reserveIds:[],lockedIds:[],model:'',probe:f.cfg().groups['11']?{...f.cfg().groups['11'].probe,enabled:false,ids:[],intervalMinutes:30,timeoutSeconds:120}:{}},'11');
+      await f.save({channelIds:null,quota:null,reserveIds:[],lockedIds:[],model:'',probe:f.cfg().groups['12']?{...f.cfg().groups['12'].probe,enabled:false,ids:[],intervalMinutes:30,timeoutSeconds:120}:{}},'12');
       stateReset(f.state.channels.find(c=>c.id==='b'));
     }
   } catch(error) { console.error(errors); throw error; }

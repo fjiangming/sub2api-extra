@@ -1,5 +1,15 @@
 # 个性化功能维护台账
 
+## 2027-01-02 修复号池维护配置状态恢复与自动巡检触发
+
+修复质量巡检保存后下次打开未恢复已配置分组与参数的问题，并一并排查修复额度提醒、调度策略、模拟回放等配置页的同类多分组覆盖与无法跨组勾选问题；同时排查并修复保存巡检配置后未能及时自动触发后台巡检与页面无状态反馈的问题。
+
+- `operations-center/public/{pool-guard-ui.js,pool-guard.css,index.html}`：为质量巡检、额度提醒、调度策略与模拟回放增加跨页签独立的分组记忆、`localStorage` 按站点视图持久化及服务端已配置分组自动恢复（`isGroupConfigured` / `primaryGroupFor` / `restoreTabGroups`）；修复 `mergedGroupConfig()` 在多选或新勾空白分组时用默认值覆盖已保存配置的问题；统一额度提醒与调度策略页的多分组账号勾选能力并按所属分组拆分保存；在维护分组卡片增加配置摘要徽标；在质量巡检页接入并展示 `probeDiagnostics` 全局阻断与分组轮询诊断条；修复 10 秒轮询与离开提示被 `selectionDirty` 误阻塞的问题；递增静态资源版本号至 `20270102-pool-guard-fix-2`。
+- `operations-center/src/services/pool-guard/{quality,service}.js`：修复 `scan(false)` 吞掉并发定时 `scan(true)` 导致自动巡检/调度漏跑的竞态；保存启用自动巡检配置且全站放行时改为 500ms 快速触发后台评估而非空等一整轮采集间隔；冷却判断限定为同 `profile` 且排除已中止任务，避免修改模型/参数或中止旧任务后仍被锁死 30 分钟；新增 `quality.diagnose()` 并在状态接口返回 `status.probeDiagnostics`。
+- `operations-center/tests/{pool-guard,frontend-layout}.test.js`、`scripts/pool-guard-browser-check.cjs`、`operations-center/docs/pool-guard.md`：补充诊断状态、变更 profile/中止任务去冷却、并发 `scan(false)/scan(true)`、快速调度、刷新与清 `localStorage` 后纯服务端自动恢复及多分组防覆盖的单元测试与四分辨率 Playwright 端到端回归测试。
+
+验证：`npm run check:pool-guard`、三端 66 项专项单元测试及 1440/1060/390/320px Playwright 浏览器回归检查全部通过（零控制台错误、零 CSP 违规、零横向溢出）。
+
 ## 2027-01-02 号池维护质量巡检保存与全链路异常修复
 
 全面评审并修复运营中心号池维护页面及跨服务质量探测链路的多项功能缺陷，根治质量巡检多分组保存失败、回显重置、跨页覆盖、CSP 内联样式拦截及跨服务探测失败问题。

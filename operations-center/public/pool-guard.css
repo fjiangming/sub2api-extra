@@ -32,7 +32,8 @@
 .pg-advice strong { margin-left: 6px; }
 .pg-advice small { margin-top: 5px; }
 .pg-root > .pg-note { margin: 0 0 12px; }
-.pg-note.amber { background: var(--amber-soft); border-color: var(--amber); color: var(--amber); }
+.pg-note.amber, .pg-advice.amber { background: var(--amber-soft); border-color: var(--amber); color: var(--amber); }
+.pg-note.green { background: var(--green-soft); border-color: var(--green); color: var(--green); }
 .pg-note.red, .pg-advice.red { border-color: var(--red); background: var(--red-soft); color: var(--red); }
 .pg-link { background: transparent; padding: 1px 0; border: 0; font-weight: 600; color: var(--green); text-align: left; overflow-wrap: anywhere; }
 .pg-link:hover { text-decoration: underline; }
@@ -307,6 +308,8 @@
 .pg-root .group-option input { width: 18px; height: 18px; flex: 0 0 18px; margin: 0; accent-color: #147d73; }
 .pg-root .group-option > span { min-width: 0; }
 .pg-root .group-option strong { display: block; font-size: 13px; line-height: 1.35; }
+.pg-root .group-option strong.pg-group-title { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+.pg-root .group-option strong.pg-group-title .pg-tag { font-size: 11px; font-weight: 500; padding: 2px 6px; }
 .pg-root .group-option small { display: block; margin-top: 2px; color: #687681; font-size: 10px; }
 .pg-root .group-picker .group-option { width: auto; max-width: none; }
 .pg-root .toolbar-row { display: flex; align-items: center; gap: 9px; flex-wrap: wrap; margin-bottom: 14px; }

@@ -60,6 +60,7 @@ class PoolGuardService {
       probing: () => Boolean(this.quality?.pending) });
     this.pendingOAuth401 = [];
     this.blockedGroups = new Map();
+    this.backgroundRequested = false;
     this.changeSite();
   }
 
@@ -127,6 +128,7 @@ class PoolGuardService {
 
   scan(background = false) {
     if (this.stopping) return;
+    if (background) this.backgroundRequested = true;
     if (!this.pending) this.pending = this.collect(background).finally(() => { this.pending = null; });
     return this.pending;
   }
@@ -235,7 +237,9 @@ class PoolGuardService {
     this.lastRevision = cfg.revision;
     if (!this.lastPrune || now - this.lastPrune > 300000) { this.store.prune(site); this.lastPrune = now; }
     this.flush(site);
-    if (!background || global.frozen || this.stopping) return;
+    const runBackground = Boolean(background || this.backgroundRequested);
+    this.backgroundRequested = false;
+    if (!runBackground || global.frozen || this.stopping) return;
     if (!this.actions.pending && global.execute) {
       // Finish notifications emitted by this scan before checking the channel
       // verification gate. A newly queued alert is otherwise still `pending`
@@ -320,6 +324,8 @@ class PoolGuardService {
     const jobs = this.store.jobs(site);
     const spent = jobs.filter(job => job.at >= day).reduce((sum, row) => sum + row.cost, 0);
     const stats = this.store.deliveryStats(site);
+    const frames = [...this.current.values()].map(entry => entry.frame);
+    const probeDiagnostics = this.quality.diagnose(site, cfg, frames);
     return { ...cfg, defaults: groupSchema.parse({}), now, at: this.lastAt, error: this.lastError,
       current: cfg.global.enabled && this.lastRevision === cfg.revision && !this.lastError &&
         this.lastAt != null && now - this.lastAt <= (cfg.global.pollSeconds * 2 + 5) * 1000,
@@ -329,7 +335,8 @@ class PoolGuardService {
         detector: this.detector.configured(), telemetry: Boolean(this.telemetry?.db && !this.telemetry.lastError),
         lastTerminal: this.signals.lastAt, wallets: this.wallets?.available ?? null,
         verified: globalChannels.length > 0 && globalChannels.every(id => this.store.channelConfirmed(site, id)),
-        pendingProbe: Boolean(this.quality.pending), pendingAction: Boolean(this.actions.pending), spent, stats
+        pendingProbe: Boolean(this.quality.pending), pendingAction: Boolean(this.actions.pending), spent, stats,
+        probeDiagnostics
       },
       accounts: (this.inventory?.accounts || []).map(({ version, models, unknownModels, ...row }) => row),
       reports: [...this.current.values()].map(({ report, frame }) => ({
@@ -358,6 +365,11 @@ class PoolGuardService {
     if (!group) fail('分组不在当前主站，或尚无有效采样');
     const byId = new Map(inventory.accounts.map(row => [row.id, row]));
     return { group, accounts: group.ids.map(id => byId.get(id)).filter(Boolean) };
+  }
+
+  hasActiveAutoProbe(cfg) {
+    if (!cfg.global.enabled || cfg.global.frozen || !cfg.global.probe || !this.detector.configured()) return false;
+    return Object.values(cfg.groups || {}).some(p => p?.enabled && p?.model && p?.probe?.enabled && p?.probe?.ids?.length);
   }
 
   shouldCancelProbe(input, updated) {
@@ -412,7 +424,7 @@ class PoolGuardService {
       if (this.shouldCancelProbe(input, updated)) this.quality.cancel();
       if (this.pending) await this.pending;
       if (updated.global.enabled) await this.scan();
-      this.schedule(updated.global.pollSeconds * 1000);
+      this.schedule(this.hasActiveAutoProbe(updated) ? 500 : updated.global.pollSeconds * 1000);
       return { revision: updated.revision };
     }
     const old = input.kind === 'global' ? cfg.global : cfg.groups[input.groupId] || groupSchema.parse({});
@@ -441,7 +453,7 @@ class PoolGuardService {
     if (this.shouldCancelProbe(input, updated)) this.quality.cancel();
     if (this.pending) await this.pending;
     if (updated.global.enabled) await this.scan();
-    this.schedule(updated.global.pollSeconds * 1000);
+    this.schedule(this.hasActiveAutoProbe(updated) ? 500 : updated.global.pollSeconds * 1000);
     return { revision: updated.revision };
   }
 

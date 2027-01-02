@@ -951,3 +951,70 @@ test('high-volume per-request 401 alerts cannot push non-401 audit events out of
   const list = f.store.events(site);
   assert.ok(list.some(item => item.category === 'config' && item.title === '保障策略已更新'));
 });
+
+test('probeDiagnostics reports global blockers, cooldown, skip reasons, and ready state accurately', async t => {
+  const f = await setup(t, { withWrites: true });
+  await f.save({ model: 'gpt-test', probe: { enabled: true, ids: ['1104', '1105'], minPelican: 1, intervalMinutes: 15 } }, '11');
+  let view = await tap(f);
+  assert.ok(view.status.probeDiagnostics.globalBlockers.some(line => /变更冻结/.test(line)));
+  assert.ok(view.status.probeDiagnostics.globalBlockers.some(line => /允许质量巡检/.test(line)));
+  assert.equal(view.status.probeDiagnostics.groups['11'].state, 'ready');
+  assert.equal(view.status.probeDiagnostics.groups['11'].nextAccountId, '1104');
+
+  await f.save({ frozen: false, probe: true });
+  view = await tap(f);
+  assert.deepEqual(view.status.probeDiagnostics.globalBlockers, []);
+  await f.service.scan(true);
+  await f.settle();
+  view = await tap(f);
+  assert.equal(view.status.probeDiagnostics.groups['11'].state, 'cooldown');
+  assert.ok(view.status.probeDiagnostics.groups['11'].nextAt > f.now());
+
+  await f.save({ model: 'non-existent-model', lockedIds: ['1104'],
+    probe: { enabled: true, ids: ['1104', '1105'], minPelican: 1, intervalMinutes: 15 } }, '11');
+  view = await tap(f);
+  assert.equal(view.status.probeDiagnostics.groups['11'].state, 'no_eligible');
+  assert.match(view.status.probeDiagnostics.groups['11'].reason, /人工锁定 1 个/);
+  assert.match(view.status.probeDiagnostics.groups['11'].reason, /模型不匹配 1 个/);
+});
+
+test('changing probe profile or cancelling a job clears stale cooldown; scan(false) never drops concurrent scan(true)', async t => {
+  const f = await setup(t, { withWrites: true });
+  await f.save({ frozen: false, probe: true });
+  await f.save({ model: 'gpt-test', probe: { enabled: true, ids: ['1104', '1105'], minPelican: 1, intervalMinutes: 30 } }, '11');
+  await f.service.scan(true);
+  await f.settle();
+  assert.equal(f.state.probes.length, 1);
+
+  // Changing rounds changes the probe profile, so auto-probing must trigger immediately without waiting 30 minutes.
+  await f.save({ model: 'gpt-test', probe: { enabled: true, ids: ['1104', '1105'], minPelican: 1, rounds: 2, intervalMinutes: 30 } }, '11');
+  // Simulate a foreground scan(false) overlapping with a scheduled scan(true).
+  const fg = f.service.scan(false);
+  const bg = f.service.scan(true);
+  await Promise.all([fg, bg]);
+  await f.settle();
+  assert.equal(f.state.probes.length, 2);
+
+  // A cancelled job must not impose a 30-minute cooldown on the group.
+  const site = f.source.scope();
+  f.store.startJob(site, f.cfg(), { id: randomUUID(), gid: '12', aid: '1202', at: f.now(), cost: 10,
+    profile: require('../src/services/pool-guard/quality').profile(f.cfg().global,
+      groupSchema.parse({ model: 'gpt-test', probe: { enabled: true, ids: ['1202'], minPelican: 1, intervalMinutes: 30 } })) });
+  const cancelledId = f.store.jobs(site).find(job => job.gid === '12').id;
+  f.store.finishJob(site, cancelledId, { failed: true, reason: '巡检已中止' });
+  await f.save({ model: 'gpt-test', probe: { enabled: true, ids: ['1202'], minPelican: 1, intervalMinutes: 30 } }, '12');
+  await f.service.scan(true);
+  await f.settle();
+  assert.ok(f.state.probes.some(probe => probe.gid === '12' && probe.aid === '1202'));
+
+  // Saving an active auto-probe config schedules a 500ms quick follow-up instead of waiting pollSeconds.
+  const scheduled = [];
+  const originalSchedule = f.service.schedule.bind(f.service);
+  f.service.schedule = ms => { scheduled.push(ms); };
+  try {
+    await f.save({ model: 'gpt-test', probe: { enabled: true, ids: ['1202'], minPelican: 1, intervalMinutes: 10 } }, '12');
+  } finally {
+    f.service.schedule = originalSchedule;
+  }
+  assert.equal(scheduled.at(-1), 500);
+});

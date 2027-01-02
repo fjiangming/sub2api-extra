@@ -26,7 +26,11 @@ window.PoolGuardUi = (() => {
   function create({ api, icon, escapeHtml: esc, refreshIcons, toast, setPageMeta, setConnection, isActive, openChannels }) {
     const root = document.getElementById('pg-root');
     const initial = () => ({ tab:'overview', filter:'all', group:'', selectedGroups:[], selectedAccounts:[], scope:'', selectedScopes:[], platform:'all', accountFilter:'all', search:'', topic:'', scenario:'current',
-      requests:100, failure:30, results:null, draft:null, simDraft:null, dirty:false, selectionDirty:false, busy:false, tick:0, page:0, accountHiddenColumns:[], columnMenuOpen:false,
+      requests:100, failure:30, results:null, draft:null, simDraft:null, dirty:false, selectionDirty:false, clearedSelection:false, busy:false, tick:0, page:0, accountHiddenColumns:[], columnMenuOpen:false,
+      hydratedScope:'',
+      tabGroups:{ quota:[], policy:[], quality:[], simulate:[] },
+      tabPrimary:{ quota:'', policy:'', quality:'', simulate:'' },
+      persistedTabGroups:{ quota:[], policy:[], quality:[], simulate:[] },
       listPage:{ accounts:0, quota:0, policy:0, quality:0 },
       listSize:{ accounts:50, quota:50, policy:50, quality:50 },
       listSort:{ accounts:{ key:'name', dir:'asc' }, quota:{ key:'name', dir:'asc' },
@@ -101,15 +105,111 @@ window.PoolGuardUi = (() => {
       return true;
     };
     const policy = id => data.groups[id] || data.defaults;
+    const viewStorageKey = scope => 'pg.ui.v1.' + (scope || 'default');
+    function readViewState(scope) {
+      try {
+        const raw = window.localStorage?.getItem(viewStorageKey(scope));
+        if (!raw) return null;
+        const parsed = JSON.parse(raw);
+        return parsed && typeof parsed === 'object' ? parsed : null;
+      } catch { return null; }
+    }
+    function persistViewState() {
+      if (!data?.scope) return;
+      try {
+        window.localStorage?.setItem(viewStorageKey(data.scope), JSON.stringify({
+          tabGroups: s.persistedTabGroups,
+          tabPrimary: s.tabPrimary,
+          accountHiddenColumns: s.accountHiddenColumns,
+          listSize: s.listSize,
+          listSort: s.listSort
+        }));
+      } catch { /* ignore storage quota or private mode errors */ }
+    }
+    function hydrateViewState(scope) {
+      if (!scope || s.hydratedScope === scope) return;
+      s.hydratedScope = scope;
+      const saved = readViewState(scope);
+      if (!saved) return;
+      for (const key of ['quota','policy','quality','simulate']) {
+        if (Array.isArray(saved.tabGroups?.[key])) {
+          s.persistedTabGroups[key] = [...new Set(saved.tabGroups[key].map(String))];
+        }
+        if (typeof saved.tabPrimary?.[key] === 'string') {
+          s.tabPrimary[key] = saved.tabPrimary[key];
+        }
+      }
+      if (Array.isArray(saved.accountHiddenColumns)) {
+        const validCols = new Set(accountColumnDefs.filter(c => c.hideable).map(c => c.key));
+        s.accountHiddenColumns = [...new Set(saved.accountHiddenColumns.filter(c => validCols.has(c)))];
+      }
+      if (saved.listSize && typeof saved.listSize === 'object') {
+        for (const key of Object.keys(s.listSize)) {
+          const size = Number(saved.listSize[key]);
+          if (listPageSizes.includes(size)) s.listSize[key] = size;
+        }
+      }
+      if (saved.listSort && typeof saved.listSort === 'object') {
+        for (const key of Object.keys(s.listSort)) {
+          const entry = saved.listSort[key];
+          if (entry && typeof entry.key === 'string' && ['asc','desc'].includes(entry.dir)) {
+            s.listSort[key] = { key: entry.key, dir: entry.dir };
+          }
+        }
+      }
+    }
+    const isGroupConfigured = (gid, tab = s.tab) => {
+      const p = data?.groups?.[gid];
+      if (!p) return false;
+      const d = data.defaults;
+      if (tab === 'quality') {
+        const q = p.probe || {}, dq = d.probe || {};
+        return Boolean(q.enabled || q.ids?.length || q.pelican !== dq.pelican || q.fingerprint !== dq.fingerprint ||
+          q.intervalMinutes !== dq.intervalMinutes || q.timeoutSeconds !== dq.timeoutSeconds ||
+          q.maxAgeMinutes !== dq.maxAgeMinutes || q.minPelican !== dq.minPelican || q.rounds !== dq.rounds ||
+          q.quietStart !== dq.quietStart || q.quietEnd !== dq.quietEnd);
+      }
+      if (tab === 'quota') {
+        return Boolean(p.quota !== null || p.quotaIds !== null || p.channelIds !== null || p.quotaEnabled !== d.quotaEnabled);
+      }
+      if (tab === 'policy' || tab === 'simulate') {
+        return Boolean(p.mode !== d.mode || p.enabled !== d.enabled || p.model !== d.model ||
+          p.reserveIds?.length || p.tuneIds?.length || p.lockedIds?.length || p.tune !== d.tune ||
+          ['windowSeconds','minRequests','errorPercent','consecutive','minReady','graceSeconds','cooldownSeconds',
+            'maxStandby','recoverPercent','stableSeconds','minQuality','maxRate','currency','minBalance','lowBalance',
+            'step','minGap'].some(key => p[key] !== d[key]));
+      }
+      return false;
+    };
+    const primaryGroupFor = (ids, tab = s.tab, preferred = s.group) => {
+      if (preferred && ids.includes(preferred) && isGroupConfigured(preferred, tab)) return preferred;
+      const configured = ids.find(id => isGroupConfigured(id, tab));
+      if (configured) return configured;
+      if (preferred && ids.includes(preferred)) return preferred;
+      return ids[0] || '';
+    };
+    const rememberTabGroups = (tab = s.tab, persist = false) => {
+      if (!['quota','policy','quality','simulate'].includes(tab)) return;
+      const ids = [...new Set(s.selectedGroups.filter(id => groups.has(id)))];
+      s.tabGroups[tab] = ids;
+      s.tabPrimary[tab] = primaryGroupFor(ids, tab, s.group);
+      if (persist) {
+        s.persistedTabGroups[tab] = ids;
+        persistViewState();
+      }
+    };
     const mergedGroupConfig = (tab = s.tab) => {
       const ids = selectedGroupIds();
-      const base = structuredClone(policy(s.group || ids[0] || ''));
+      const templateId = primaryGroupFor(ids, tab);
+      const base = structuredClone(policy(templateId));
       if (ids.length <= 1) return base;
       if (tab === 'quality') {
         base.probe.ids = [...new Set(ids.flatMap(id => policy(id).probe?.ids || []))];
         base.probe.enabled = ids.some(id => policy(id).probe?.enabled);
         if (!base.model) base.model = ids.map(id => policy(id).model).find(Boolean) || '';
       } else if (tab === 'quota') {
+        const customChannels = ids.map(id => policy(id).channelIds).filter(Array.isArray);
+        if (customChannels.length) base.channelIds = [...new Set(customChannels.flat())];
         const allInherit = ids.every(id => policy(id).quotaIds === null);
         if (allInherit) base.quotaIds = null;
         else {
@@ -248,12 +348,12 @@ window.PoolGuardUi = (() => {
     function bulkListCanApply(tab, row, key, checked) {
       const a = row.account, m = row.member, p = row.policy, current = read(p,key) || [], selected = current.includes(row.id);
       if (!a || !m) return false;
-      if (tab === 'quota') return memberInEverySelectedGroup(m);
+      if (tab === 'quota') return memberInSelectedGroup(m);
       if (tab === 'quality') {
         if (selected) return true;
         return memberInSelectedGroup(m) && canProbeAccount(a) && !m.locked;
       }
-      if (tab !== 'policy' || !memberInEverySelectedGroup(m)) return false;
+      if (tab !== 'policy' || !memberInSelectedGroup(m)) return false;
       if (key === 'lockedIds') return true;
       if (selected) return true;
       if (!checked) return false;
@@ -320,6 +420,30 @@ window.PoolGuardUi = (() => {
     const demoPlatforms = () => `<div class="platform-strip" role="tablist" aria-label="平台筛选">
       <button type="button" class="platform-tab${s.platform==='all'?' active':''}" data-pg="platform" data-platform="all">全部平台 <span class="sub">${[...accounts.values()].filter(a=>a.oauth).length} 个 OAuth</span></button>
       ${platformOptions().map(p => `<button type="button" class="platform-tab${s.platform===p?' active':''}" data-pg="platform" data-platform="${esc(p)}"><i class="platform-dot" data-platform-tone="${platformTone(p)}"></i>${esc(platformName(p))}<span class="sub">${[...accounts.values()].filter(a=>a.oauth && a.platform===p).length} 个</span></button>`).join('')}</div>`;
+    const groupSummaryTag = gid => {
+      const p = policy(gid);
+      if (s.tab === 'quality') {
+        if (p.probe?.enabled) return badge('轮询中 · ' + (p.probe.ids?.length || 0) + ' 号', 'green');
+        if (p.probe?.ids?.length) return badge('手动范围 · ' + p.probe.ids.length + ' 号', 'blue');
+        return isGroupConfigured(gid, 'quality') ? badge('已改参数', 'blue') : badge('未配巡检');
+      }
+      if (s.tab === 'quota') {
+        if (!p.quotaEnabled) return badge('提醒已关', 'amber');
+        const parts = [];
+        if (p.quota !== null) parts.push('自定义阈值');
+        if (p.quotaIds !== null) parts.push('指定 ' + p.quotaIds.length + ' 号');
+        if (p.channelIds !== null) parts.push('指定渠道');
+        return parts.length ? badge(parts.join(' · '), 'green') : badge('继承全站');
+      }
+      if (s.tab === 'policy' || s.tab === 'simulate') {
+        if (!p.enabled) return badge('监控暂停', 'amber');
+        const parts = [modes[p.mode]];
+        if (p.reserveIds?.length) parts.push('冷备 ' + p.reserveIds.length);
+        if (p.lockedIds?.length) parts.push('锁定 ' + p.lockedIds.length);
+        return badge(parts.join(' · '), p.mode === 'auto' ? 'blue' : isGroupConfigured(gid, 'policy') ? 'green' : '');
+      }
+      return '';
+    };
     const groupCards = (key, value, name, all = false, oauthOnly = false) => {
       const source = oauthOnly ? oauthGroups() : data.reports;
       const list = source.filter(r => s.platform === 'all' || r.platform === s.platform);
@@ -337,17 +461,58 @@ window.PoolGuardUi = (() => {
           <span class="sub">${oauthOnly ? '仅展示含 OAuth 账号的分组；保存时应用到勾选分组' : '按平台分组展示，不使用下拉框'}</span></div>
         <div class="group-options">${allCard}${list.map(r => `<label class="group-option${selected.includes(r.id) ? ' selected' : ''}">
           <input type="checkbox" data-group-choice="${esc(key)}" value="${esc(r.id)}"${selected.includes(r.id) ? ' checked' : ''}>
-          <span><strong>${esc(r.name)}</strong><small><span class="platform-label"><i class="platform-dot" data-platform-tone="${platformTone(r.platform)}"></i>${esc(platformName(r.platform))}</span> · ${esc(policy(r.id).model || '全模型')} · OAuth ${r.oauthReady}/${r.coverage?.total || r.members.length} 可用</small></span></label>`).join('') || empty('暂无分组')}</div></section>`;
+          <span><strong class="pg-group-title"><span>${esc(r.name)}</span>${key === 'group' ? groupSummaryTag(r.id) : ''}</strong><small><span class="platform-label"><i class="platform-dot" data-platform-tone="${platformTone(r.platform)}"></i>${esc(platformName(r.platform))}</span> · ${esc(policy(r.id).model || '全模型')} · OAuth ${r.oauthReady}/${r.coverage?.total || r.members.length} 可用</small></span></label>`).join('') || empty('暂无分组')}</div></section>`;
     };
     const picker = () => groupCards('group', s.group, '维护分组', false, true);
     const allGroups = () => groupCards('scope', s.scope, '分组范围', true);
+    function restoreTabGroups(tab = s.tab, explicitId = '') {
+      if (!['quota','policy','quality','simulate'].includes(tab)) return;
+      if (s.platform !== 'all' && !platformOptions().includes(s.platform)) s.platform = 'all';
+      const list = visibleGroups(), valid = new Set(list.map(r => r.id));
+      if (explicitId && groups.has(explicitId)) {
+        if (!valid.has(explicitId)) s.platform = 'all';
+        s.selectedGroups = [explicitId];
+        s.group = explicitId;
+        s.clearedSelection = false;
+        rememberTabGroups(tab);
+        return;
+      }
+      const inSession = (s.tabGroups[tab] || []).filter(id => valid.has(id));
+      if (inSession.length) {
+        s.selectedGroups = inSession;
+        s.group = primaryGroupFor(inSession, tab, s.tabPrimary[tab]);
+        return;
+      }
+      const configured = list.filter(r => isGroupConfigured(r.id, tab)).map(r => r.id);
+      const persisted = (s.persistedTabGroups[tab] || []).filter(id => valid.has(id));
+      if (configured.length) {
+        const ordered = [...new Set([...persisted.filter(id => configured.includes(id)), ...configured])];
+        s.selectedGroups = ordered;
+        s.group = primaryGroupFor(ordered, tab, s.tabPrimary[tab]);
+        return;
+      }
+      if (persisted.length) {
+        s.selectedGroups = persisted;
+        s.group = primaryGroupFor(persisted, tab, s.tabPrimary[tab]);
+        return;
+      }
+      s.selectedGroups = list[0] ? [list[0].id] : [];
+      s.group = list[0]?.id || '';
+    }
     function normalizeGroupSelection() {
       if (!oauthOnlyTab()) return;
       if (s.platform !== 'all' && !platformOptions().includes(s.platform)) s.platform = 'all';
       const list = visibleGroups(), ids = new Set(list.map(r => r.id));
       s.selectedGroups = s.selectedGroups.filter(id => ids.has(id));
-      if (!ids.has(s.group)) s.group = list[0]?.id || '';
-      if (s.group && !s.selectedGroups.length) s.selectedGroups = [s.group];
+      if (s.clearedSelection) {
+        if (!s.selectedGroups.length) s.group = '';
+        return;
+      }
+      if (!s.selectedGroups.length) {
+        restoreTabGroups(s.tab);
+        return;
+      }
+      s.group = primaryGroupFor(s.selectedGroups, s.tab, s.group);
     }
     const model = (required = false) => `<label class="field">目标模型${required ? ' *' : ''}<input data-field="model" maxlength="100" placeholder="${required ? '必填 · 如 gpt-5.4' : '未指定 · 全组观察'}" value="${esc(draft().model)}"${required ? ' required' : ''}></label>`;
     const nameCell = a => `<strong>${esc(a.name)}</strong><small>#${a.id} · ${esc(a.platform || '未知平台')} · ${esc(a.type === 'apikey' ? 'Key' : a.type.toUpperCase())}${a.plan ? ' / ' + esc(a.plan) : ''}</small>`;
@@ -411,7 +576,7 @@ window.PoolGuardUi = (() => {
           <div class="group-stats"><div class="group-stat"><b>${r.oauthReady}/${p.minReady}</b><span>OAuth 可用 / 保底</span></div><div class="group-stat"><b>${h.total ? pct(h.percent) : '无样本'}</b><span>近窗口错误率</span></div><div class="group-stat"><b>${low(r).length}</b><span>低额账号</span></div></div>
           <div class="pg-card-foot">${badge(health[1],health[0])}<small>最近采样 ${date(r.at || data.at)}</small></div></article>`;
       }).join('') || `<div class="empty">暂无匹配分组</div>`;
-      return demoHead('OAuth 号池维护总览','按平台和分组查看 OAuth 账号可用性、额度风险与调度建议。',btn('jump','查看调度建议','sliders-horizontal','primary',`data-tab="policy" data-id="${esc(s.group)}"`)) +
+      return demoHead('OAuth 号池维护总览','按平台和分组查看 OAuth 账号可用性、额度风险与调度建议。',btn('jump','查看调度建议','sliders-horizontal','primary',`data-tab="policy"`)) +
         `<div class="metric-grid">${tiles.map(([id,title,num,hint,glyph]) =>
         `<button type="button" class="metric metric-card-action ${tone(id)}" data-pg="filter" data-key="${id}" aria-pressed="${s.filter === id}"><span class="metric-label">${icon(glyph)}${title}</span>
           <strong class="metric-value">${num}</strong><span class="metric-sub">${esc(hint)}</span></button>`).join('')}</div>
@@ -629,9 +794,9 @@ window.PoolGuardUi = (() => {
         { key:'quota7d', label:'7d 剩余' }, { key:'last', label:'最近采样' }
       ];
       const body = visible.map(row => {
-        const a = row.account, m = row.member, editable = memberInEverySelectedGroup(m);
+        const a = row.account, m = row.member, editable = memberInSelectedGroup(m);
         return `<tr>${listCell('监控范围',p.quotaIds===null ? badge('全部') : multi('quotaIds',a.id,'#' + a.id,!editable))}
-          ${listCell('账号',`${nameCell(a)}<small>分组：${esc(memberGroups(m))}${editable ? '' : ' · 仅该分组'}</small>`)}${listCell('当前状态',assigned(m,a))}
+          ${listCell('账号',`${nameCell(a)}<small>分组：${esc(memberGroups(m))}${memberInEverySelectedGroup(m) ? '' : ' · 按所属分组保存'}</small>`)}${listCell('当前状态',assigned(m,a))}
           ${listCell('5h 剩余',meter(m.readings?.windows[0]))}${listCell('7d 剩余',meter(m.readings?.windows[1]))}${listCell('最近采样',date(a.quota?.at))}</tr>`;
       }).join('');
       return demoHead('额度提醒','勾选多个分组时合并展示全部 OAuth 账号并自动去重；每个账号独立判断 5h、7d、积分和重置时间。',btn('save','保存额度规则','save','primary',disabled(!hasPendingChanges()))) +
@@ -690,10 +855,10 @@ window.PoolGuardUi = (() => {
         { key:'admission', label:'当前准入 / 托管' }
       ];
       const body = visible.map(row => {
-        const m = row.member, a = row.account, editable = memberInEverySelectedGroup(m);
+        const m = row.member, a = row.account, editable = memberInSelectedGroup(m);
         const reserveOff = !editable || !canProbeAccount(a);
         const tuneOff = !editable || !canTuneAccount(a);
-        return `<tr>${listCell('账号',`${nameCell(a)}<small>分组：${esc(memberGroups(m))}</small>`)}${listCell('调度状态',assigned(m,a))}
+        return `<tr>${listCell('账号',`${nameCell(a)}<small>分组：${esc(memberGroups(m))}${memberInEverySelectedGroup(m) ? '' : ' · 按所属分组保存'}</small>`)}${listCell('调度状态',assigned(m,a))}
           ${listCell('优先级',a.priority)}${listCell('质量',quality(m.quality))}
           ${listCell('冷备启用',multi('reserveIds',m.id,'可启用',!p.reserveIds.includes(m.id) && (reserveOff || a.schedulable || p.tuneIds.includes(m.id))))}
           ${listCell('常开调优',multi('tuneIds',m.id,'可调优',!p.tuneIds.includes(m.id) && (tuneOff || !a.schedulable || p.reserveIds.includes(m.id))))}
@@ -706,7 +871,7 @@ window.PoolGuardUi = (() => {
         demoPanel('分组调度策略','配置范围、质量门槛、故障触发和恢复条件。保存时仅更新调度策略，不会覆盖各分组的额度或巡检计划。',`<div class="pg-demo-form-block"><div class="pg-filters">${picker()}${model(p.mode !== 'advice')}${select('mode','执行方式',Object.entries(modes),p.mode)}
         ${check('enabled','分组监控')}${btn('trial','试算当前策略','play')}</div>
         ${recommendation(r)}
-        ${heading('账号授权',jump('quality',s.group,'质量巡检'))}
+        ${heading('账号授权',jump('quality','','质量巡检'))}
         ${listTable('policy',columns,body,rows.length,'本组没有可识别的 OAuth 账号')}
         ${heading('故障触发与恢复')}${triggers()}
         ${heading('供应商与优先级')}
@@ -751,6 +916,35 @@ window.PoolGuardUi = (() => {
         ].filter(Boolean);
         return parts.length ? parts.join(' · ') : '已完成';
       };
+      const probeDiagnosticBox = () => {
+        const diag = data.status.probeDiagnostics;
+        if (!diag) return '';
+        const blocks = [];
+        if (diag.globalBlockers?.length) {
+          blocks.push(`<div class="pg-advice amber" data-probe-diagnostics><div>${badge('自动巡检未运行','amber')}<strong>全站开关尚未放行自动质量巡检</strong>
+            <small>${esc(diag.globalBlockers.join('；'))}</small></div>${btn('global','前往全站设置','settings-2','secondary')}</div>`);
+        }
+        if (diag.running) {
+          const runningName = groups.get(diag.running.gid)?.name || '#' + diag.running.gid;
+          blocks.push(note(`后台正在执行质量巡检：${runningName} · 账号 #${diag.running.aid}（页面每 10 秒自动刷新进度）。`, 'blue'));
+        }
+        const savedEnabledIds = selectedIds.filter(id => policy(id).probe?.enabled);
+        if (savedEnabledIds.length) {
+          const lines = savedEnabledIds.map(id => {
+            const gname = groups.get(id)?.name || '#' + id;
+            const info = diag.groups?.[id];
+            if (!info) return `${gname}：等待后台采集快照`;
+            if (info.state === 'cooldown' && info.nextAt) return `${gname}：轮询冷却中，预计 ${date(info.nextAt)} 触发下次自动巡检`;
+            return `${gname}：${info.reason}`;
+          });
+          const hasWarn = savedEnabledIds.some(id => ['blocked','no_eligible','quiet'].includes(diag.groups?.[id]?.state));
+          const allReady = !diag.globalBlockers?.length && savedEnabledIds.every(id => diag.groups?.[id]?.state === 'ready');
+          blocks.push(note('自动轮询诊断：' + lines.join(' ｜ '), hasWarn ? 'amber' : allReady ? 'green' : 'blue'));
+        } else if (q.enabled && s.dirty) {
+          blocks.push(note('已勾选「定时轮询」，点击「保存巡检计划」后立即生效。', 'amber'));
+        }
+        return blocks.join('');
+      };
       return demoHead('质量巡检','勾选多个分组时合并展示全部 OAuth 账号并自动去重；保存时仅更新巡检计划并按账号归属自动写入各分组。',`${btn('probe','检测下一个','play','primary',disabled(!available || !hasSavedProbe || s.dirty))}${btn('save','保存巡检计划','save','secondary',disabled(!hasPendingChanges()))}`) +
         demoPanel('质量巡检计划',data.global.autoDisableQuality
           ? '质量证据会影响调度准入；明确巡检不通过的已开启账号会按全站设置自动关闭调度。'
@@ -758,6 +952,7 @@ window.PoolGuardUi = (() => {
         ${data.status.pendingProbe ? btn('cancelProbe','停止当前巡检','square','danger') :
           btn('probe','检测下一个','play','primary',disabled(!available || !hasSavedProbe || s.dirty))}
         ${btn('global','全局题目','settings-2')}</div>
+        ${probeDiagnosticBox()}
         ${note(data.status.detector
           ? 'OAuth 账号通过 Provider Monitor 内网代理取样；未配置代理 Secret 时会安全拒绝主动检测。'
           : '未配置降智检测定向授权。Key 与 OAuth 账号都不会发起主动检测；OAuth 账号还需要 Provider Monitor 代理 Secret。',
@@ -938,11 +1133,13 @@ window.PoolGuardUi = (() => {
       discard();
       if (tab==='global' && s.tab!=='global') s.back=s.tab;
       s.tab=tab;
+      s.clearedSelection=false;
       s.columnMenuOpen=false;
-      if (id && groups.has(id)) {
+      if (['quota','policy','quality','simulate'].includes(tab)) {
+        restoreTabGroups(tab, id);
+      } else if (id && groups.has(id)) {
         s.group=id; s.selectedGroups=[id];
       }
-      normalizeGroupSelection();
       if (['accounts','audit'].includes(tab)) {
         s.selectedScopes = id && groups.has(id) ? [id] : [];
         s.scope = id && groups.has(id) ? id : '';
@@ -961,7 +1158,7 @@ window.PoolGuardUi = (() => {
       clearTimeout(timer);
       if (!isActive()) return;
       timer=setTimeout(async () => {
-        if (document.hidden || hasPendingChanges() || s.busy || s.tab==='simulate' || root.contains(document.activeElement) &&
+        if (document.hidden || s.dirty || s.busy || s.tab==='simulate' || root.contains(document.activeElement) &&
           document.activeElement.matches('input,select,textarea')) { startTimer(); return; }
         try { await load({ silent:true }); } catch { setConnection(false,'刷新失败'); }
       }, 10000);
@@ -969,7 +1166,7 @@ window.PoolGuardUi = (() => {
 
     async function load({ silent=false }={}) {
       if (!isActive()) return;
-      if (hasPendingChanges()) {
+      if (s.dirty) {
         if (silent || !await confirmLeave()) return;
         discard();
       }
@@ -981,16 +1178,25 @@ window.PoolGuardUi = (() => {
       requestController = controller;
       try {
         const value=await api('/api/pool-guard' + (directory?'?directory=1':''), { signal: controller.signal });
-        if (!isActive() || sequence!==request || hasPendingChanges()) return;
+        if (!isActive() || sequence!==request || s.dirty) return;
+        const hadData = Boolean(data && data.scope===value.scope);
         if (data && data.scope!==value.scope) { s=initial(); data=null; }
         if (directory) s.tick=Date.now();
         data={ ...value,channels:value.channels || data?.channels };
         accounts=new Map(data.accounts.map(row=>[row.id,row]));
         groups=new Map(data.reports.map(row=>[row.id,row]));
-        if (!active()) s.group=data.reports[0]?.id || '';
-        normalizeGroupSelection();
-        if (!s.selectedGroups.length && s.group) s.selectedGroups=[s.group];
-        s.selectedGroups=[...new Set(s.selectedGroups.filter(id=>groups.has(id)))];
+        hydrateViewState(data.scope);
+        if (oauthOnlyTab()) {
+          if (!hadData && !s.clearedSelection) restoreTabGroups(s.tab);
+          else normalizeGroupSelection();
+          if (s.selectionDirty && !s.dirty && s.group && s.selectedGroups.length) {
+            s.draft = structuredClone(mergedGroupConfig(s.tab));
+          }
+        } else {
+          if (!active()) s.group=data.reports[0]?.id || '';
+          s.selectedGroups=[...new Set(s.selectedGroups.filter(id=>groups.has(id)))];
+          if (!s.selectedGroups.length && s.group) s.selectedGroups=[s.group];
+        }
         s.selectedScopes=[...new Set(s.selectedScopes.filter(id=>groups.has(id)))];
         if (s.scope && !groups.has(s.scope)) s.scope='';
         if (!s.selectedScopes.length && s.scope && groups.has(s.scope)) s.selectedScopes=[s.scope];
@@ -1191,6 +1397,12 @@ window.PoolGuardUi = (() => {
           message = '已按当前分组账号范围保存；不属于当前分组或不可用的旧选择已自动排除';
         }
       }
+      if (!global && groupIds.length) {
+        s.selectedGroups = [...groupIds];
+        s.group = groupIds.includes(s.group) ? s.group : groupIds[0];
+        s.clearedSelection = false;
+        rememberTabGroups(s.tab, true);
+      }
       discard();
       toast(message);
       await load();
@@ -1253,10 +1465,16 @@ window.PoolGuardUi = (() => {
         if (!await confirmLeave()) return;
         discard();
         s.platform = b.dataset.platform || 'all';
+        s.clearedSelection = false;
         const valid = new Set(visibleGroups().map(r => r.id));
-        s.selectedGroups = s.selectedGroups.filter(gid => valid.has(gid));
-        if (!valid.has(s.group)) s.group = s.selectedGroups[0] || visibleGroups()[0]?.id || '';
-        if (s.group && !s.selectedGroups.length && oauthOnlyTab()) s.selectedGroups = [s.group];
+        if (oauthOnlyTab()) {
+          s.selectedGroups = s.selectedGroups.filter(gid => valid.has(gid));
+          if (!s.selectedGroups.length) restoreTabGroups(s.tab);
+          else s.group = primaryGroupFor(s.selectedGroups, s.tab, s.group);
+        } else {
+          s.selectedGroups = s.selectedGroups.filter(gid => valid.has(gid));
+          if (!valid.has(s.group)) s.group = s.selectedGroups[0] || visibleGroups()[0]?.id || '';
+        }
         s.selectedScopes = s.selectedScopes.filter(gid => valid.has(gid));
         s.scope = s.selectedScopes.length === 1 ? s.selectedScopes[0] : '';
         s.page = 0; if (s.listPage[s.tab] != null) s.listPage[s.tab] = 0; render(); return;
@@ -1266,8 +1484,10 @@ window.PoolGuardUi = (() => {
         discard();
         const list = visibleGroups().map(r => r.id);
         s.selectedGroups = key === 'group-all' ? list : [];
-        s.group = s.selectedGroups[0] || '';
+        s.clearedSelection = key === 'group-none' || !s.selectedGroups.length;
+        s.group = s.selectedGroups.length ? primaryGroupFor(s.selectedGroups, s.tab, s.group) : '';
         if (s.group) {
+          rememberTabGroups(s.tab);
           s.draft=structuredClone(mergedGroupConfig(s.tab));
           s.selectionDirty=true;
         }
@@ -1316,7 +1536,7 @@ window.PoolGuardUi = (() => {
       if (key==='list-sort') {
         const listTab = b.dataset.listTab, sortKey = b.dataset.sortKey, current = s.listSort[listTab] || { key:sortKey, dir:'asc' };
         s.listSort[listTab] = current.key === sortKey ? { key:sortKey, dir:current.dir === 'asc' ? 'desc' : 'asc' } : { key:sortKey, dir:'asc' };
-        s.listPage[listTab]=0; render(); return;
+        s.listPage[listTab]=0; persistViewState(); render(); return;
       }
       if (key==='list-bulk') { openBulkList(b.dataset.listTab,b.dataset.listKey); return; }
       if (key==='list-prev' || key==='list-next') {
@@ -1342,6 +1562,7 @@ window.PoolGuardUi = (() => {
         const column=accountColumnDefs.find(item=>item.key===b.dataset.column && item.hideable);
         if (!column) return;
         s.accountHiddenColumns=[...new Set([...s.accountHiddenColumns,column.key])];
+        persistViewState();
         render();
         return;
       }
@@ -1393,6 +1614,7 @@ window.PoolGuardUi = (() => {
         const tab = target.dataset.pgListSize;
         s.listSize[tab] = Number(target.value);
         s.listPage[tab] = 0;
+        persistViewState();
         render();
         return;
       }
@@ -1417,9 +1639,13 @@ window.PoolGuardUi = (() => {
           const selected = new Set(selectedGroupIds());
           if (target.checked) selected.add(target.value); else selected.delete(target.value);
           s.selectedGroups = [...selected];
-          if (target.checked) s.group = target.value;
-          else if (target.value === s.group) s.group = s.selectedGroups[0] || '';
-          if (s.group && s.selectedGroups.length) {
+          s.clearedSelection = !s.selectedGroups.length;
+          if (!s.selectedGroups.length) {
+            s.group = '';
+          } else {
+            const preferred = target.checked && isGroupConfigured(target.value, s.tab) ? target.value : s.group;
+            s.group = primaryGroupFor(s.selectedGroups, s.tab, preferred);
+            rememberTabGroups(s.tab);
             s.draft=structuredClone(mergedGroupConfig(s.tab));
             s.selectionDirty=true;
           }
@@ -1496,6 +1722,7 @@ window.PoolGuardUi = (() => {
         const hidden=new Set(s.accountHiddenColumns);
         if (e.target.checked) hidden.delete(column.key); else hidden.add(column.key);
         s.accountHiddenColumns=[...hidden];
+        persistViewState();
         render();
         return;
       }
@@ -1506,7 +1733,7 @@ window.PoolGuardUi = (() => {
           (draft().quotaIds===null || draft().quotaIds.includes(m.id))),draft().quota || data.global.quota);
       }
     });
-    window.addEventListener('beforeunload',e=>{ if (isActive() && hasPendingChanges()) { e.preventDefault(); e.returnValue=''; } });
+    window.addEventListener('beforeunload',e=>{ if (isActive() && s.dirty) { e.preventDefault(); e.returnValue=''; } });
     function leave() {
       if (!allowLeave()) return false;
       sequence++; requestController?.abort(); requestController=null; clearTimeout(timer); discard();

@@ -176,10 +176,10 @@ class GuardQuality {
       const sharedIds = new Set(accounts.filter(a => a.type === 'oauth' && a.shared && !a.hasChildren && a.groupIds?.length > 1)
         .map(a => a.id));
       const tag = profile(cfg.global, p);
-      const last = jobs.find(job => job.gid === group.id);
+      const last = jobs.find(job => job.gid === group.id && job.profile === tag && job.result?.reason !== '巡检已中止');
       if (last && now - last.at < (manual ? 30 : q.intervalMinutes * 60) * 1000) continue;
-      const accountRecent = a => jobs.find(j => j.aid === a.id &&
-        (j.gid === group.id || sharedIds.has(a.id) && j.profile === tag))?.at || 0;
+      const accountRecent = a => jobs.find(j => j.aid === a.id && j.result?.reason !== '巡检已中止' &&
+        (j.gid === group.id && j.profile === tag || sharedIds.has(a.id) && j.profile === tag))?.at || 0;
       const choices = accounts.filter(a => q.ids.includes(a.id) && !p.lockedIds.includes(a.id) &&
         !a.shadow && !a.hasChildren && (!a.shared || a.type === 'oauth' && a.groupIds?.length > 1) && a.direct &&
         !unavailable(a, p.model, now) &&
@@ -249,6 +249,64 @@ class GuardQuality {
         });
       }
     });
+  }
+
+  diagnose(site, cfg, frames) {
+    const now = this.now();
+    const globalBlockers = [];
+    if (!this.detector.configured()) globalBlockers.push('未配置降智检测定向服务（POOL_GUARD_DETECTOR_URL / TOKEN / SITE）');
+    if (!cfg.global.enabled) globalBlockers.push('全站后台采集已暂停');
+    if (cfg.global.frozen) globalBlockers.push('全站处于「变更冻结」状态，自动巡检不会运行（请到全站设置取消冻结）');
+    if (!cfg.global.probe) globalBlockers.push('全站未开启「允许质量巡检」（请到全站设置勾选开启）');
+    const jobs = this.store.jobs(site);
+    const groups = {};
+    for (const frame of frames) {
+      const { policy: p, group, accounts } = frame;
+      const q = p.probe;
+      if (!q.enabled) { groups[group.id] = { state: 'off', reason: '未开启定时轮询' }; continue; }
+      if (group.status !== 'active') { groups[group.id] = { state: 'blocked', reason: '分组在主站已停用' }; continue; }
+      if (!p.enabled) { groups[group.id] = { state: 'blocked', reason: '分组监控已暂停（请在调度策略开启分组监控）' }; continue; }
+      if (!p.model) { groups[group.id] = { state: 'blocked', reason: '未指定目标模型' }; continue; }
+      if (!q.ids.length) { groups[group.id] = { state: 'blocked', reason: '未勾选巡检账号' }; continue; }
+      if (quiet(q, now)) { groups[group.id] = { state: 'quiet', reason: `暂停时段中（${q.quietStart}-${q.quietEnd}）` }; continue; }
+      const sharedIds = new Set(accounts.filter(a => a.type === 'oauth' && a.shared && !a.hasChildren && a.groupIds?.length > 1)
+        .map(a => a.id));
+      const tag = profile(cfg.global, p);
+      const last = jobs.find(job => job.gid === group.id && job.profile === tag && job.result?.reason !== '巡检已中止');
+      const intervalMs = q.intervalMinutes * 60 * 1000;
+      if (last && now - last.at < intervalMs) {
+        groups[group.id] = { state: 'cooldown', nextAt: last.at + intervalMs, reason: '轮询间隔冷却中' };
+        continue;
+      }
+      const accountRecent = a => jobs.find(j => j.aid === a.id && j.result?.reason !== '巡检已中止' &&
+        (j.gid === group.id && j.profile === tag || sharedIds.has(a.id) && j.profile === tag))?.at || 0;
+      const reasons = new Map();
+      const eligible = [];
+      for (const id of q.ids) {
+        const a = accounts.find(item => item.id === id);
+        let skip = null;
+        if (!a) skip = '不在当前分组';
+        else if (p.lockedIds.includes(a.id)) skip = '人工锁定';
+        else if (a.shadow || a.hasChildren || (a.shared && !(a.type === 'oauth' && a.groupIds?.length > 1)) || !a.direct) skip = '不可定向';
+        else skip = unavailable(a, p.model, now);
+        if (!skip && sharedIds.has(a.id) && now - accountRecent(a) < intervalMs) skip = '跨组刚巡检冷却中';
+        if (skip) reasons.set(skip, (reasons.get(skip) || 0) + 1);
+        else eligible.push(a);
+      }
+      if (!eligible.length) {
+        const summary = [...reasons.entries()].map(([name, count]) => `${name} ${count} 个`).join('、');
+        groups[group.id] = { state: 'no_eligible', reason: '已选账号当前均不可巡检：' + (summary || '无可用账号') };
+        continue;
+      }
+      eligible.sort((a, b) => accountRecent(a) - accountRecent(b));
+      groups[group.id] = { state: 'ready', nextAccountId: eligible[0].id, eligibleCount: eligible.length,
+        reason: `就绪，下一目标 #${eligible[0].id}（共 ${eligible.length} 个可测）` };
+    }
+    return {
+      globalBlockers,
+      running: this.currentJob ? { gid: this.currentJob.gid, aid: this.currentJob.aid } : null,
+      groups
+    };
   }
 
   cancel() { this.controller?.abort(); }
