@@ -123,6 +123,14 @@ async function main() {
         assert.equal(await page.locator('#cc-help').isVisible(), true);
 
         // Master-detail software workbench + Command Palette search reveal
+        await page.locator('#tab-app-codex-desktop').click();
+        assert.equal(await page.locator('#app-codex-desktop').isVisible(), true);
+        await page.locator('#tab-app-claude-desktop').click();
+        assert.equal(await page.locator('#app-claude-desktop').isVisible(), true);
+        await page.locator('#tab-app-cherry').click();
+        assert.equal(await page.locator('#cherry').isVisible(), true);
+        await page.locator('#tab-app-chatbox').click();
+        assert.equal(await page.locator('#chatbox').isVisible(), true);
         await page.locator('#tab-app-cursor').click();
         assert.equal(await page.locator('#app-cursor').isVisible(), true);
         await page.locator('#open-search').click();

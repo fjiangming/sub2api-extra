@@ -468,7 +468,7 @@
         return { topic, score: scores.includes(0) ? 0 : scores.reduce((a, b) => a + b, 0) };
       }).filter(r => r.score > 0).sort((a, b) => b.score - a.score).map(r => r.topic);
     } else {
-      found = topics.filter(t => ['key', 'cherry', 'chatbox', 'cc-switch', 'ai-guide', 'app-codex', 'app-claude-code', 'faq'].includes(t.id));
+      found = topics.filter(t => ['key', 'client-codex-desktop', 'client-claude-desktop', 'cc-switch', 'ai-guide', 'app-deepseek-harness', 'cherry', 'faq'].includes(t.id));
     }
     const items = found.map((topic, i) => {
       const li = document.createElement('li');

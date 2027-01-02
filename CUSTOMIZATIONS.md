@@ -1,5 +1,13 @@
 # 个性化功能维护台账
 
+## 2027-01-02 新手手册调整主流桌面端与聊天软件接入位置及模型推荐
+
+- `operations-center/public/documents/yunhop-guide/index.html`：将接入步骤 `02 连接聊天软件` 中的 Cherry Studio 与 Chatbox 替换为当前主流的 **Codex**（`#client-codex-desktop`）与 **Claude Code Desktop**（`#client-claude-desktop`），均通过 **CC Switch（CCS）** 一键导入并重启桌面端生效；润色该步引导文案，明确 **GPT 模型推荐用 Codex**、**Claude 模型推荐用 Claude Code Desktop**、**国产模型（国模）推荐用 DeepSeek Harness（dsh）**，右侧速查卡同步提供 Codex 地址（`https://yunhop.cc/v1`）与 Claude Code Desktop 根地址（`https://yunhop.cc`）一键复制。同步在按需接入 `06 常用 AI 软件设置教程` 的「桌面与编辑器」分组中新增 **Codex 桌面版**（`#app-codex-desktop`）与 **Claude Code Desktop**（`#app-claude-desktop`）CCS 配置教程，并将原有的 **Cherry Studio**（`#cherry`）与 **Chatbox**（`#chatbox`）移入该分组，保留原锚点 ID 与标准聊天地址核对说明。
+- `operations-center/public/documents/yunhop-guide/guide.js`、`ai-reference.md`、`software-recipes.json`：更新默认搜索推荐列表，同步模型与客户端选型推荐、CCS 桌面端重启生效步骤以及新增的两款桌面编辑器条目。
+- `operations-center/scripts/documents-browser-check.cjs`：扩展第 `06` 步软件切换回归断言，覆盖 Codex 桌面版、Claude Code Desktop、Cherry Studio 与 Chatbox 的点击切换与可见性。
+
+验证：`npm run check:documents`、`node --test tests/public-documents.test.js`（5 项全部通过）、`git diff --check` 及 Chromium 1440px（浅/深色）、390px 手机与 320px 窄屏四套全流程浏览器回归通过，零页面错误与零外部请求；已在本地预览中复核渲染效果，未部署服务器。
+
 ## 2027-01-02 修复号池维护配置状态恢复与自动巡检触发
 
 修复质量巡检保存后下次打开未恢复已配置分组与参数的问题，并一并排查修复额度提醒、调度策略、模拟回放等配置页的同类多分组覆盖与无法跨组勾选问题；同时排查并修复保存巡检配置后未能及时自动触发后台巡检与页面无状态反馈的问题。

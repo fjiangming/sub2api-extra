@@ -181,7 +181,7 @@
           </button>
           <button type="button" role="tab" class="step-trigger" id="step-tab-client" data-step="client" aria-controls="client" aria-selected="false">
             <span class="step-badge">02</span>
-            <span class="step-meta"><strong>连接聊天软件</strong><small>Cherry Studio / Chatbox</small></span>
+            <span class="step-meta"><strong>连接聊天软件</strong><small>Codex / Claude Code Desktop</small></span>
           </button>
           <button type="button" role="tab" class="step-trigger" id="step-tab-verify" data-step="verify" aria-controls="verify" aria-selected="false">
             <span class="step-badge">03</span>
@@ -213,67 +213,70 @@
           </article>
 
           <!-- Step 02 (Split: Left Instructions + Right Live Reference Sheet) -->
-          <article class="step-pane" id="client" data-step-pane="client" data-entry="02 连接聊天软件" data-keywords="客户端 安装 配置 接口地址 服务商 带不带 v1 base url">
+          <article class="step-pane" id="client" data-step-pane="client" data-entry="02 连接聊天软件" data-keywords="客户端 安装 配置 接口地址 服务商 ccs cc switch codex claude code desktop dsh 国模">
             <div class="pane-head">
               <span class="pane-step-pill">STEP 02 / 03</span>
               <h3>把三项资料填进聊天软件</h3>
-              <p class="pane-lead">第一次使用，跟着 Cherry Studio 的步骤即可。已经在用 Chatbox 的读者，可以直接看对应设置，不必安装两个软件。</p>
+              <p class="pane-lead">选对工具接入更顺手：<strong>GPT 模型</strong>推荐用 <b>Codex</b>，<strong>Claude 模型</strong>推荐用 <b>Claude Code Desktop</b>，<strong>国产模型（国模）</strong>推荐用 <a href="#app-deepseek-harness">DeepSeek Harness（dsh）</a>。前两款直接使用 <b>CC Switch（CCS）</b> 一键导入即可；若偏好 Cherry Studio、Chatbox 或需要配置 dsh，可在<a href="#software-guides">常用 AI 软件设置</a>中查看。</p>
             </div>
 
             <div class="client-split">
               <div class="client-left">
-                <div id="client-tabs" class="pill-tabs js-control" role="tablist" aria-label="选择聊天软件">
-                  <button type="button" role="tab" id="tab-cherry" aria-controls="cherry" aria-selected="true"><i class="ic i-monitor" aria-hidden="true"></i>Cherry Studio</button>
-                  <button type="button" role="tab" id="tab-chatbox" aria-controls="chatbox" aria-selected="false"><i class="ic i-message-square" aria-hidden="true"></i>Chatbox</button>
+                <div id="client-tabs" class="pill-tabs js-control" role="tablist" aria-label="选择主流客户端">
+                  <button type="button" role="tab" id="tab-codex-desktop" aria-controls="client-codex-desktop" aria-selected="true"><i class="ic i-monitor" aria-hidden="true"></i>Codex</button>
+                  <button type="button" role="tab" id="tab-claude-desktop" aria-controls="client-claude-desktop" aria-selected="false"><i class="ic i-message-square" aria-hidden="true"></i>Claude Code Desktop</button>
                 </div>
-                <div class="client-panel" id="cherry" data-entry="Cherry Studio 设置" data-keywords="自定义服务商 端点 启用 获取模型列表 添加">
-                  <h4>Cherry Studio 设置</h4>
+                <div class="client-panel" id="client-codex-desktop" data-entry="Codex（CCS 一键接入）" data-keywords="codex desktop 桌面版 ccs cc switch gpt responses 导入">
+                  <h4>Codex（CCS 一键接入）</h4>
                   <ol class="step-list">
-                    <li><strong>添加服务商。</strong>从<a href="https://cherryai.com.cn/docs/zh-cn/cherry-studio/installation/" target="_blank" rel="noopener noreferrer">官方安装页</a>安装桌面版。打开“设置 → 模型服务 → 添加服务商”，名称填 <b>YunHop</b>，端点选 <b>OpenAI</b>（聊天），不是 OpenAI Responses。</li>
-                    <li><strong>填写地址和密钥。</strong>根据右侧的字段对照表填入，再点“添加”或“保存”。如果软件预览的路径里已经有两个 <code>/v1</code>，把地址改为不带 <code>/v1</code> 的站点根地址。</li>
-                    <li><strong>添加模型并启用。</strong>在 YunHop 服务商页点“获取模型列表”，点一个聊天模型旁的“＋”，再打开服务商的启用开关。</li>
+                    <li><strong>安装 Codex 与 CC Switch。</strong>在电脑上安装 Codex 桌面端，并从<a href="https://github.com/farion1231/cc-switch/releases" target="_blank" rel="noopener noreferrer">CC Switch 官方发布页</a>下载安装 CC Switch（简称 <b>CCS</b>）后打开一次。</li>
+                    <li><strong>从 YunHop 密钥行一键导入。</strong>登录<a href="https://yunhop.cc/keys" target="_blank" rel="noopener noreferrer">API 密钥页</a>，找到支持 GPT / Responses 的密钥行，点击“导入到 CC Switch（CCS）”，浏览器提示时允许打开应用。</li>
+                    <li><strong>在 CCS 中启用并重开客户端。</strong>在 CC Switch 左侧选择 <b>Codex</b>，核对名称、接口地址（标准为 <code>https://yunhop.cc/v1</code>）与模型后保存并启用 YunHop，再<strong>完全退出并重启 Codex</strong>即可对话。</li>
                   </ol>
-                  <a class="doc-ext-link" href="https://cherryai.com.cn/docs/zh-cn/pre-basic/providers/zi-ding-yi-fu-wu-shang/" target="_blank" rel="noopener noreferrer"><i class="ic i-book-open" aria-hidden="true"></i>对照 Cherry Studio 官方界面图<i class="ic i-arrow-up-right" aria-hidden="true"></i></a>
+                  <a class="doc-ext-link" href="#cc-switch"><i class="ic i-book-open" aria-hidden="true"></i>查看 CC Switch 详细图文与手动配置<i class="ic i-arrow-right" aria-hidden="true"></i></a>
                 </div>
-                <div class="client-panel" id="chatbox" data-entry="Chatbox 设置" data-keywords="自定义提供方 api host api path custom openai compatible">
-                  <h4>Chatbox 设置</h4>
+                <div class="client-panel" id="client-claude-desktop" data-entry="Claude Code Desktop（CCS 一键接入）" data-keywords="claude code desktop 桌面版 ccs cc switch messages 导入">
+                  <h4>Claude Code Desktop（CCS 一键接入）</h4>
                   <ol class="step-list">
-                    <li><strong>添加自己的提供方。</strong>从<a href="https://chatboxai.app/zh" target="_blank" rel="noopener noreferrer">Chatbox 官网</a>安装并打开客户端，进入“设置 → 模型提供方 → 添加”。选择自定义提供方，类型选 OpenAI API 兼容，名称填 <b>YunHop</b>。</li>
-                    <li><strong>区分地址与路径。</strong>把 <code>https://yunhop.cc/v1</code> 填入 API Host（或 Base URL）。若有单独的 API Path 栏，填 <code>/chat/completions</code>。若版本已把 Path 固定为 <code>/v1/chat/completions</code>，则 Host 只填 <code>https://yunhop.cc</code>。两栏拼起来应恰好得到下表的完整地址。</li>
-                    <li><strong>保存并选模型。</strong>在 API Key 栏粘贴自己的密钥，在模型列表中按下表填写模型 ID。保存后回到对话，选择刚添加的 YunHop 模型，不要选回 Chatbox 自带服务。</li>
+                    <li><strong>安装桌面端与 CC Switch。</strong>安装 Claude Code Desktop 桌面端，并从<a href="https://github.com/farion1231/cc-switch/releases" target="_blank" rel="noopener noreferrer">CC Switch 官方发布页</a>下载安装 CC Switch（简称 <b>CCS</b>）后打开一次。</li>
+                    <li><strong>从 YunHop 密钥行一键导入。</strong>登录<a href="https://yunhop.cc/keys" target="_blank" rel="noopener noreferrer">API 密钥页</a>，找到支持 Claude / Messages 的密钥行，点击“导入到 CC Switch（CCS）”，浏览器提示时允许打开应用。</li>
+                    <li><strong>在 CCS 中启用并重开客户端。</strong>在 CC Switch 左侧选中对应的 Claude 目标，核对接口地址（标准根地址为 <code>https://yunhop.cc</code>，不要追加 <code>/v1/messages</code>）与模型后保存并启用，再<strong>完全退出并重启桌面端</strong>即可生效。</li>
                   </ol>
-                  <a class="doc-ext-link" href="https://chatboxai.app/zh/guide/byok" target="_blank" rel="noopener noreferrer"><i class="ic i-book-open" aria-hidden="true"></i>查看 Chatbox 自带密钥说明<i class="ic i-arrow-up-right" aria-hidden="true"></i></a>
+                  <a class="doc-ext-link" href="#cc-switch"><i class="ic i-book-open" aria-hidden="true"></i>查看 CC Switch 详细图文与手动配置<i class="ic i-arrow-right" aria-hidden="true"></i></a>
                 </div>
               </div>
 
               <aside class="client-right">
                 <div class="config-card">
                   <div class="config-card-head">
-                    <span>字段对照表</span>
-                    <small>OpenAI 兼容聊天</small>
+                    <span>CCS 导入与地址速查</span>
+                    <small>按模型选工具</small>
                   </div>
                   <dl class="kv-list">
                     <div>
-                      <dt>Base URL <small>基础地址</small></dt>
+                      <dt>Codex 地址 <small>GPT / Responses</small></dt>
                       <dd class="kv-copy-row">
                         <code id="field-base">https://yunhop.cc/v1</code>
-                        <button class="copy-icon-btn js-control" type="button" data-copy="field-base" aria-label="复制 OpenAI 基础地址" title="复制基础地址"><i class="ic i-copy" aria-hidden="true"></i></button>
+                        <button class="copy-icon-btn js-control" type="button" data-copy="field-base" aria-label="复制 Codex 基础地址" title="复制基础地址"><i class="ic i-copy" aria-hidden="true"></i></button>
+                      </dd>
+                    </div>
+                    <div>
+                      <dt>Claude Code Desktop 地址 <small>Claude / Messages</small></dt>
+                      <dd class="kv-copy-row">
+                        <code id="field-claude-base">https://yunhop.cc</code>
+                        <button class="copy-icon-btn js-control" type="button" data-copy="field-claude-base" aria-label="复制 Claude 根地址" title="复制根地址"><i class="ic i-copy" aria-hidden="true"></i></button>
                       </dd>
                     </div>
                     <div>
                       <dt>API Key <small>密钥</small></dt>
-                      <dd>你在第一步创建的完整密钥</dd>
+                      <dd>通过 CCS 一键导入自动填入，或在<a href="https://yunhop.cc/keys" target="_blank" rel="noopener noreferrer">密钥页</a>复制使用</dd>
                     </div>
                     <div>
-                      <dt>Model <small>模型 ID</small></dt>
-                      <dd>手动添加时，填这把密钥可用的完整模型 ID，可在<a href="https://yunhop.cc/model-plaza" target="_blank" rel="noopener noreferrer">模型广场</a>查到。</dd>
-                    </div>
-                    <div>
-                      <dt>完整请求地址 <small>仅用于核对</small></dt>
-                      <dd><code>https://yunhop.cc/v1/chat/completions</code></dd>
+                      <dt>国模推荐 <small>DeepSeek 等</small></dt>
+                      <dd>推荐使用 <a href="#app-deepseek-harness">DeepSeek Harness（dsh）</a>，或前往<a href="#software-guides">常用软件设置</a>查看。</dd>
                     </div>
                   </dl>
-                  <p class="config-footnote">以上是标准 OpenAI 聊天配置。如果你的密钥页为当前分组提供了专用地址或协议，请用该页面的配置，不要自行删改其中的前缀。</p>
+                  <p class="config-footnote">使用 CCS 导入时会自动带入对应密钥的专用地址与协议；若密钥页给出了专用前缀，请保留不要自行删改。</p>
                 </div>
               </aside>
             </div>
@@ -426,7 +429,7 @@
             <h2>常用 AI 软件设置教程</h2>
           </div>
         </div>
-        <p class="section-intro">只看你正在用的那一款。下列地址是标准示例；如果 YunHop 的“使用密钥”给了你专用地址，请用它。日常聊天软件另见 <a href="#cherry">Cherry Studio</a> 和 <a href="#chatbox">Chatbox</a>。</p>
+        <p class="section-intro">只看你正在用的那一款。下列地址是标准示例；如果 YunHop 的“使用密钥”给了你专用地址，请用它。<strong>GPT 模型</strong>推荐 Codex，<strong>Claude 模型</strong>推荐 Claude Code Desktop，<strong>国模</strong>推荐 DeepSeek Harness（dsh）。</p>
 
         <div class="agent-test-bar" id="agent-check">
           <div class="agent-test-meta">
@@ -452,6 +455,18 @@
             </button>
 
             <div class="app-group-label"><i class="ic i-laptop" aria-hidden="true"></i>桌面与编辑器</div>
+            <button type="button" role="tab" class="app-tab" id="tab-app-codex-desktop" aria-controls="app-codex-desktop" aria-selected="false">
+              <strong>Codex 桌面版</strong><small>CCS · GPT</small>
+            </button>
+            <button type="button" role="tab" class="app-tab" id="tab-app-claude-desktop" aria-controls="app-claude-desktop" aria-selected="false">
+              <strong>Claude Code Desktop</strong><small>CCS · Claude</small>
+            </button>
+            <button type="button" role="tab" class="app-tab" id="tab-app-cherry" aria-controls="cherry" aria-selected="false">
+              <strong>Cherry Studio</strong><small>聊天桌面端</small>
+            </button>
+            <button type="button" role="tab" class="app-tab" id="tab-app-chatbox" aria-controls="chatbox" aria-selected="false">
+              <strong>Chatbox</strong><small>聊天桌面端</small>
+            </button>
             <button type="button" role="tab" class="app-tab" id="tab-app-cursor" aria-controls="app-cursor" aria-selected="false">
               <strong>Cursor</strong><small>自带密钥</small>
             </button>
@@ -510,6 +525,68 @@
               </ol>
               <div class="app-panel-foot">
                 <a class="doc-ext-link" href="https://hermes-agent.nousresearch.com/docs/integrations/providers" target="_blank" rel="noopener noreferrer">Hermes 提供方配置<i class="ic i-arrow-up-right" aria-hidden="true"></i></a>
+              </div>
+            </article>
+
+            <article class="app-panel" id="app-codex-desktop" data-entry="Codex 桌面版：通过 CCS 一键配置" data-keywords="codex desktop 桌面版 编辑器 gpt ccs cc switch responses">
+              <div class="app-panel-head">
+                <h3>Codex 桌面版</h3>
+                <span class="proto-badge">桌面编辑器 · CCS · GPT 推荐</span>
+              </div>
+              <ol class="step-list">
+                <li><strong>安装客户端与 CC Switch。</strong>安装 Codex 桌面端，并从<a href="https://github.com/farion1231/cc-switch/releases" target="_blank" rel="noopener noreferrer">CC Switch 官方发布页</a>安装最新版 CC Switch（简称 <b>CCS</b>）后打开一次；原有能用的配置先留一份备份。</li>
+                <li><strong>从密钥行一键导入到 CCS。</strong>登录<a href="https://yunhop.cc/keys" target="_blank" rel="noopener noreferrer">YunHop → API 密钥</a>，在支持 GPT / OpenAI Responses 的密钥行点击“导入到 CC Switch（CCS）”，并在浏览器弹窗中允许打开应用。</li>
+                <li><strong>确认 Codex 目标并启用。</strong>在 CC Switch 左侧选 <b>Codex</b>，核对名称、标准接口地址 <code>https://yunhop.cc/v1</code>（如密钥页有专用前缀则保留原值）与模型后保存，并点启用。</li>
+                <li><strong>完全退出并重开桌面端。</strong>桌面客户端只在启动时读取配置，启用后务必彻底退出再重新打开 Codex 桌面端，在空白测试目录发送测试语核对<a href="https://yunhop.cc/usage" target="_blank" rel="noopener noreferrer">使用记录</a>。</li>
+              </ol>
+              <div class="app-panel-foot">
+                <a class="doc-ext-link" href="#cc-switch">查看 CC Switch 导入与手动补配说明<i class="ic i-arrow-right" aria-hidden="true"></i></a>
+              </div>
+            </article>
+
+            <article class="app-panel" id="app-claude-desktop" data-entry="Claude Code Desktop：通过 CCS 一键配置" data-keywords="claude code desktop 桌面版 编辑器 ccs cc switch anthropic messages">
+              <div class="app-panel-head">
+                <h3>Claude Code Desktop</h3>
+                <span class="proto-badge">桌面编辑器 · CCS · Claude 推荐</span>
+              </div>
+              <ol class="step-list">
+                <li><strong>安装桌面端与 CC Switch。</strong>安装 Claude Code Desktop，并从<a href="https://github.com/farion1231/cc-switch/releases" target="_blank" rel="noopener noreferrer">CC Switch 官方发布页</a>安装 CC Switch（简称 <b>CCS</b>）并启动一次。</li>
+                <li><strong>从密钥行一键导入到 CCS。</strong>登录<a href="https://yunhop.cc/keys" target="_blank" rel="noopener noreferrer">YunHop → API 密钥</a>，找到支持 Claude / Anthropic Messages 的密钥行，点击“导入到 CC Switch（CCS）”并允许浏览器唤起应用。</li>
+                <li><strong>确认目标并启用。</strong>在 CC Switch 左侧选择对应的 Claude 目标，核对标准网关根地址 <code>https://yunhop.cc</code>（不要追加 <code>/v1/messages</code>，若为专用地址请保留前缀）与模型后保存并启用 YunHop。</li>
+                <li><strong>重启桌面端验证。</strong>彻底退出旧进程并重新打开 Claude Code Desktop，发起测试对话后核对<a href="https://yunhop.cc/usage" target="_blank" rel="noopener noreferrer">使用记录</a>，确认请求已走 YunHop。</li>
+              </ol>
+              <div class="app-panel-foot">
+                <a class="doc-ext-link" href="#cc-switch">查看 CC Switch 导入与手动补配说明<i class="ic i-arrow-right" aria-hidden="true"></i></a>
+              </div>
+            </article>
+
+            <article class="app-panel" id="cherry" data-entry="Cherry Studio 设置" data-keywords="cherry studio 自定义服务商 端点 启用 获取模型列表 添加 chat">
+              <div class="app-panel-head">
+                <h3>Cherry Studio</h3>
+                <span class="proto-badge">桌面聊天 · OpenAI 兼容</span>
+              </div>
+              <ol class="step-list">
+                <li><strong>添加服务商。</strong>从<a href="https://cherryai.com.cn/docs/zh-cn/cherry-studio/installation/" target="_blank" rel="noopener noreferrer">官方安装页</a>安装桌面版。打开“设置 → 模型服务 → 添加服务商”，名称填 <b>YunHop</b>，端点选 <b>OpenAI</b>（聊天），不是 OpenAI Responses。</li>
+                <li><strong>填写地址和密钥。</strong>API 地址填 <code>https://yunhop.cc/v1</code>，API Key 粘贴自己的 YunHop 密钥，再点“添加”或“保存”。如果软件预览的完整地址里已经有两个 <code>/v1</code>（标准完整地址应为 <code>https://yunhop.cc/v1/chat/completions</code>），把地址改为不带 <code>/v1</code> 的站点根地址 <code>https://yunhop.cc</code>。</li>
+                <li><strong>添加模型并启用。</strong>在 YunHop 服务商页点“获取模型列表”，点一个聊天模型旁的“＋”（或从<a href="https://yunhop.cc/model-plaza" target="_blank" rel="noopener noreferrer">模型广场</a>复制完整模型 ID 手动添加），再打开服务商的启用开关。</li>
+              </ol>
+              <div class="app-panel-foot">
+                <a class="doc-ext-link" href="https://cherryai.com.cn/docs/zh-cn/pre-basic/providers/zi-ding-yi-fu-wu-shang/" target="_blank" rel="noopener noreferrer"><i class="ic i-book-open" aria-hidden="true"></i>对照 Cherry Studio 官方界面图<i class="ic i-arrow-up-right" aria-hidden="true"></i></a>
+              </div>
+            </article>
+
+            <article class="app-panel" id="chatbox" data-entry="Chatbox 设置" data-keywords="chatbox 自定义提供方 api host api path custom openai compatible">
+              <div class="app-panel-head">
+                <h3>Chatbox</h3>
+                <span class="proto-badge">桌面聊天 · OpenAI 兼容</span>
+              </div>
+              <ol class="step-list">
+                <li><strong>添加自己的提供方。</strong>从<a href="https://chatboxai.app/zh" target="_blank" rel="noopener noreferrer">Chatbox 官网</a>安装并打开客户端，进入“设置 → 模型提供方 → 添加”。选择自定义提供方，类型选 OpenAI API 兼容，名称填 <b>YunHop</b>。</li>
+                <li><strong>区分地址与路径。</strong>把 <code>https://yunhop.cc/v1</code> 填入 API Host（或 Base URL）。若有单独的 API Path 栏，填 <code>/chat/completions</code>。若版本已把 Path 固定为 <code>/v1/chat/completions</code>，则 Host 只填 <code>https://yunhop.cc</code>，确保拼起来恰好得到 <code>https://yunhop.cc/v1/chat/completions</code>。</li>
+                <li><strong>保存并选模型。</strong>在 API Key 栏粘贴自己的密钥，在模型列表中填写这把密钥可用的完整模型 ID（可在<a href="https://yunhop.cc/model-plaza" target="_blank" rel="noopener noreferrer">模型广场</a>查到）。保存后回到对话，选择刚添加的 YunHop 模型，不要选回 Chatbox 自带服务。</li>
+              </ol>
+              <div class="app-panel-foot">
+                <a class="doc-ext-link" href="https://chatboxai.app/zh/guide/byok" target="_blank" rel="noopener noreferrer"><i class="ic i-book-open" aria-hidden="true"></i>查看 Chatbox 自带密钥说明<i class="ic i-arrow-up-right" aria-hidden="true"></i></a>
               </div>
             </article>
 

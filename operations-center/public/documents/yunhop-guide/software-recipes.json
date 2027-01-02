@@ -110,6 +110,24 @@
       "official": "https://github.com/farion1231/cc-switch/blob/main/README_ZH.md"
     },
     {
+      "name": "Codex 桌面版",
+      "guide": "./index.html#app-codex-desktop",
+      "protocols": ["responses"],
+      "entry": "推荐 GPT 模型使用；在 YunHop → API 密钥 → 对应密钥行点“导入到 CC Switch（CCS）”，并在 CC Switch 的 Codex 目标下启用。",
+      "fields": {"base_url": "https://yunhop.cc/v1", "wire_api": "responses", "model": "当前密钥可用的完整 ID"},
+      "verify": "在 CCS 启用后，必须完全退出并重开 Codex 桌面端，在空测试目录发消息并核对使用记录。",
+      "official": "https://github.com/farion1231/cc-switch/blob/main/README_ZH.md"
+    },
+    {
+      "name": "Claude Code Desktop",
+      "guide": "./index.html#app-claude-desktop",
+      "protocols": ["messages"],
+      "entry": "推荐 Claude 模型使用；在 YunHop → API 密钥 → 对应密钥行点“导入到 CC Switch（CCS）”，并在 CC Switch 选中对应 Claude 目标启用。",
+      "fields": {"标准根地址": "https://yunhop.cc", "credential": "通过 CCS 导入自动填入当前密钥（不追加 /v1/messages）"},
+      "verify": "启用后彻底退出并重开 Claude Code Desktop，发起测试对话后核对 YunHop 使用记录。",
+      "official": "https://github.com/farion1231/cc-switch/blob/main/README_ZH.md"
+    },
+    {
       "name": "OpenCode（通过 CC Switch）",
       "guide": "./index.html#cc-manual",
       "protocols": ["chat"],
